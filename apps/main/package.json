@@ -1,0 +1,23 @@
+{
+  "name": "@foleystage/main",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FoleyStage Electron Main Process",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc && tsc-alias",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm build && node --test tests/unit/*.test.mjs"
+  },
+  "dependencies": {
+    "@foleystage/preload": "workspace:*",
+    "@foleystage/shared": "workspace:*",
+    "electron-store": "catalog:"
+  },
+  "devDependencies": {
+    "electron": "catalog:",
+    "tsc-alias": "catalog:",
+    "typescript": "catalog:"
+  },
+  "productName": "FoleyStage"
+}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "foleystage",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FoleyStage desktop workspace",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "typecheck": "pnpm --filter @foleystage/shared build && pnpm --filter @foleystage/preload typecheck && pnpm --filter @foleystage/renderer typecheck && pnpm --filter @foleystage/main typecheck",
+    "test": "pnpm --filter @foleystage/shared build && pnpm --filter @foleystage/shared test && pnpm --filter @foleystage/renderer test && pnpm --filter @foleystage/main test",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write \"**/*.{ts,tsx,vue,json,md,css,scss}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,vue,json,md,css,scss}\"",
+    "prepare": "husky"
+  },
+  "lint-staged": {
+    "*.{ts,vue}": [
+      "eslint --fix"
+    ],
+    "*.{ts,vue,json,md,css,scss}": [
+      "prettier --write"
+    ]
+  },
+  "devDependencies": {
+    "@commitlint/cli": "catalog:",
+    "@commitlint/config-conventional": "catalog:",
+    "@eslint/js": "catalog:",
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "eslint-config-prettier": "catalog:",
+    "eslint-plugin-vue": "catalog:",
+    "globals": "catalog:",
+    "husky": "catalog:",
+    "lint-staged": "catalog:",
+    "prettier": "catalog:",
+    "typescript": "catalog:",
+    "typescript-eslint": "catalog:"
+  },
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=12.0.0"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@foleystage/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FoleyStage shared constants and TypeScript type declarations",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "rstest run"
+  },
+  "devDependencies": {
+    "@rstest/core": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -1,0 +1,21 @@
+# 跨平台统一换行符，确保 Windows / GitHub Actions (core.autocrlf=true) 检出为 LF，与 .prettierrc (endOfLine: lf) 保持一致
+* text=auto eol=lf
+
+# Windows 批处理脚本保持 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制资源禁止 Git 改写换行符
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.mp3 binary
+*.wav binary
+*.flac binary
+*.mp4 binary

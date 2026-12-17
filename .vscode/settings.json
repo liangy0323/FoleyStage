@@ -1,0 +1,48 @@
+{
+  "json.schemaDownload.enable": false,
+  "editor.formatOnSave": true,
+  "editor.codeActionsOnSave": {
+    "source.fixAll.stylelint": "explicit"
+  },
+  "files.eol": "\n",
+  "[vue]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[typescript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[json]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[jsonc]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[javascript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[typescriptreact]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[scss]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[css]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[html]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[markdown]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "chat.tools.terminal.autoApprove": {
+    "/^if \\(Test-Path graphify-out\\\\\\.graphify_chunk_4\\.json\\) \\{ Write-Host \"Chunk 4 exists: \\$\\(\\(Get-Item graphify-out\\\\\\.graphify_chunk_4\\.json\\)\\.Length\\) bytes\" \\} else \\{ Write-Host \"Chunk 4 NOT found - saving from result\"; Get-Content \"c:\\\\Users\\\\梁勇\\\\AppData\\\\Roaming\\\\Code\\\\User\\\\workspaceStorage\\\\b6fde5ad9a575cf0c0acbf106563e5d1\\\\GitHub\\.copilot-chat\\\\chat-session-resources\\\\74dbb989-641d-4746-8fcd-393eb121c632\\\\call_00_BjWce52qBwsJp3ZmC9Bo5979__vscode-1780554005688\\\\content\\.json\" \\| Out-File -FilePath graphify-out\\\\\\.graphify_chunk_4\\.json -Encoding utf8; Write-Host \"Saved: \\$\\(\\(Get-Item graphify-out\\\\\\.graphify_chunk_4\\.json\\)\\.Length\\) bytes\" \\}$/": {
+      "approve": true,
+      "matchCommandLine": true
+    },
+    "/^cd d:\\\\myself-project\\\\electrolyte; & \\(Get-Content graphify-out\\\\\\.graphify_python\\) -c \"\nimport json, glob\nfrom pathlib import Path\n\nchunks = sorted\\(glob\\.glob\\('graphify-out/\\.graphify_chunk_\\*\\.json'\\)\\)\nall_nodes, all_edges, all_hyperedges = \\[\\], \\[\\], \\[\\]\ntotal_in, total_out = 0, 0\nfor c in chunks:\n    d = json\\.loads\\(Path\\(c\\)\\.read_text\\(encoding='utf-8'\\)\\)\n    all_nodes \\+= d\\.get\\('nodes', \\[\\]\\)\n    all_edges \\+= d\\.get\\('edges', \\[\\]\\)\n    all_hyperedges \\+= d\\.get\\('hyperedges', \\[\\]\\)\n    total_in \\+= d\\.get\\('input_tokens', 0\\)\n    total_out \\+= d\\.get\\('output_tokens', 0\\)\nPath\\('graphify-out/\\.graphify_semantic_new\\.json'\\)\\.write_text\\(json\\.dumps\\(\\{\n    'nodes': all_nodes, 'edges': all_edges, 'hyperedges': all_hyperedges,\n    'input_tokens': total_in, 'output_tokens': total_out,\n\\}, indent=2, ensure_ascii=False\\), encoding='utf-8'\\)\nprint\\(f'Merged \\{len\\(chunks\\)\\} chunks: \\{len\\(all_nodes\\)\\} nodes, \\{len\\(all_edges\\)\\} edges, \\{len\\(all_hyperedges\\)\\} hyperedges'\\)\n\"$/": {
+      "approve": true,
+      "matchCommandLine": true
+    }
+  }
+}

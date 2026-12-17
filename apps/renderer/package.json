@@ -1,0 +1,33 @@
+{
+  "name": "@foleystage/renderer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "FoleyStage renderer (Rsbuild + Vue + TypeScript)",
+  "scripts": {
+    "dev": "rsbuild dev --env-mode development --config build/rsbuild.dev.config.ts",
+    "build": "rsbuild build --env-mode production --config build/rsbuild.prod.config.ts",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "test": "rstest run",
+    "test:watch": "rstest watch"
+  },
+  "dependencies": {
+    "@foleystage/shared": "workspace:*",
+    "pinia": "catalog:",
+    "vue": "catalog:",
+    "vue-router": "catalog:"
+  },
+  "devDependencies": {
+    "@rsbuild/core": "catalog:",
+    "@rsbuild/plugin-sass": "catalog:",
+    "@rsbuild/plugin-vue": "catalog:",
+    "@rstest/adapter-rsbuild": "catalog:",
+    "@rstest/core": "catalog:",
+    "@types/node": "catalog:",
+    "sass": "catalog:",
+    "typescript": "catalog:",
+    "unplugin-auto-import": "catalog:",
+    "unplugin-vue-components": "catalog:",
+    "vue-tsc": "catalog:"
+  }
+}
