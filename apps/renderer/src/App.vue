@@ -12,10 +12,8 @@ const title = 'FoleyStage';
   inset: 0;
   display: grid;
   place-items: center;
-  color-scheme: light dark;
-  color: CanvasText;
-  font:
-    600 32px system-ui,
-    sans-serif;
+  background-color: var(--page-bg-color);
+  color: var(--text-color);
+  font: 600 32px var(--font-sans);
 }
 </style>

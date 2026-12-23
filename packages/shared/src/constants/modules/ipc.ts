@@ -10,11 +10,6 @@ export const IPC_CHANNELS = {
   APP_GET_INFO: 'app:get-info',
 
   /**
-   * 切换并保存桌面界面主题。
-   */
-  THEME_SET_MODE: 'theme:set-mode',
-
-  /**
    * 获取当前窗口的最大化和置顶状态。
    */
   WINDOW_GET_STATE: 'window:get-state',

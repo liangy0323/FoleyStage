@@ -1,5 +1,5 @@
 import { BrowserWindow, dialog, nativeTheme, screen } from 'electron';
-import { IPC_CHANNELS, THEME_BACKGROUND_COLORS } from '@foleystage/shared';
+import { IPC_CHANNELS, WINDOW_BACKGROUND_COLOR } from '@foleystage/shared';
 import type { WindowCloseGuardReason, WindowState } from '@foleystage/shared';
 
 import type { WindowCloseGuardState } from '@/types';
@@ -14,8 +14,6 @@ import {
   restoreWindowPlacement,
   resolveWindowCloseGuard,
 } from '@/utils';
-
-import { getThemeMode } from './theme-service';
 
 /**
  * 持有当前主窗口的引用，窗口关闭时清空，以便应用重新激活时创建新窗口。
@@ -76,8 +74,7 @@ export const getWindowState = (win: BrowserWindow): WindowState => ({
  * @returns 浏览器窗口实例。调用时窗口已创建，页面仍可能在加载。
  */
 export const createMainWindow = (): BrowserWindow => {
-  const mode = getThemeMode();
-  nativeTheme.themeSource = mode;
+  nativeTheme.themeSource = 'dark';
 
   const { maximized, ...placement } = restoreWindowPlacement(
     readWindowPlacement(),
@@ -88,7 +85,7 @@ export const createMainWindow = (): BrowserWindow => {
   const win = new BrowserWindow({
     title: 'FoleyStage',
     ...placement,
-    backgroundColor: THEME_BACKGROUND_COLORS[mode],
+    backgroundColor: WINDOW_BACKGROUND_COLOR,
     show: false,
     webPreferences: {
       preload: getPreloadPath(),

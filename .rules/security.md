@@ -12,7 +12,7 @@
 - 始终保持 `contextIsolation: true`、`nodeIntegration: false` 和 `sandbox: true`。
 - `packages/preload` 仅通过 `contextBridge.exposeInMainWorld('electronAPI', ...)` 暴露最小安全 API，严禁将 `ipcRenderer`、Node `fs` / `child_process` 直接暴露给渲染进程。
 - 业务 IPC 仅接受主窗口的工作台顶层页面。开发期校验 Rsbuild 的本机来源，打包后校验实际入口文件。主窗口拦截离开工作台的导航和网页发起的新窗口。
-- 持久化和本地文件操作按业务能力暴露，例如 `theme.setMode`。禁止从渲染端任意指定存储键、清空应用配置或调用系统打开任意地址和路径。
+- 持久化和本地文件操作按业务能力暴露，例如选择本地文件。禁止从渲染端任意指定存储键、清空应用配置或调用系统打开任意地址和路径。
 
 ---
 

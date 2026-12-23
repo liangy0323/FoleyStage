@@ -1,5 +1,3 @@
-import type { ThemeMode } from './theme';
-
 /**
  * 窗口 IPC 通道。get-state 读取状态，minimize 最小化，maximize 切换最大化，toggle-always-on-top 切换置顶，
  * state-changed 推送窗口状态，close 关闭窗口，set-close-guard / close-requested / confirm-close 协同忙碌关闭保护。
@@ -21,11 +19,6 @@ export type WindowChannel =
 export type AppChannel = 'app:get-info';
 
 /**
- * 保存并切换桌面主题的请求通道。
- */
-export type ThemeChannel = 'theme:set-mode';
-
-/**
  * 分别用于打开文件、选择目录、选择保存位置和在系统文件管理器中定位文件。
  */
 export type FileChannel = 'file:pick-open' | 'file:pick-directory' | 'file:pick-save' | 'file:reveal-in-folder';
@@ -33,7 +26,7 @@ export type FileChannel = 'file:pick-open' | 'file:pick-directory' | 'file:pick-
 /**
  * 主进程与安全桥接层约定的全部通道。
  */
-export type IpcChannel = AppChannel | ThemeChannel | WindowChannel | FileChannel;
+export type IpcChannel = AppChannel | WindowChannel | FileChannel;
 
 /**
  * 应用运行时基础信息与本机硬件摘要
@@ -98,16 +91,6 @@ export interface AppAPI {
    * 获取当前应用与 Electron 运行时信息
    */
   getInfo: () => Promise<AppRuntimeInfo>;
-}
-
-/**
- * 桌面外观 API，主题偏好由主进程持久化。
- */
-export interface ThemeAPI {
-  /**
-   * 保存并应用指定界面主题，写入失败时拒绝请求。
-   */
-  setMode: (mode: ThemeMode) => Promise<void>;
 }
 
 /**
@@ -309,11 +292,6 @@ export interface IpcBridge {
    * 应用运行时信息查询
    */
   app: AppAPI;
-
-  /**
-   * 切换并保存界面主题。
-   */
-  theme: ThemeAPI;
 
   /**
    * 主窗口控制

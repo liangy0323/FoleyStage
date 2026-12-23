@@ -31,13 +31,6 @@ const bridge: IpcBridge = {
   },
 
   /**
-   * 由主进程应用并持久化的界面主题。
-   */
-  theme: {
-    setMode: (mode) => ipcRenderer.invoke(IPC_CHANNELS.THEME_SET_MODE, mode),
-  },
-
-  /**
    * 窗口操作
    */
   window: {

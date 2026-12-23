@@ -55,11 +55,11 @@ packages/shared/src/
 │   ├── index.ts              # 聚合导出 ./modules/*
 │   └── modules/
 │       ├── ipc.ts            # IPC 通道与 Port 桥接常量
-│       └── theme.ts          # 暗黑底色与默认画布色板常量
+│       └── theme.ts          # 原生窗口的固定深色底色
 └── types/
     ├── index.ts              # 聚合导出 ./modules/*
     └── modules/
-        ├── electron.ts       # WindowAPI / ThemeAPI / IpcBridge 等
+        ├── electron.ts       # WindowAPI / FileAPI / IpcBridge 等
         ├── scene.ts          # AspectRatio / ThemePalette / SceneSpec / ScenePatch
         └── protocol.ts       # Export 与 Agent MessagePort 通信协议类型
 ```

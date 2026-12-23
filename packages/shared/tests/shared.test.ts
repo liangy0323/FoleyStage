@@ -1,15 +1,14 @@
 import { expect, it } from '@rstest/core';
-import { DEFAULT_THEME_MODE, IPC_CHANNELS, PORT_BRIDGE_TAG, THEME_BACKGROUND_COLORS } from '../src';
+import { IPC_CHANNELS, PORT_BRIDGE_TAG, WINDOW_BACKGROUND_COLOR } from '../src';
 
 it('桌面通道唯一且使用域名和短横线操作名', () => {
   const channels = Object.values(IPC_CHANNELS);
-  expect(channels).toHaveLength(15);
+  expect(channels).toHaveLength(14);
   expect(new Set(channels).size).toBe(channels.length);
-  for (const channel of channels) expect(channel).toMatch(/^(app|theme|window|file):[a-z]+(?:-[a-z]+)*$/);
+  for (const channel of channels) expect(channel).toMatch(/^(app|window|file):[a-z]+(?:-[a-z]+)*$/);
   expect(PORT_BRIDGE_TAG).toBe('__foleystage_port__');
 });
 
-it('默认浅色，深浅模式均提供原生窗口可用的底色', () => {
-  expect(DEFAULT_THEME_MODE).toBe('light');
-  for (const mode of ['light', 'dark'] as const) expect(THEME_BACKGROUND_COLORS[mode]).toMatch(/^#[0-9a-f]{6}$/i);
+it('原生窗口固定使用中性深色底色', () => {
+  expect(WINDOW_BACKGROUND_COLOR).toBe('#181818');
 });

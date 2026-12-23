@@ -1,0 +1,45 @@
+/* 窗口创建到工作区挂载期间保持同一底色，系统外观变化不影响应用。 */
+:root {
+  color-scheme: dark;
+  --font-sans:
+    'PingFang SC', 'Hiragino Sans GB', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'Microsoft YaHei UI',
+    'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --bg-workspace: #181818;
+  --bg-shell: #242424;
+  --bg-surface: #242424;
+  --bg-panel: #262626;
+  --bg-surface-elevated: #2c2c2c;
+  --bg-field: #1c1c1c;
+  --bg-hover: rgb(255 255 255 / 8%);
+  --bg-active: #333333;
+  --body-bg-color: var(--bg-shell);
+  --page-bg-color: var(--bg-workspace);
+  --header-bg-color: var(--bg-shell);
+
+  --text-primary: #f0f0f0;
+  --text-secondary: #a3a3a3;
+  --text-muted: #737373;
+  --text-disabled: #4d4d4d;
+  --text-color: var(--text-primary);
+  --border-subtle: rgb(255 255 255 / 6.5%);
+  --border-default: rgb(255 255 255 / 10%);
+  --border-strong: rgb(255 255 255 / 18%);
+
+  /* 选中与焦点使用幕声青，白字按钮使用更深的填充色。 */
+  --color-primary: #2dd4bf;
+  --color-primary-hover: #22c4b0;
+  --color-primary-active: #14b8a6;
+  --color-primary-contrast: #ffffff;
+  --focus-ring-color: var(--color-primary);
+  --action-fill: #08796c;
+  --action-hover: #098477;
+
+  background-color: var(--bg-workspace);
+  color: var(--text-color);
+  font-family: var(--font-sans);
+}
+
+body {
+  margin: 0;
+}
