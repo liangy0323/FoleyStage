@@ -4,6 +4,35 @@
  * 主进程、Preload 与渲染进程统一引用该常量，避免硬编码字符串漂移。
  */
 export const IPC_CHANNELS = {
+  LIBRARY_AUDIO: 'library:audio',
+  LIBRARY_VOICES: 'library:voices',
+  LIBRARY_UPDATE_VOICE: 'library:update-voice',
+  LIBRARY_IMPORT_ASSET: 'library:import-asset',
+  LIBRARY_REMOVE_ASSETS: 'library:remove-assets',
+  LIBRARY_PACK_STATUS: 'library:pack-status',
+  LIBRARY_DELETE_VOICES: 'library:delete-voices',
+  LIBRARY_ASSETS: 'library:assets',
+  LIBRARY_STATS: 'library:stats',
+  LIBRARY_WORKS: 'library:works',
+  LIBRARY_ACTIVITY: 'library:activity',
+  SPEECH_BUILTINS: 'speech:builtins',
+  SPEECH_PLAN: 'speech:plan',
+  SPEECH_CONFIRM: 'speech:confirm',
+  SPEECH_CANCEL: 'speech:cancel',
+  SPEECH_HISTORY: 'speech:history',
+  SPEECH_RECOVER: 'speech:recover',
+  SPEECH_SAMPLE: 'speech:sample',
+  SPEECH_DOWNLOAD_SFX: 'speech:download-sfx',
+  SPEECH_SAVE: 'speech:save',
+  AGENT_START: 'agent:start',
+  AGENT_RESUME: 'agent:resume',
+  AGENT_STOP: 'agent:stop',
+  AGENT_PROGRESS: 'agent:progress',
+  AGENT_PENDING: 'agent:pending',
+  SETTINGS_READ: 'settings:read',
+  SETTINGS_APPLY: 'settings:apply',
+  SETTINGS_TEST: 'settings:test',
+
   /**
    * 获取应用运行时信息（名称、版本、Electron 版本与平台）
    */

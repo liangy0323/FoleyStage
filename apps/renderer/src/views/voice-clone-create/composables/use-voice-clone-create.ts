@@ -1,7 +1,9 @@
-import { toast, useAudioPlayer } from '@/composables';
-import { createDemoVoiceWav } from '@/engine/audio-recorder';
+import { confirmDialog, toast, useAudioPlayer } from '@/composables';
+import { desktopBridge } from '@/services/modules/desktop';
+import { audioUrl, explainJob, speechError } from '@/services/modules/desktop-voice';
 import { useVoiceLibraryStore } from '@/stores';
 import type {
+  CreateClonedVoiceInput,
   CharacterAgeGroup,
   CharacterGender,
   RecordedAudioPayload,
@@ -10,7 +12,7 @@ import type {
   VoiceCloneCreateController,
   VoicePreviewTemplate,
 } from '@/types';
-import { VOICE_CLONE_PREVIEW_MAX_CHARS, validateCloneAudioMeta } from '@/utils';
+import { VOICE_CLONE_PREVIEW_MAX_CHARS, validateCloneAudioMeta, validateCloneFile } from '@/utils';
 
 const PREVIEW_TEMPLATES: readonly VoicePreviewTemplate[] = [
   {
@@ -95,7 +97,7 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
   const isAuthorized = ref(false);
   const hasAuthError = ref(false);
 
-  const label = ref('');
+  const label = ref('我的克隆音色');
   const gender = ref<CharacterGender>('male');
   const ageGroup = ref<CharacterAgeGroup>('young');
   const hasLabelError = ref(false);
@@ -103,189 +105,191 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
   const styleDesc = ref('');
   const needVolumeNormalization = ref(true);
   const previewText = ref<string>(PREVIEW_TEMPLATES[0].text);
-  const remoteVoiceId = ref(`demo-clone-${Date.now().toString(36)}`);
+  const pendingDownload = ref('');
+  watch([sourceAudio, previewText, needVolumeNormalization], () => {
+    if (pendingDownload.value) sourceAudioError.value = '';
+    pendingDownload.value = '';
+  });
   const isSubmitting = ref(false);
+  const sourceTrack = 'voice-clone-create-source';
+  const trialTrack = 'voice-clone-create-trial';
+  const previewCharCount = computed(() => [...previewText.value.trim()].length);
+  const isSourcePlaying = computed(() => player.isTrackPlaying(sourceTrack));
+  const isTrialPlaying = computed(() => player.isTrackPlaying(trialTrack));
+  let source: Blob | null = null;
+  let candidate: { input: CreateClonedVoiceInput['input']; jobId: string; url: string; seconds: number } | null = null;
+  let revision = 0;
+  let disposed = false;
 
-  const sourcePreviewTrackId = 'voice-clone-create-source';
-  const clonePreviewTrackId = computed<string>(() => `voice-clone-create-demo-${remoteVoiceId.value}`);
-
-  let isSavedToStore = false;
-
-  const previewCharCount = computed<number>(() => [...previewText.value.trim()].length);
-  const estimatedPreviewDurationSec = computed<number>(() => Math.max(4, Math.round(previewCharCount.value / 4.5)));
-
-  const isSourcePlaying = computed<boolean>(() => player.isTrackPlaying(sourcePreviewTrackId));
-  const isDemoPlaying = computed<boolean>(() => player.isTrackPlaying(clonePreviewTrackId.value));
-
-  const releaseAudio = (item: SelectedAudioFile | null): void => {
-    if (item?.objectUrl?.startsWith('blob:')) {
-      URL.revokeObjectURL(item.objectUrl);
-    }
-  };
-
-  const handleSelectSourceFile = async (file: File): Promise<void> => {
-    isReadingAudio.value = true;
-    sourceAudioError.value = '';
-    const { durationSec, objectUrl } = await readLocalAudioDuration(file);
-    isReadingAudio.value = false;
-
-    const error = validateCloneAudioMeta({ name: file.name, sizeBytes: file.size, durationSec });
-    if (error) {
-      if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
-      sourceAudioError.value = error;
-      return;
-    }
-
-    if (player.isTrackActive(sourcePreviewTrackId)) player.closePlayer();
-    releaseAudio(sourceAudio.value);
-    // 更换音源后必须重新勾选合法授权
-    isAuthorized.value = false;
-    hasAuthError.value = false;
-    sourceAudio.value = {
-      name: file.name,
-      sizeBytes: file.size,
-      durationSec,
-      objectUrl,
-      origin: 'upload',
-    };
-    if (!label.value.trim()) {
-      const baseName = file.name
-        .replace(/\.[^.]+$/, '')
-        .replace(/[_-]+/g, ' ')
-        .trim();
-      if (baseName) label.value = baseName;
-    }
-  };
-
-  const handleRecordedAudio = (payload: RecordedAudioPayload): void => {
-    sourceAudioError.value = '';
-    const error = validateCloneAudioMeta({
-      name: payload.name,
-      sizeBytes: payload.sizeBytes,
-      durationSec: payload.durationSec,
-    });
-    if (error) {
-      if (payload.objectUrl.startsWith('blob:')) URL.revokeObjectURL(payload.objectUrl);
-      sourceAudioError.value = error;
-      return;
-    }
-
-    if (player.isTrackActive(sourcePreviewTrackId)) player.closePlayer();
-    releaseAudio(sourceAudio.value);
-    isAuthorized.value = false;
-    hasAuthError.value = false;
-    sourceAudio.value = {
-      name: payload.name,
-      sizeBytes: payload.sizeBytes,
-      durationSec: payload.durationSec,
-      objectUrl: payload.objectUrl,
-      origin: 'record',
-      isSimulated: payload.isSimulated,
-    };
-    if (!label.value.trim()) {
-      label.value = payload.isSimulated ? '我的试录声音' : '我的实录声音';
-      hasLabelError.value = false;
-    }
-    toast.success(
-      payload.isSimulated
-        ? `已生成 ${payload.durationSec} 秒演示试录 WAV，请勾选授权后继续`
-        : `已完成 ${payload.durationSec} 秒录音，可先试听原声`
-    );
-  };
-
-  const handleLoadSampleAudio = (): void => {
-    if (player.isTrackActive(sourcePreviewTrackId)) player.closePlayer();
-    releaseAudio(sourceAudio.value);
-    sourceAudioError.value = '';
-    // 载入示例干声同样保持授权未勾选，需由用户显式确认
-    isAuthorized.value = false;
-    hasAuthError.value = false;
-
-    const wavBuffer = createDemoVoiceWav(12, 22050, 152);
-    const wavBlob = new Blob([wavBuffer], { type: 'audio/wav' });
-    const objectUrl =
-      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-        ? URL.createObjectURL(wavBlob)
-        : 'mock-sample-audio://night_temple_narrator_12s.wav';
-
-    sourceAudio.value = {
-      name: 'night_temple_narrator_12s.wav',
-      sizeBytes: wavBlob.size,
-      durationSec: 12,
-      objectUrl,
-      origin: 'sample',
-      isSimulated: true,
-    };
-    if (!label.value.trim()) {
-      label.value = '夜雨说书人 · 低沉';
-      hasLabelError.value = false;
-    }
-    toast.info('已载入 12 秒演示参考干声，请确认授权后继续');
+  const releaseTrial = (): void => {
+    if (player.isTrackActive(trialTrack)) player.closePlayer();
+    if (candidate) URL.revokeObjectURL(candidate.url);
+    candidate = null;
   };
 
   const handleClearSourceAudio = (): void => {
-    if (player.isTrackActive(sourcePreviewTrackId)) player.closePlayer();
-    releaseAudio(sourceAudio.value);
+    revision++;
+    isReadingAudio.value = false;
+    releaseTrial();
+    if (player.isTrackActive(sourceTrack)) player.closePlayer();
+    if (sourceAudio.value?.objectUrl) URL.revokeObjectURL(sourceAudio.value.objectUrl);
     sourceAudio.value = null;
+    source = null;
     isAuthorized.value = false;
     hasAuthError.value = false;
     sourceAudioError.value = '';
   };
 
-  const handleTogglePlaySource = (): void => {
-    if (!sourceAudio.value) return;
-    let subtitle = '本地原始参考干声';
-    if (sourceAudio.value.origin === 'sample') {
-      subtitle = '演示参考干声 · 本地 WAV';
-    } else if (sourceAudio.value.origin === 'record') {
-      subtitle = sourceAudio.value.isSimulated ? '模拟试录干声 · 44.1kHz WAV' : '麦克风实录干声 · 44.1kHz WAV';
+  const acceptSource = (blob: Blob, meta: SelectedAudioFile): void => {
+    const error = validateCloneAudioMeta(meta);
+    if (error) {
+      if (meta.objectUrl) URL.revokeObjectURL(meta.objectUrl);
+      sourceAudioError.value = error;
+      return;
     }
+    source = blob;
+    sourceAudio.value = meta;
+  };
+
+  const handleSelectSourceFile = async (file: File): Promise<void> => {
+    if (isCloning.value) return;
+    handleClearSourceAudio();
+    const meta = { name: file.name, sizeBytes: file.size };
+    const problem = validateCloneFile(meta);
+    if (problem) {
+      sourceAudioError.value = problem;
+      return;
+    }
+    const current = revision;
+    isReadingAudio.value = true;
+    try {
+      const { durationSec, objectUrl } = await readLocalAudioDuration(file);
+      if (current !== revision) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+      acceptSource(file, { ...meta, durationSec, objectUrl, origin: 'upload' });
+    } catch {
+      if (current === revision) sourceAudioError.value = '读取干声失败，请重新选择文件。';
+    } finally {
+      if (current === revision) isReadingAudio.value = false;
+    }
+  };
+
+  const handleRecordedAudio = ({ blob, name, durationSec, objectUrl }: RecordedAudioPayload): void => {
+    handleClearSourceAudio();
+    acceptSource(blob, { name, durationSec, objectUrl, sizeBytes: blob.size, origin: 'record' });
+  };
+
+  const handleTogglePlaySource = (): void => {
+    const clip = sourceAudio.value;
+    if (!clip) return;
     player.playTrack({
-      id: sourcePreviewTrackId,
-      title: sourceAudio.value.name,
-      subtitle,
-      badge: sourceAudio.value.origin === 'record' ? '实录干声' : '参考干声',
-      duration: sourceAudio.value.durationSec,
-      audioUrl: sourceAudio.value.objectUrl,
+      id: sourceTrack,
+      title: clip.name,
+      subtitle: '本地原始参考干声',
+      badge: clip.origin === 'record' ? '实录干声' : '参考干声',
+      duration: clip.durationSec,
+      audioUrl: clip.objectUrl,
     });
   };
 
   const handleNextStep = async (): Promise<void> => {
-    if (isCloning.value || isReadingAudio.value) return;
+    if (isCloning.value || isReadingAudio.value || step.value !== 1) return;
+    if (!source || !sourceAudio.value) {
+      sourceAudioError.value ||= '请先录制或上传一段 5 至 60 秒的参考干声';
+      return;
+    }
+    if (!isAuthorized.value) {
+      hasAuthError.value = true;
+      return;
+    }
     if (!previewCharCount.value || previewCharCount.value > VOICE_CLONE_PREVIEW_MAX_CHARS) {
       toast.warning('请填写 1 至 200 字的试镜台词');
       return;
     }
-
-    let valid = true;
-    if (!sourceAudio.value) {
-      sourceAudioError.value = '请先录制或上传一段 5 至 60 秒的参考干声';
-      valid = false;
-    }
-    if (!isAuthorized.value) {
-      hasAuthError.value = true;
-      valid = false;
-    }
-    if (!valid) return;
-
-    if (player.isTrackActive(sourcePreviewTrackId)) player.closePlayer();
+    if (player.isTrackActive(sourceTrack)) player.closePlayer();
     isCloning.value = true;
-    cloningStepText.value = '正在准备本地干声…';
-    await new Promise<void>((resolve) => setTimeout(resolve, 260));
-
-    cloningStepText.value = '正在生成模拟专属声纹与试听音频…';
-    await new Promise<void>((resolve) => setTimeout(resolve, 320));
-
-    if (!label.value.trim()) {
-      label.value = '我的克隆音色';
+    sourceAudioError.value = '';
+    cloningStepText.value = '正在本地检查干声与试镜台词…';
+    try {
+      const api = desktopBridge().speech;
+      const input: CreateClonedVoiceInput['input'] = {
+        kind: 'clone',
+        fileName: sourceAudio.value.name,
+        normalize: needVolumeNormalization.value,
+        previewText: previewText.value.trim(),
+        audio: new Uint8Array(await source.arrayBuffer()),
+      };
+      if (disposed) return;
+      const plan = pendingDownload.value ? undefined : await api.plan(input);
+      if (pendingDownload.value) cloningStepText.value = '正在重新下载试镜样音…';
+      let job = plan ? plan.job : await api.recover(pendingDownload.value);
+      // 同一云端音色只能有一份个人档案，避免为无法另存的副本再次计费。
+      if (job.parentId && (job.state === 'planned' || job.state === 'ready')) {
+        const parentId = job.parentId;
+        const existing = voiceStore.voices.find((item) => item.id === parentId);
+        if (existing) {
+          if (job.state === 'planned') await api.cancel(job.id);
+          sourceAudioError.value = '这段干声已保存为「' + existing.label + '」，可在音色克隆列表直接试听。';
+          return;
+        }
+      }
+      if (plan && job.state === 'planned') {
+        const upload = plan.needsConsent;
+        cloningStepText.value = '等待确认本次操作…';
+        const ok =
+          !disposed &&
+          (await confirmDialog({
+            title: upload ? '确认复刻并合成试镜' : '确认合成试镜台词',
+            message: [
+              '百炼北京 · ' + job.workspaceId,
+              upload
+                ? input.fileName + (input.normalize ? ' · 开启音量归一化' : ' · 保持原始音量')
+                : '复用已创建的音色，无需再次上传干声。',
+              '试镜台词「' + input.previewText + '」',
+              plan.notice,
+            ].join('\n'),
+            confirmText: upload ? '确认复刻' : '确认合成',
+          }));
+        if (!ok || disposed) {
+          await api.cancel(job.id);
+          return;
+        }
+        cloningStepText.value = upload ? '正在复刻声音并合成试镜台词…' : '正在用已有声音合成试镜台词…';
+        job = await api.confirm({
+          jobId: job.id,
+          input,
+          approveCost: true,
+          ...(upload ? { consentToUpload: true as const } : {}),
+        });
+      } else if (plan && job.state === 'received') {
+        cloningStepText.value = '正在恢复上次返回的样音…';
+        job = await api.recover(job.id);
+      }
+      if (disposed) return;
+      pendingDownload.value = job.state === 'received' && job.kind === 'audition' ? job.id : '';
+      if (job.state !== 'ready' || !job.hasAudio) {
+        sourceAudioError.value =
+          job.kind === 'audition' && job.state === 'failed'
+            ? '音色已复刻，试镜失败。再次点击只会重试试镜，无需重复复刻。'
+            : explainJob(job);
+        return;
+      }
+      const bytes = await api.sample({ jobId: job.id });
+      if (disposed) return;
+      candidate = { input, jobId: job.id, url: audioUrl(bytes), seconds: (job.durationMs ?? 0) / 1000 };
+      step.value = 2;
+    } catch (error) {
+      sourceAudioError.value = speechError(error, '无法完成复刻，请先核对百炼账单。');
+    } finally {
+      isCloning.value = false;
     }
-    isCloning.value = false;
-    step.value = 2;
   };
 
   const handlePreviousStep = (): void => {
     if (isCloning.value || isSubmitting.value) return;
-    if (player.isTrackActive(clonePreviewTrackId.value)) player.closePlayer();
+    releaseTrial();
     step.value = 1;
   };
 
@@ -293,19 +297,24 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
     previewText.value = text;
   };
 
-  const handleTogglePlayDemo = (): void => {
+  const handleTogglePlayTrial = (): void => {
+    if (!candidate) return;
     player.playTrack({
-      id: clonePreviewTrackId.value,
-      title: `${label.value.trim() || '新克隆音色'} · 复刻试听`,
-      subtitle: previewText.value.trim().slice(0, 36),
-      badge: '复刻试听 · 演示',
-      duration: estimatedPreviewDurationSec.value,
-      audioUrl: sourceAudio.value?.objectUrl,
+      id: trialTrack,
+      title: (label.value.trim() || '新克隆音色') + ' · 复刻试听',
+      subtitle: candidate.input.previewText.slice(0, 36),
+      badge: '复刻试听',
+      duration: candidate.seconds,
+      audioUrl: candidate.url,
     });
   };
 
+  const backToLibrary = (): void => {
+    void router.replace({ name: 'voice-design', query: { tab: 'clone' } });
+  };
+
   const handleSaveVoice = async (): Promise<void> => {
-    if (!sourceAudio.value || isSubmitting.value) return;
+    if (!candidate || isSubmitting.value) return;
     if (!label.value.trim()) {
       hasLabelError.value = true;
       return;
@@ -316,37 +325,26 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
         label: label.value.trim(),
         gender: gender.value,
         ageGroup: ageGroup.value,
-        style: styleDesc.value.trim() || sourceAudio.value.name,
-        remoteVoiceId: remoteVoiceId.value,
-        sourceAudioName: sourceAudio.value.name,
-        sourceDurationSec: sourceAudio.value.durationSec,
-        sourceSizeBytes: sourceAudio.value.sizeBytes,
-        previewText: previewText.value.trim(),
-        previewDurationSec: estimatedPreviewDurationSec.value,
-        previewAudioUrl: sourceAudio.value.objectUrl,
-        needVolumeNormalization: needVolumeNormalization.value,
+        style: styleDesc.value.trim() || candidate.input.fileName,
+        jobId: candidate.jobId,
+        input: candidate.input,
       });
-      isSavedToStore = true;
-      toast.success(`已保存音色「${created.label}」`);
-      void router.replace({ name: 'voice-design', query: { tab: 'clone' } });
-    } catch {
-      toast.error('克隆音色保存失败，请重试');
+      if (disposed) return;
+      toast.success('已保存音色「' + created.label + '」');
+      backToLibrary();
+    } catch (err) {
+      toast.error(speechError(err, '克隆音色保存失败，请重试'));
     } finally {
       isSubmitting.value = false;
     }
   };
 
   const handleCancel = (): void => {
-    void router.replace({ name: 'voice-design', query: { tab: 'clone' } });
+    if (!isCloning.value && !isSubmitting.value) backToLibrary();
   };
-
   onScopeDispose(() => {
-    if (player.isTrackActive(sourcePreviewTrackId) || player.isTrackActive(clonePreviewTrackId.value)) {
-      player.closePlayer();
-    }
-    if (!isSavedToStore) {
-      releaseAudio(sourceAudio.value);
-    }
+    disposed = true;
+    handleClearSourceAudio();
   });
 
   return {
@@ -360,6 +358,7 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
     cloningStepText,
     sourceAudio,
     sourceAudioError,
+    pendingDownload,
     isReadingAudio,
     isAuthorized,
     hasAuthError,
@@ -373,16 +372,15 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
     previewCharCount,
     isSubmitting,
     isSourcePlaying,
-    isDemoPlaying,
+    isTrialPlaying,
     handleSelectSourceFile,
     handleRecordedAudio,
-    handleLoadSampleAudio,
     handleClearSourceAudio,
     handleTogglePlaySource,
     handleNextStep,
     handlePreviousStep,
     handleApplyPreviewTemplate,
-    handleTogglePlayDemo,
+    handleTogglePlayTrial,
     handleSaveVoice,
     handleCancel,
   };

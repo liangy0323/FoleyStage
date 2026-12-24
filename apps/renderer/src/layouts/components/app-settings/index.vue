@@ -43,7 +43,7 @@
               <p>{{ currentTab.description }}</p>
             </div>
 
-            <div v-if="settingsTab === 'models'" class="app-settings__actions">
+            <div v-if="settingsTab === 'models' && loadStatus === 'ready'" class="app-settings__actions">
               <base-button
                 v-if="needsFirstModel"
                 variant="ghost"
@@ -59,8 +59,23 @@
             </div>
           </header>
 
+          <base-empty
+            v-if="loadStatus === 'error' && settingsTab !== 'about'"
+            class="app-settings__error"
+            title="读取应用设置失败"
+            :description="loadError || '请确认桌面设置服务可用后重试'"
+          >
+            <base-button variant="secondary" size="sm" @click="handleRetryLoadSettings">重试</base-button>
+          </base-empty>
+
+          <base-empty
+            v-else-if="(loadStatus === 'idle' || loadStatus === 'loading') && settingsTab !== 'about'"
+            class="app-settings__error"
+            title="正在读取应用设置…"
+          />
+
           <model-panel
-            v-if="settingsTab === 'models'"
+            v-else-if="settingsTab === 'models'"
             v-model:adding="isAddingModel"
             v-model:browsing-presets="isBrowsingPresets"
             :proxy-options="proxyModeOptions"
@@ -73,12 +88,13 @@
               <h2>全局代理</h2>
               <settings-row label="代理地址" :description="globalProxyDescription">
                 <base-input
+                  v-model="proxyDraft"
                   class="settings-section__input"
-                  :model-value="globalProxyUrl"
                   :invalid="isGlobalProxyInvalidNotice"
                   aria-label="全局代理地址"
                   placeholder="http://127.0.0.1:7897"
-                  @update:model-value="updateGlobalProxy"
+                  @change="handleCommitGlobalProxy"
+                  @keydown.enter.prevent="handleCommitGlobalProxy"
                 />
               </settings-row>
             </section>
@@ -93,7 +109,7 @@
               >
                 <span v-if="item.hasMissingGlobalProxy" class="settings-section__warning">全局地址无效</span>
                 <base-button size="sm" variant="ghost" @click="settingsTab = item.tab">
-                  {{ proxyLabel(item.proxyMode) }}
+                  {{ item.badge }}
                   <base-icon icon="ChevronRight" :size="15" aria-hidden="true" />
                 </base-button>
               </settings-row>
@@ -136,12 +152,13 @@
           <template v-else-if="settingsTab === 'storage'">
             <section class="settings-section">
               <h2>本地工作目录</h2>
-              <settings-row label="根目录" description="演示模式下仅更新路径预览，不触碰真实磁盘文件">
+              <settings-row label="根目录" description="修改仅影响后续新建工程目录，不自动迁移已有磁盘文件">
                 <base-input
+                  v-model="workRootDraft"
                   class="settings-section__input"
-                  :model-value="workspaceRoot"
                   aria-label="工作根目录"
-                  @change="handleWorkspaceRootChange"
+                  @change="handleCommitWorkspaceRoot"
+                  @keydown.enter.prevent="handleCommitWorkspaceRoot"
                 />
                 <base-button size="sm" variant="secondary" @click="handleResetWorkspaceRoot">恢复默认</base-button>
               </settings-row>
@@ -211,7 +228,7 @@
 
             <settings-row
               label="音频与隐私"
-              description="原稿、工程与参考干声保存在本地工作目录。本阶段不上传原稿或参考干声；正式客户端在上传样音或发起付费合成前会明确说明用途、内容与费用，经授权后执行。"
+              description="原稿、工程与参考干声保存在本地工作目录，模型与语音密钥经桌面安全存储加密保存。连接检测与云端操作仅在用户显式触发后执行。"
             />
           </section>
         </div>
@@ -224,7 +241,8 @@
 import { confirmDialog, toast, useEscapeStack } from '@/composables';
 import { useAppStore, useSettingsStore } from '@/stores';
 import type { ExportFormat, LoudnessTarget, LucideIconName, ProxyMode, SegmentedOption, SettingsTabId } from '@/types';
-import { formatStorageSize, handleOptionNavigation } from '@/utils';
+import { formatStorageSize, handleOptionNavigation, isValidHttpUrl } from '@/utils';
+
 import ModelPanel from './model-panel.vue';
 import SettingsRow from './settings-row.vue';
 import SpeechPanel from './speech-panel.vue';
@@ -246,8 +264,10 @@ const { workspaceRoot, settingsTab } = storeToRefs(appStore);
 
 const settingsStore = useSettingsStore();
 const {
-  activeLlmProvider,
-  qwenTts,
+  loadStatus,
+  loadError,
+  activeModel,
+  speech,
   globalProxyUrl,
   isGlobalProxyValid,
   exportConfig,
@@ -264,6 +284,8 @@ const {
   updateMessage,
 } = storeToRefs(settingsStore);
 const {
+  loadSettings,
+  ensureLoaded,
   updateGlobalProxy,
   updateWorkspaceRoot,
   resetWorkspaceRoot,
@@ -331,7 +353,7 @@ const proxyModeOptions: readonly SegmentedOption<ProxyMode>[] = [
 
 const exportFormatOptions: readonly SegmentedOption<ExportFormat>[] = [
   { value: 'wav', label: 'WAV 母带' },
-  { value: 'mp3', label: 'MP3 320k' },
+  { value: 'mp3_320', label: 'MP3 320k' },
   { value: 'flac', label: 'FLAC 无损' },
   { value: 'stems', label: '分轨打包' },
 ];
@@ -344,6 +366,8 @@ const loudnessOptions: readonly SegmentedOption<LoudnessTarget>[] = [
 
 const isAddingModel = ref(false);
 const isBrowsingPresets = ref(false);
+const proxyDraft = ref(globalProxyUrl.value);
+const workRootDraft = ref(workspaceRoot.value);
 const tabRefs = useTemplateRef<HTMLButtonElement[]>('tabRefs');
 const triggerElement = typeof document !== 'undefined' ? document.activeElement : null;
 
@@ -353,20 +377,20 @@ const currentTab = computed(() => tabs.find((item) => item.id === settingsTab.va
 const formattedCacheSize = computed(() => formatStorageSize(cacheBytes.value));
 
 const hasServiceUsingGlobalProxy = computed<boolean>(
-  () => activeLlmProvider.value.proxyMode === 'global' || qwenTts.value.proxyMode === 'global'
+  () => activeModel.value?.proxyMode === 'global' || speech.value.proxyMode === 'global'
 );
 
-const isGlobalProxyInvalidNotice = computed<boolean>(
-  () =>
-    (globalProxyUrl.value.trim().length > 0 && !isGlobalProxyValid.value) ||
-    (hasServiceUsingGlobalProxy.value && !isGlobalProxyValid.value)
-);
+const isGlobalProxyInvalidNotice = computed<boolean>(() => {
+  const trimmed = proxyDraft.value.trim();
+  if (trimmed.length > 0 && !isValidHttpUrl(trimmed)) return true;
+  return hasServiceUsingGlobalProxy.value && !isGlobalProxyValid.value;
+});
 
 const globalProxyDescription = computed<string>(() => {
   if (isGlobalProxyInvalidNotice.value) {
     return '请填写有效的 HTTP 或 HTTPS 代理地址（如 http://127.0.0.1:7897）';
   }
-  return '仅对已选择「全局代理」的服务生效，修改后自动保存';
+  return '仅对已选择「全局代理」的服务生效，按回车或失焦保存';
 });
 
 const workspaceSubDirs = computed(() => {
@@ -388,52 +412,95 @@ const aboutVersionSummary = computed<string>(() => {
 
 const proxyLabel = (mode: ProxyMode): string => proxyModeOptions.find((option) => option.value === mode)?.label ?? mode;
 
-const connections = computed(() => [
-  {
-    id: 'llm',
-    tab: 'models' as SettingsTabId,
-    label: `聊天模型 · ${activeLlmProvider.value.label}`,
-    proxyMode: activeLlmProvider.value.proxyMode,
-    description:
-      activeLlmProvider.value.proxyMode === 'custom'
-        ? activeLlmProvider.value.customProxyUrl || '尚未填写独立代理地址'
-        : undefined,
-    hasMissingGlobalProxy: activeLlmProvider.value.proxyMode === 'global' && !isGlobalProxyValid.value,
-  },
-  {
-    id: 'speech',
-    tab: 'speech' as SettingsTabId,
-    label: '语音服务 · 百炼千问',
-    proxyMode: qwenTts.value.proxyMode,
-    description:
-      qwenTts.value.proxyMode === 'custom' ? qwenTts.value.customProxyUrl || '尚未填写独立代理地址' : undefined,
-    hasMissingGlobalProxy: qwenTts.value.proxyMode === 'global' && !isGlobalProxyValid.value,
-  },
-]);
+const connections = computed(() => {
+  const llm = activeModel.value;
+  return [
+    {
+      id: 'llm',
+      tab: 'models' as SettingsTabId,
+      label: llm ? `聊天模型 · ${llm.label}` : '聊天模型',
+      badge: llm ? proxyLabel(llm.proxyMode) : '去配置',
+      description: llm
+        ? llm.proxyMode === 'custom'
+          ? llm.customProxyUrl || '尚未填写独立代理地址'
+          : undefined
+        : '尚未配置或启用默认聊天模型',
+      hasMissingGlobalProxy: Boolean(llm && llm.proxyMode === 'global' && !isGlobalProxyValid.value),
+    },
+    {
+      id: 'speech',
+      tab: 'speech' as SettingsTabId,
+      label: '语音服务 · 百炼千问',
+      badge: proxyLabel(speech.value.proxyMode),
+      description:
+        speech.value.proxyMode === 'custom' ? speech.value.customProxyUrl || '尚未填写独立代理地址' : undefined,
+      hasMissingGlobalProxy: speech.value.proxyMode === 'global' && !isGlobalProxyValid.value,
+    },
+  ];
+});
 
-const handleWorkspaceRootChange = (event: Event): void => {
-  if (!(event.target instanceof HTMLInputElement)) return;
-  updateWorkspaceRoot(event.target.value);
-  event.target.value = workspaceRoot.value;
+const handleRetryLoadSettings = (): void => {
+  void loadSettings();
 };
 
-const handleResetWorkspaceRoot = (): void => {
-  resetWorkspaceRoot();
-  toast.info('已恢复默认本地工作目录（演示）');
+const handleCommitGlobalProxy = async (): Promise<void> => {
+  const nextUrl = proxyDraft.value.trim();
+  if (nextUrl === globalProxyUrl.value) return;
+  try {
+    await updateGlobalProxy(nextUrl);
+    proxyDraft.value = globalProxyUrl.value;
+  } catch (error) {
+    proxyDraft.value = globalProxyUrl.value;
+    toast.error(error instanceof Error ? error.message : '全局代理保存失败');
+  }
 };
 
-const handleExportFormatChange = (value: ExportFormat | null): void => {
-  if (!value) return;
-  updateExportConfig({ defaultFormat: value });
+const handleCommitWorkspaceRoot = async (): Promise<void> => {
+  const nextRoot = workRootDraft.value.trim();
+  if (nextRoot === workspaceRoot.value) return;
+  try {
+    await updateWorkspaceRoot(nextRoot);
+    workRootDraft.value = workspaceRoot.value;
+  } catch (error) {
+    workRootDraft.value = workspaceRoot.value;
+    toast.error(error instanceof Error ? error.message : '工作目录保存失败');
+  }
 };
 
-const handleLoudnessChange = (value: LoudnessTarget | null): void => {
-  if (!value) return;
-  updateExportConfig({ defaultLoudness: value });
+const handleResetWorkspaceRoot = async (): Promise<void> => {
+  try {
+    await resetWorkspaceRoot();
+    workRootDraft.value = workspaceRoot.value;
+    toast.info('已恢复默认本地工作目录');
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '恢复默认目录失败');
+  }
 };
 
-const handleLrcSubtitleToggle = (enabled: boolean): void => {
-  updateExportConfig({ exportLrcSubtitle: enabled });
+const handleExportFormatChange = async (value: ExportFormat | null): Promise<void> => {
+  if (!value || value === exportConfig.value.defaultFormat) return;
+  try {
+    await updateExportConfig({ defaultFormat: value });
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '保存默认格式失败');
+  }
+};
+
+const handleLoudnessChange = async (value: LoudnessTarget | null): Promise<void> => {
+  if (!value || value === exportConfig.value.defaultLoudness) return;
+  try {
+    await updateExportConfig({ defaultLoudness: value });
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '保存响度目标失败');
+  }
+};
+
+const handleLrcSubtitleToggle = async (enabled: boolean): Promise<void> => {
+  try {
+    await updateExportConfig({ exportLrcSubtitle: enabled });
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '保存字幕设置失败');
+  }
 };
 
 const handleClearCache = async (): Promise<void> => {
@@ -461,6 +528,14 @@ const focusActiveTab = (): void => {
   tabRefs.value?.find((item) => item.tabIndex === 0)?.focus();
 };
 
+watch(globalProxyUrl, (next) => {
+  proxyDraft.value = next;
+});
+
+watch(workspaceRoot, (next) => {
+  workRootDraft.value = next;
+});
+
 watch(
   settingsTab,
   () => {
@@ -472,6 +547,7 @@ watch(
 );
 
 onMounted(() => {
+  void ensureLoaded();
   void loadAppRuntimeInfo();
   focusActiveTab();
 });

@@ -77,8 +77,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
 
   const getVoiceBindings = (id: string): VoiceBindingRef[] => bindingsByVoiceId.value[id] ?? [];
 
-  const ensurePlayableAudioUrl = (voice: VoiceActorOption): string =>
-    getVoiceLibraryService().ensurePlayableAudioUrl(voice);
+  const ensurePlayableAudioUrl = (voice: VoiceActorOption) => getVoiceLibraryService().ensurePlayableAudioUrl(voice);
 
   const generateDesignTrial = async (input: {
     prompt: string;
@@ -90,7 +89,8 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
   const createDesignedVoice = async (input: CreateDesignedVoiceInput): Promise<VoiceActorOption> => {
     await ensureLoaded();
     const created = await getVoiceLibraryService().createDesignedVoice(input);
-    voices.value.unshift(created);
+    loadSeq++;
+    voices.value = [created, ...voices.value.filter((v) => v.id !== created.id)];
     if (input.linkedNovelId && input.linkedCharacterId && input.linkedCharacterName) {
       bindingsByVoiceId.value[created.id] = [
         {
@@ -108,7 +108,8 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
   const createClonedVoice = async (input: CreateClonedVoiceInput): Promise<VoiceActorOption> => {
     await ensureLoaded();
     const created = await getVoiceLibraryService().createClonedVoice(input);
-    voices.value.unshift(created);
+    loadSeq++;
+    voices.value = [created, ...voices.value.filter((v) => v.id !== created.id)];
     syncWorkbenchVoices();
     return created;
   };
@@ -130,7 +131,9 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
       revokeBlobUrl(previousCoverUrl);
     }
 
-    voices.value[index] = updated;
+    const current = voices.value.findIndex((item) => item.id === id);
+    if (current < 0) return undefined;
+    voices.value[current] = updated;
     return updated;
   };
 

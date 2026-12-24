@@ -1,3 +1,4 @@
+import { desktopBridge } from '@/services/modules/desktop';
 import type BasePage from '@/components/base/base-page/index.vue';
 import { confirmDialog, toast, useAudioPlayer, useLibraryPages } from '@/composables';
 import { BGM_MOODS, SFX_CATEGORIES } from '@/services';
@@ -17,7 +18,9 @@ const LOOP_OPTIONS: readonly SelectOption[] = [
 ];
 
 const formatDescription = (item: AssetLibraryItem): string =>
-  'sceneHint' in item ? item.sceneHint : item.prompt || `匹配词：${item.keywords.join(' · ')}`;
+  'sceneHint' in item
+    ? item.sceneHint
+    : item.prompt || (item.keywords.length ? `匹配词：${item.keywords.join(' · ')}` : item.fileName || '');
 
 const formatSpec = (item: AssetLibraryItem): string => {
   const seconds = Math.round(item.durationSec);
@@ -159,12 +162,35 @@ export const useAssetLibrary = (): AssetLibraryController => {
   const trackId = (item: AssetLibraryItem): string => `asset-${'category' in item ? 'sfx' : 'bgm'}-${item.id}`;
   const playing = (item: AssetLibraryItem): boolean => player.isTrackPlaying(trackId(item));
 
-  const play = (item: AssetLibraryItem): void => {
+  let playSeq = 0;
+  watch([activeTab, generating], () => {
+    playSeq++;
+  });
+  onScopeDispose(() => {
+    playSeq++;
+  });
+  const play = async (item: AssetLibraryItem): Promise<void> => {
+    const request = ++playSeq;
     if (!item.playable) {
       toast.warning('该素材暂无本地可播放音频文件');
       return;
     }
     const track = 'category' in item ? assetStore.toSfxPlayerTrack(item) : assetStore.toBgmPlayerTrack(item);
+    if (player.isTrackActive(track.id)) {
+      player.togglePlay();
+      return;
+    }
+    if (!track.audioUrl) {
+      try {
+        const bytes = await desktopBridge().library.audio(item.id);
+        if (request !== playSeq) return;
+        track.audioUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)]));
+        track.releaseOnClose = true;
+      } catch {
+        if (request === playSeq) toast.error('素材音频读取失败，请检查本地文件。');
+        return;
+      }
+    }
     player.playTrack(track);
   };
 
@@ -192,6 +218,7 @@ export const useAssetLibrary = (): AssetLibraryController => {
         kind,
         targets.map((item) => item.id)
       );
+      playSeq++;
       if (targets.some((item) => player.isTrackActive(trackId(item)))) {
         player.closePlayer();
       }

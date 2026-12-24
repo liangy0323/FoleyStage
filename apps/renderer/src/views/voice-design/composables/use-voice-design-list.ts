@@ -1,3 +1,4 @@
+import { speechError } from '@/services/modules/desktop-voice';
 import { confirmDialog, toast, useAudioPlayer, useLibraryPages } from '@/composables';
 import { useVoiceLibraryStore } from '@/stores';
 import type { VoiceActorOption, VoiceDesignListController, VoiceSource, VoiceTabItem } from '@/types';
@@ -140,7 +141,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
       .join('、');
     const impact = bindings.length
       ? `将解除${examples}${bindings.length > 3 ? '等' : ''}共 ${bindings.length} 处角色绑定。`
-      : '';
+      : '当前没有角色绑定。';
 
     const confirmed = await confirmDialog({
       type: 'danger',
@@ -148,7 +149,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
       message:
         (single ? `确定删除「${single.label}」吗？` : `确定删除已选的 ${targets.length} 个音色吗？`) +
         impact +
-        '仅移除本地音色记录，不会删除云端音色或释放云端额度。',
+        '保留历史录音和计费回执，不会删除云端音色或释放云端额度。',
       confirmText: '确认删除',
     });
 
@@ -165,15 +166,16 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
       return;
     }
 
-    if (targets.some((voice) => player.isTrackActive(voice.id))) {
-      player.closePlayer();
+    try {
+      const { deletedIds } = await voiceStore.deletePersonalVoices(targets.map((voice) => voice.id));
+      if (!deletedIds.length) return;
+      if (deletedIds.includes(loadingVoice.value)) cancelPending();
+      if (deletedIds.some((id) => player.isTrackActive(id))) player.closePlayer();
+      exitBatch();
+      toast.success(single ? `已删除音色「${single.label}」` : `已删除 ${deletedIds.length} 个音色`);
+    } catch (error) {
+      toast.error(speechError(error, '音色删除失败，请重试。'));
     }
-
-    const { deletedIds } = await voiceStore.deletePersonalVoices(targets.map((voice) => voice.id));
-    if (!deletedIds.length) return;
-
-    exitBatch();
-    toast.success(single ? `已删除音色「${single.label}」` : `已删除 ${deletedIds.length} 个音色`);
   };
 
   const reset = (): void => {
@@ -208,22 +210,52 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
     isDetailOpen.value = true;
   };
 
-  const preview = (voice: VoiceActorOption): void => {
+  let request = 0;
+  const loadingVoice = ref('');
+  const cancelPending = () => {
+    request++;
+    loadingVoice.value = '';
+  };
+  onScopeDispose(cancelPending);
+  watch([activeTab, isDesignDialogOpen], cancelPending);
+  const preview = async (voice: VoiceActorOption): Promise<void> => {
+    const seq = ++request;
+    loadingVoice.value = '';
+    if (player.isTrackActive(voice.id)) {
+      player.togglePlay();
+      return;
+    }
+    player.closePlayer();
     const meta = voice.designMeta ?? voice.cloneMeta;
-    const audioUrl = voiceStore.ensurePlayableAudioUrl(voice);
-    player.playTrack({
-      id: voice.id,
-      title: voice.label,
-      subtitle: meta?.previewText || voice.style,
-      badge: VOICE_SOURCES.find((tab) => tab.value === voice.source)?.label,
-      coverUrl: meta?.coverUrl || projectAvatar(voice.id),
-      duration: meta?.previewDurationSec ?? 6,
-      audioUrl,
-    });
+    loadingVoice.value = voice.id;
+    try {
+      const result = voiceStore.ensurePlayableAudioUrl(voice);
+      const voiceUrlOwned = typeof result !== 'string';
+      const audioUrl = await result;
+      if (request !== seq || player.currentTrack.value) {
+        if (voiceUrlOwned && audioUrl.startsWith('blob:')) URL.revokeObjectURL(audioUrl);
+        return;
+      }
+      player.playTrack({
+        id: voice.id,
+        title: voice.label,
+        subtitle: meta?.previewText || voice.style,
+        badge: VOICE_SOURCES.find((tab) => tab.value === voice.source)?.label,
+        coverUrl: meta?.coverUrl || projectAvatar(voice.id),
+        duration: meta?.previewDurationSec ?? 0,
+        audioUrl,
+        releaseOnClose: voiceUrlOwned,
+      });
+    } catch (error) {
+      if (request === seq) toast.error(speechError(error, '样音读取失败，请重试'));
+    } finally {
+      if (request === seq) loadingVoice.value = '';
+    }
   };
 
   return {
     player,
+    loadingVoice,
     isReady,
     loadFailed,
     retryCatalog,

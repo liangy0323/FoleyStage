@@ -172,7 +172,7 @@ export class VoiceRecorder {
   /**
    * 停止采集、释放麦克风句柄并输出 44.1kHz / 16-bit 单声道 WAV
    */
-  async stop(): Promise<VoiceRecordingResult> {
+  async stop(maxSeconds?: number): Promise<VoiceRecordingResult> {
     this.isRecordingState = false;
     this.stopMeterLoop();
 
@@ -181,7 +181,11 @@ export class VoiceRecorder {
     const toRate = this.targetSampleRate;
     await this.teardownAudioGraph();
 
-    const normalizedSamples = resampleMono(captured, fromRate, toRate);
+    // 计时器可能晚于上限触发，按实际帧数截取。
+    const normalizedSamples = resampleMono(captured, fromRate, toRate).subarray(
+      0,
+      maxSeconds === undefined ? undefined : maxSeconds * toRate
+    );
     const wavBuffer = encodeWavPcm16(normalizedSamples, toRate);
     const wavBlob = new Blob([wavBuffer], { type: 'audio/wav' });
     const durationSec = normalizedSamples.length / toRate;

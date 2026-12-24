@@ -20,22 +20,10 @@
           </button>
         </div>
         <div class="asset-hub__actions">
-          <base-button
-            v-if="!batching && activeTab === 'sfx'"
-            size="sm"
-            variant="secondary"
-            :disabled="!isReady"
-            @click="generating = true"
-          >
+          <base-button v-if="!batching && activeTab === 'sfx'" size="sm" variant="secondary" @click="generating = true">
             <base-icon icon="Sparkles" :size="15" aria-hidden="true" />千问生成音效
           </base-button>
-          <base-button
-            v-if="!batching"
-            size="sm"
-            variant="primary"
-            :disabled="!isReady"
-            @click="isImportDialogOpen = true"
-          >
+          <base-button v-if="!batching" size="sm" variant="primary" @click="isImportDialogOpen = true">
             <base-icon icon="Upload" :size="15" aria-hidden="true" />外部导入
           </base-button>
         </div>
@@ -88,18 +76,15 @@
           <base-button size="sm" variant="secondary" @click="reset">
             <base-icon icon="RotateCcw" :size="14" aria-hidden="true" />重置
           </base-button>
-          <base-button
-            v-if="!batching"
-            size="sm"
-            variant="secondary"
-            :disabled="!rows.length || !isReady"
-            @click="batching = true"
-          >
+          <base-button v-if="!batching" size="sm" variant="secondary" :disabled="!rows.length" @click="batching = true">
             <base-icon icon="ListChecks" :size="15" aria-hidden="true" />批量操作
           </base-button>
         </div>
       </div>
 
+      <p v-if="isReady && !assetStore.packAvailable" role="status" class="asset-pack-notice">
+        未找到内置素材包，请检查安装文件。仍可导入本地音频。
+      </p>
       <base-empty v-if="loadFailed" class="library-hub__empty" title="素材库读取失败">
         <base-button variant="secondary" size="sm" @click="retryCatalog">重试</base-button>
       </base-empty>
@@ -160,7 +145,7 @@
                   {{ 'category' in item ? item.category : item.mood }}
                 </span>
                 <span class="asset-row__source" :class="{ 'asset-row__source--local': item.source !== 'builtin' }">
-                  {{ item.source === 'builtin' ? '内置' : item.source === 'qwen' ? '千问生成 · 演示' : '外部导入' }}
+                  {{ item.source === 'builtin' ? '内置' : item.source === 'qwen' ? '千问生成' : '外部导入' }}
                 </span>
                 <span v-if="!item.playable" class="asset-row__unplayable">缺少音频</span>
               </div>
@@ -185,11 +170,17 @@
             <div class="asset-row__spec u-tabular" :title="spec(item)">{{ spec(item) }}</div>
 
             <div class="asset-row__ops">
+              <sfx-download-button
+                v-if="!batching && activeTab === 'sfx' && item.source === 'qwen' && item.playable"
+                :job-id="item.id"
+                :name="item.name"
+                icon-only
+              />
               <base-button
                 v-if="!batching"
                 variant="icon"
                 size="sm"
-                :title="'删除' + typeLabel"
+                title="从素材库移除"
                 :aria-label="'删除' + typeLabel + '「' + item.name + '」'"
                 @click="remove(item)"
               >
@@ -251,6 +242,8 @@
 </template>
 
 <script setup lang="ts">
+import { useAssetLibraryStore } from '@/stores';
+import SfxDownloadButton from '@/components/business/sfx-download-button/index.vue';
 import AssetImportDialog from '@/components/business/asset-import-dialog/index.vue';
 import QwenSfxDialog from '@/components/business/qwen-sfx-dialog/index.vue';
 
@@ -297,6 +290,7 @@ const {
   afterImport,
 } = useAssetLibrary();
 
+const assetStore = useAssetLibraryStore();
 const scrollElement = computed(() => page.value?.scrollElement);
 
 const fillViewport = (): void => {

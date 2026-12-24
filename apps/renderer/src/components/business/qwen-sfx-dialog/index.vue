@@ -1,12 +1,12 @@
 <template>
   <base-dialog
-    :model-value="true"
+    :model-value="!app.isSettingsOpen"
     title="千问生成音效"
     :width="540"
     align-center
-    :show-close="!saving"
-    :close-on-click-modal="!saving"
-    :close-on-press-escape="!saving"
+    :show-close="!busy"
+    :close-on-click-modal="!busy"
+    :close-on-press-escape="!busy"
     @update:model-value="handleClose"
   >
     <div class="qwen-sfx">
@@ -16,11 +16,11 @@
       <div class="qwen-sfx__row">
         <label>
           音效名称
-          <base-input v-model="name" placeholder="例如 木门轻敲两下" :disabled="saving" />
+          <base-input v-model="name" :maxlength="128" placeholder="选填，默认取描述开头" :disabled="busy" />
         </label>
         <label>
           分类
-          <base-select v-model="category" :disabled="saving" :options="categories" aria-label="音效分类" />
+          <base-select v-model="category" :disabled="busy" :options="categories" aria-label="音效分类" />
         </label>
       </div>
       <label>
@@ -29,60 +29,101 @@
           v-model="prompt"
           aria-label="声音描述"
           maxlength="500"
-          :disabled="saving"
+          :disabled="busy"
           placeholder="写明声音来源、动作、次数、远近和空间感。仅生成音效，不含人声和配乐。"
         />
       </label>
       <div class="qwen-sfx__examples">
-        <base-button
-          v-for="item in examples"
-          :key="item.kind"
-          size="xs"
-          :disabled="saving"
-          @click="handleExample(item)"
-        >
+        <base-button v-for="item in examples" :key="item.kind" size="xs" :disabled="busy" @click="handleExample(item)">
           {{ item.name }}
         </base-button>
       </div>
       <div class="qwen-sfx__row">
-        <label>
-          目标时长
-          <base-segmented v-model="seconds" :options="durations" size="sm" :disabled="saving" aria-label="目标时长" />
-        </label>
+        <div class="qwen-sfx__duration">
+          <span>目标时长 <small>1–120 秒</small></span>
+          <div>
+            <base-segmented v-model="seconds" :options="durations" size="sm" :disabled="busy" aria-label="快捷时长" />
+            <label>
+              <input
+                v-model.number="seconds"
+                type="number"
+                min="1"
+                max="120"
+                step="1"
+                aria-label="目标秒数"
+                :aria-invalid="!validSeconds"
+                :disabled="busy"
+              />
+              秒
+            </label>
+          </div>
+        </div>
         <label>
           播放模式
-          <base-segmented v-model="mode" size="sm" :options="modes" :disabled="saving" aria-label="播放模式" />
+          <base-segmented v-model="mode" size="sm" :options="modes" :disabled="busy" aria-label="播放模式" />
         </label>
       </div>
-      <small>离线演示 · 仅生成本地合成样音供试听与保存，不会调用百炼服务或产生费用。</small>
+      <small v-if="settings.isQwenReady">千问 Next · 仅发送声音描述和目标时长，实际时长以生成结果为准。</small>
+      <small v-else
+        >请先配置百炼千问。<base-button variant="secondary" size="xs" @click="app.openSettings('speech')"
+          >去配置</base-button
+        ></small
+      >
+      <div v-if="!validSeconds" role="alert" class="qwen-sfx__error">请输入 1 到 120 之间的整数秒数。</div>
+      <div v-else-if="error || issue" role="alert" class="qwen-sfx__error">
+        {{ error || (issue && explainJob(issue)) }}
+        <small v-if="issue?.requestId" class="qwen-sfx__receipt">百炼请求编号 {{ issue.requestId }}</small>
+        <base-button v-if="retryDownload" size="xs" :disabled="!canGenerate" @click="handleGenerate(true)"
+          >重新生成</base-button
+        >
+      </div>
       <div v-if="candidate" class="qwen-sfx__preview">
         <base-icon icon="AudioWaveform" :size="18" aria-hidden="true" />
         <strong class="u-tabular">
-          {{ name }} · {{ playing ? `${player.currentTime.value.toFixed(1)} / ` : '' }}{{ candidate.durationSec }} 秒
+          {{ alreadySaved?.name || name.trim() || '音效试听' }} ·
+          {{ playing ? `${player.currentTime.value.toFixed(1)} / ` : '' }}{{ candidate.durationSec.toFixed(1) }} 秒
         </strong>
-        <base-button size="sm" :disabled="saving" @click="handleListen">
+        <base-button size="sm" :disabled="busy" @click="handleListen">
           {{ playing ? '暂停' : '试听样音' }}
         </base-button>
+        <sfx-download-button :job-id="candidate.id" :name="alreadySaved?.name || candidateName" :disabled="busy" />
       </div>
     </div>
 
     <template #footer>
-      <base-button class="qwen-sfx__generate" :disabled="!valid || saving" @click="handleGenerate">
-        <base-icon icon="Sparkles" :size="14" aria-hidden="true" />{{ candidate ? '重新生成' : '生成试听' }}
+      <base-button
+        class="qwen-sfx__generate"
+        :disabled="!canGenerate"
+        :loading="generating"
+        @click="handleGenerate(false)"
+      >
+        <base-icon v-if="!generating" icon="Sparkles" :size="14" aria-hidden="true" />{{
+          retryDownload ? '重试下载' : issue || candidate ? '重新生成' : '生成试听'
+        }}
       </base-button>
-      <base-button :disabled="saving" @click="handleClose">取消</base-button>
-      <base-button variant="primary" :loading="saving" :disabled="!candidate || !valid" @click="handleSave">
-        {{ props.context ? '入库并选用' : '保存到素材库' }}
+      <base-button :disabled="busy" @click="handleClose">取消</base-button>
+      <base-button
+        variant="primary"
+        :loading="saving"
+        :disabled="busy || !candidate || Boolean(alreadySaved && !props.context)"
+        @click="handleSave"
+      >
+        {{
+          alreadySaved ? (props.context ? '选用已有音效' : '已在素材库') : props.context ? '入库并选用' : '保存到素材库'
+        }}
       </base-button>
     </template>
   </base-dialog>
 </template>
 
 <script setup lang="ts">
-import { toast, useAudioPlayer } from '@/composables';
-import { makeSfxPreview } from '@/engine/sfx-preview';
-import { inferSfxPreviewKind, SFX_CATEGORIES } from '@/services';
-import { useAssetLibraryStore } from '@/stores';
+import type { SpeechJob } from '@foleystage/shared';
+import SfxDownloadButton from '@/components/business/sfx-download-button/index.vue';
+import { confirmDialog, toast, useAudioPlayer } from '@/composables';
+import { desktopBridge } from '@/services/modules/desktop';
+import { audioUrl, explainJob, speechError } from '@/services/modules/desktop-voice';
+import { SFX_CATEGORIES } from '@/services';
+import { useAppStore, useSettingsStore, useAssetLibraryStore } from '@/stores';
 import type { SfxAssetItem, SfxCandidatePreview, SfxCategory } from '@/types';
 
 /**
@@ -146,18 +187,33 @@ const examples = [
 ] as const;
 
 const categories = SFX_CATEGORIES.map((value) => ({ label: value, value }));
-const durations = [2, 4, 8].map((value) => ({ label: `${value} 秒`, value }));
+const durations = [2, 4, 8, 60].map((value) => ({ label: `${value} 秒`, value }));
 const modes = ['单次', '循环'].map((value) => ({ label: value, value }));
 
 const name = ref(props.prefill ?? '');
 const category = ref<SfxCategory>('日常');
 const prompt = ref(props.prefill ? `${props.prefill}。只保留动作和自然余响，无人声和配乐。` : '');
 const seconds = ref(4);
+const validSeconds = computed(() => Number.isInteger(seconds.value) && seconds.value >= 1 && seconds.value <= 120);
 const mode = ref('单次');
 const saving = ref(false);
 const candidate = shallowRef<SfxCandidatePreview | undefined>(undefined);
 
-const valid = computed<boolean>(() => Boolean(name.value.trim()) && Boolean(prompt.value.trim()));
+const app = useAppStore();
+const settings = useSettingsStore();
+const error = ref('');
+const generating = ref(false);
+const issue = shallowRef<SpeechJob>();
+const retryDownload = computed(() => issue.value?.state === 'received');
+const busy = computed(() => saving.value || generating.value);
+const canGenerate = computed(() => validSeconds.value && !!prompt.value.trim() && settings.isQwenReady && !busy.value);
+const candidateName = computed(
+  () => name.value.trim() || [...(candidate.value?.input.prompt ?? '')].slice(0, 18).join('')
+);
+const alreadySaved = computed(() =>
+  candidate.value ? assetStore.sfxItems.find((item) => item.id === candidate.value?.id) : undefined
+);
+let disposed = false;
 const playing = computed<boolean>(() => Boolean(candidate.value && player.isTrackPlaying(candidate.value.id)));
 
 const handleExample = (item: (typeof examples)[number]): void => {
@@ -184,85 +240,134 @@ const resetCandidate = (): void => {
   candidate.value = undefined;
 };
 
-const handleGenerate = (): void => {
-  if (!valid.value || saving.value) return;
-  resetCandidate();
-  const matchedExample = examples.find((item) => item.prompt === prompt.value.trim());
-  const kind = matchedExample?.kind ?? inferSfxPreviewKind(`${name.value} ${category.value} ${prompt.value}`);
-  const file = makeSfxPreview(kind, seconds.value, `${name.value}|${prompt.value}`, `${name.value.trim()}.wav`);
-  const id =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `qwen-sfx-${Date.now()}`;
-  const url =
-    typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-      ? URL.createObjectURL(file)
-      : `mock-qwen-sfx://${id}.wav`;
-
-  candidate.value = {
-    id,
-    file,
-    url,
-    durationSec: seconds.value,
-  };
-};
-
 const handleListen = (): void => {
   const item = candidate.value;
-  if (!item) return;
+  if (!item || busy.value) return;
   player.playTrack({
     inline: true,
     id: item.id,
-    title: name.value.trim() || '演示音效',
+    title: name.value.trim() || '音效试听',
     duration: item.durationSec,
     audioUrl: item.url,
-    badge: '千问音效 · 离线演示',
+    badge: '千问生成',
   });
 };
 
+const handleGenerate = async (fresh: boolean): Promise<void> => {
+  if (!canGenerate.value) return;
+  // 只把描述和目标时长送入预检，台词、素材名称和分类始终留在本地。
+  const input: SfxCandidatePreview['input'] = { kind: 'sfx', prompt: prompt.value.trim(), seconds: seconds.value };
+  generating.value = true;
+  error.value = '';
+  try {
+    const api = desktopBridge().speech;
+    let job: SpeechJob;
+    if (retryDownload.value && issue.value && !fresh) {
+      // 重试绑定原回执，切换空间或配置也不能转成新生成。
+      job = await api.recover(issue.value.id);
+    } else {
+      let retryJobId = issue.value?.id;
+      let plan = await api.plan(input, retryJobId ? { retryJobId } : !!candidate.value);
+      // 重新打开后命中的是旧记录，直接询问是否新生成，避免把旧失败显示成本轮失败。
+      if (!retryJobId && plan.job.state === 'unknown' && !disposed) {
+        issue.value = plan.job;
+        retryJobId = plan.job.id;
+        plan = await api.plan(input, { retryJobId });
+      }
+      job = plan.job;
+      if (job.state === 'planned') {
+        const ok =
+          !disposed &&
+          (await confirmDialog({
+            title: retryJobId || candidate.value ? '确认重新生成音效' : '确认生成音效',
+            type: retryJobId ? 'warning' : 'info',
+            message: [
+              '约 ' +
+                input.seconds +
+                ' 秒 · ' +
+                [...input.prompt].slice(0, 52).join('') +
+                ([...input.prompt].length > 52 ? '…' : ''),
+              retryJobId ? '相同内容上次未取得音频，原请求可能已计费。继续将发起一次新的付费生成。' : plan.notice,
+            ].join('\n'),
+            confirmText: retryJobId ? '确认重新生成' : '确认生成',
+          }));
+        if (!ok || disposed) {
+          await api.cancel(job.id);
+          return;
+        }
+        job = await api.confirm({ jobId: job.id, input, approveCost: true, retryJobId });
+      } else if (job.state === 'received' && !disposed) {
+        issue.value = job;
+        job = await api.recover(job.id);
+      }
+    }
+    if (disposed) return;
+    issue.value = job.state === 'received' || job.state === 'unknown' ? job : undefined;
+    if (job.state !== 'ready' || !job.hasAudio) {
+      error.value = explainJob(job);
+      return;
+    }
+    const bytes = await api.sample({ jobId: job.id });
+    if (disposed) return;
+    resetCandidate();
+    candidate.value = { id: job.id, input, url: audioUrl(bytes), durationSec: (job.durationMs ?? 0) / 1000 };
+  } catch (err) {
+    error.value = speechError(err, '请求未完成，请先核对百炼账单。');
+  } finally {
+    generating.value = false;
+  }
+};
+
 const handleClose = (): void => {
-  if (!saving.value) emits('close');
+  if (!busy.value && !app.isSettingsOpen) emits('close');
 };
 
 const handleSave = async (): Promise<void> => {
-  if (!candidate.value || !valid.value || saving.value) return;
+  const item = candidate.value;
+  if (!item || busy.value) return;
+  if (alreadySaved.value) {
+    if (props.context) {
+      emits('saved', alreadySaved.value);
+      emits('close');
+    }
+    return;
+  }
   saving.value = true;
-  const { file, durationSec } = candidate.value;
-  const savedUrl =
-    typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-      ? URL.createObjectURL(file)
-      : `mock-qwen-sfx://saved-${Date.now()}.wav`;
-
+  error.value = '';
   try {
-    const item = await assetStore.importSfxAsset(
-      {
-        name: name.value.trim(),
-        prompt: prompt.value.trim(),
-        category: category.value,
-        durationSec,
-        keywords: [category.value],
-        loop: mode.value === '循环',
-        audioUrl: savedUrl,
-        fileName: `${name.value.trim()}.wav`,
-        format: 'WAV 本地演示',
-        sizeLabel: `${Math.max(1, Math.ceil(file.size / 1024))} KB`,
-      },
-      file
-    );
-    emits('saved', item);
+    const id = await desktopBridge().speech.save({
+      jobId: item.id,
+      input: item.input,
+      name: candidateName.value,
+      effect: { category: category.value, keywords: [category.value], loop: mode.value === '循环' },
+    });
+    await assetStore.loadCatalog();
+    const saved = assetStore.sfxItems.find((row) => row.id === id);
+    if (!saved || assetStore.loadFailed) throw new Error('音效已入库，读取列表失败。请重试保存，无需重新生成。');
+    if (disposed) return;
+    emits('saved', saved);
     emits('close');
-    toast.success('演示音效已保存到素材库');
-  } catch {
-    if (savedUrl.startsWith('blob:')) URL.revokeObjectURL(savedUrl);
-    toast.error('音效保存失败，请重试');
+    toast.success('音效已保存到素材库');
+  } catch (err) {
+    error.value = speechError(err, '音效保存失败，请重试');
   } finally {
     saving.value = false;
   }
 };
 
-// 修改声音描述或目标时长立即作废旧候选样音，需重新生成后才可保存。
-watch([prompt, seconds], resetCandidate);
-onBeforeUnmount(resetCandidate);
+watch(
+  [prompt, seconds],
+  () => {
+    resetCandidate();
+    issue.value = undefined;
+    error.value = '';
+  },
+  { flush: 'sync' }
+);
+onBeforeUnmount(() => {
+  disposed = true;
+  resetCandidate();
+});
 </script>
 
 <style lang="scss" src="./index.scss" scoped></style>

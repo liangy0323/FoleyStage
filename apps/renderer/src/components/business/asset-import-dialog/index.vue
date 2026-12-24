@@ -14,7 +14,7 @@
       <div v-if="!props.lockKind" class="asset-import__mode">
         <base-segmented v-model="kind" :options="kindOptions" size="sm" />
         <span class="asset-import__path">
-          归档目录：<code>{{ kind === 'sfx' ? '工作根目录\\assets\\sfx\\' : '工作根目录\\assets\\bgm\\' }}</code>
+          归档目录：<code>{{ kind === 'sfx' ? '工作根目录\\imports\\sfx\\' : '工作根目录\\imports\\bgm\\' }}</code>
         </span>
       </div>
 
@@ -40,7 +40,7 @@
           <span v-if="pickedFileName" class="u-tabular">
             {{ pickedFormat }} · {{ pickedSizeLabel }} · 时长约 {{ formatDur(pickedDurationSec) }}
           </span>
-          <span v-else>仅保存在当前会话本地素材库演示目录，不上传云端</span>
+          <span v-else>单个文件不超过 128 MB，保存到本机，不改动原文件</span>
         </div>
         <div class="asset-dropzone__ops">
           <base-button
@@ -172,6 +172,7 @@
 </template>
 
 <script setup lang="ts">
+import { speechError } from '@/services/modules/desktop-voice';
 import { toast, useAudioPlayer } from '@/composables';
 import { BGM_MOODS, SFX_CATEGORIES } from '@/services';
 import { useAssetLibraryStore } from '@/stores';
@@ -319,13 +320,18 @@ const clearPickedFile = (revokeUrl = true): void => {
   isDragging.value = false;
 };
 
+let autoName = '';
 const acceptAudioFile = (file: File): void => {
   if (saving.value) return;
+  if (file.size > 128 * 1024 * 1024) {
+    toast.warning('请选择不超过 128 MB 的音频文件');
+    return;
+  }
   if (file.size <= 0) {
     toast.warning('所选音频文件为空，请重新选择');
     return;
   }
-  if (!/\.(ogg|wav|mp3|m4a|flac|aac|opus)$/i.test(file.name) && !file.type.startsWith('audio/')) {
+  if (!/\.(ogg|wav|mp3|m4a|flac|aac|opus)$/i.test(file.name)) {
     toast.warning('请选择常见音频文件（OGG / WAV / MP3 / M4A / FLAC）');
     return;
   }
@@ -340,7 +346,8 @@ const acceptAudioFile = (file: File): void => {
   pickedDurationSec.value = 0;
 
   const baseName = file.name.replace(/\.[^.]+$/, '').trim();
-  if (!assetName.value.trim() && baseName) {
+  if ((!assetName.value.trim() || assetName.value === autoName) && baseName) {
+    autoName = baseName;
     assetName.value = baseName;
   }
   if (kind.value === 'sfx' && !props.prefillKeyword) {
@@ -441,7 +448,7 @@ const handleSubmit = async (keepOpen: boolean): Promise<void> => {
         },
         file
       );
-      clearPickedFile(false);
+      clearPickedFile(created.audioUrl !== pickedAudioUrl.value);
       toast.success(`已导入音效「${created.name}」`);
       emits('imported-sfx', created);
     } else {
@@ -460,7 +467,7 @@ const handleSubmit = async (keepOpen: boolean): Promise<void> => {
         },
         file
       );
-      clearPickedFile(false);
+      clearPickedFile(created.audioUrl !== pickedAudioUrl.value);
       toast.success(`已导入配乐「${created.name}」`);
       emits('imported-bgm', created);
     }
@@ -470,8 +477,8 @@ const handleSubmit = async (keepOpen: boolean): Promise<void> => {
     } else {
       isOpen.value = false;
     }
-  } catch {
-    toast.error('素材导入失败，请检查文件后重试');
+  } catch (error) {
+    toast.error(speechError(error, '素材导入失败，请检查文件后重试'));
   } finally {
     saving.value = false;
     continueAfterSave.value = false;
@@ -485,6 +492,7 @@ const handleReset = (): void => {
 watch(isOpen, (nowOpen) => {
   if (!nowOpen) return;
   kind.value = props.initialKind;
+  autoName = '';
   assetName.value = props.prefillName;
   keywordsText.value = props.prefillKeyword;
   sceneHint.value = '';

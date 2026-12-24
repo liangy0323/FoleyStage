@@ -2,7 +2,7 @@ import type { CreationActivityEvent, DevFixtureScenario, StudioStatsSnapshot, Wo
 import { localDateKey } from '@/utils';
 
 import { buildLargeAssetCatalog, createDemoAssetLibraryService, setAssetLibraryService } from './asset-service';
-import { createDemoSettingsService, setSettingsService } from './settings-service';
+import { createDemoSettingsService, resetSettingsService, setSettingsService } from './settings-service';
 import { buildLargeVoiceCatalog, createDemoVoiceLibraryService, setVoiceLibraryService } from './voice-service';
 import { createDemoWorkbenchService, setWorkbenchService } from './workbench-service';
 
@@ -162,11 +162,12 @@ export const applyDevFixtureScenario = async (
   scenario: DevFixtureScenario,
   handlers: {
     reloadWorkbench: () => Promise<void>;
+    reloadSettings?: () => Promise<boolean>;
     reloadVoices?: () => Promise<void>;
     reloadAssets?: () => Promise<void>;
     resetSettings: () => void;
-    seedSingleModel: () => void;
-    seedMultiModels: () => void;
+    seedSingleModel: () => Promise<void>;
+    seedMultiModels: () => Promise<void>;
   }
 ): Promise<void> => {
   handlers.resetSettings();
@@ -174,13 +175,13 @@ export const applyDevFixtureScenario = async (
   setAssetLibraryService(createDemoAssetLibraryService());
 
   const syncAll = async (): Promise<void> => {
-    await Promise.all([handlers.reloadVoices?.(), handlers.reloadAssets?.()]);
+    await Promise.all([handlers.reloadSettings?.(), handlers.reloadVoices?.(), handlers.reloadAssets?.()]);
     await handlers.reloadWorkbench();
   };
 
   if (scenario === 'empty') {
     setWorkbenchService(createDemoWorkbenchService());
-    setSettingsService(createDemoSettingsService());
+    resetSettingsService();
     await syncAll();
     return;
   }
@@ -236,8 +237,10 @@ export const applyDevFixtureScenario = async (
       })
     );
     setSettingsService(createDemoSettingsService());
-    handlers.seedSingleModel();
-    await syncAll();
+    await handlers.reloadSettings?.();
+    await handlers.seedSingleModel();
+    await Promise.all([handlers.reloadVoices?.(), handlers.reloadAssets?.()]);
+    await handlers.reloadWorkbench();
     return;
   }
 
@@ -251,8 +254,10 @@ export const applyDevFixtureScenario = async (
       })
     );
     setSettingsService(createDemoSettingsService());
-    handlers.seedMultiModels();
-    await syncAll();
+    await handlers.reloadSettings?.();
+    await handlers.seedMultiModels();
+    await Promise.all([handlers.reloadVoices?.(), handlers.reloadAssets?.()]);
+    await handlers.reloadWorkbench();
     return;
   }
 
@@ -293,7 +298,7 @@ export const applyDevFixtureScenario = async (
       })
     );
     setWorkbenchService(createDemoWorkbenchService());
-    setSettingsService(createDemoSettingsService());
+    resetSettingsService();
     await syncAll();
     return;
   }
@@ -308,7 +313,7 @@ export const applyDevFixtureScenario = async (
       })
     );
     setWorkbenchService(createDemoWorkbenchService());
-    setSettingsService(createDemoSettingsService());
+    resetSettingsService();
     await syncAll();
   }
 };

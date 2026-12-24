@@ -189,9 +189,9 @@ export interface RecordedAudioPayload {
   sampleRate: number;
 
   /**
-   * 是否为演示模拟录制产物
+   * 原始 WAV 数据，仅在确认后提交
    */
-  isSimulated: boolean;
+  blob: Blob;
 }
 
 /**
@@ -219,12 +219,7 @@ export interface SelectedAudioFile {
   objectUrl?: string;
 
   /**
-   * 音频采集来源：upload 上传，record 录音，sample 示例
+   * 音频采集来源：upload 上传，record 录音
    */
-  origin: 'upload' | 'record' | 'sample';
-
-  /**
-   * 是否为演示模拟录制产物
-   */
-  isSimulated?: boolean;
+  origin: 'upload' | 'record';
 }

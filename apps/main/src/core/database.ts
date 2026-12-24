@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isAsyncFunction } from 'node:util/types';
+import { readBuiltinCatalog, registerBuiltins } from './builtin-library';
 
 /**
  * 与应用目录中的 database/schema.sql 对应。开发期不在旧库上猜测结构或执行迁移。
@@ -121,6 +122,8 @@ const openWorkspaceDatabase = (userDataDirectory: string): DatabaseSync => {
     if (db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode !== 'wal') {
       throw new Error('无法启用本地数据库的 WAL 日志。');
     }
+    const catalog = readBuiltinCatalog();
+    if (catalog.size) transaction(db, () => registerBuiltins(db, catalog));
     recoverInterruptedTasks(db);
     return db;
   } catch (error) {

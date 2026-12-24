@@ -19,22 +19,25 @@
             {{ tab.label }}<span class="library-tabs__count u-tabular">{{ tab.count }}</span>
           </button>
         </div>
-        <base-button
-          v-if="!batching && activeTab === 'design'"
-          size="sm"
-          variant="primary"
-          @click="isDesignDialogOpen = true"
-        >
-          <base-icon icon="Sparkles" :size="15" aria-hidden="true" />新建音色
-        </base-button>
-        <base-button v-else-if="!batching && activeTab === 'clone'" size="sm" variant="primary" @click="openClone">
-          <base-icon icon="Mic" :size="15" aria-hidden="true" />克隆音色
-        </base-button>
+        <div class="voice-hub__actions">
+          <base-button
+            v-if="!batching && activeTab === 'design'"
+            size="sm"
+            variant="primary"
+            @click="isDesignDialogOpen = true"
+          >
+            <base-icon icon="Sparkles" :size="15" aria-hidden="true" />新建音色
+          </base-button>
+          <base-button v-else-if="!batching && activeTab === 'clone'" size="sm" variant="primary" @click="openClone">
+            <base-icon icon="Mic" :size="15" aria-hidden="true" />克隆音色
+          </base-button>
+        </div>
       </header>
 
       <div class="library-hub__tools">
         <div class="library-hub__filters">
           <base-select
+            v-if="activeTab !== 'preset'"
             v-model="age"
             class="library-hub__filter"
             :class="{ 'library-hub__filter--active': age !== 'all' }"
@@ -106,16 +109,20 @@
                 v-if="!batching"
                 type="button"
                 class="voice-card__play"
+                :disabled="loadingVoice === voice.id"
+                :aria-busy="loadingVoice === voice.id"
                 :aria-pressed="player.isTrackPlaying(voice.id)"
                 :aria-label="(player.isTrackPlaying(voice.id) ? '暂停试听' : '试听') + voice.label"
                 @click="preview(voice)"
               >
                 <base-icon
+                  v-if="loadingVoice !== voice.id"
                   :icon="player.isTrackPlaying(voice.id) ? 'Pause' : 'Play'"
                   :size="18"
                   fill="currentColor"
                   aria-hidden="true"
                 />
+                <span v-else>…</span>
               </button>
             </base-poster>
             <component
@@ -131,7 +138,9 @@
                   {{ formatVoiceAgeGroup(voice.ageGroup) }}{{ formatVoiceGender(voice.gender) }}
                 </span>
               </span>
-              <span class="voice-card__desc" :title="voice.style">{{ voice.style }}</span>
+              <span class="voice-card__desc" :title="voice.style || voice.designMeta?.prompt">{{
+                voice.style || voice.designMeta?.prompt
+              }}</span>
             </component>
             <label v-if="batching" class="voice-card__select">
               <input
@@ -204,6 +213,7 @@ import { useVoiceDesignList } from './composables/use-voice-design-list';
 
 const {
   player,
+  loadingVoice,
   isReady,
   loadFailed,
   retryCatalog,

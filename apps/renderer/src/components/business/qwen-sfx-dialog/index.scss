@@ -30,6 +30,60 @@
     }
   }
 
+  &__duration {
+    display: grid;
+    gap: 8px;
+
+    small {
+      margin-left: 4px;
+    }
+
+    > div,
+    label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    :deep(.base-segmented[data-size='sm']) {
+      --item-padding: 9px;
+    }
+
+    label {
+      padding: 0 8px;
+      color: var(--text-secondary);
+      border-radius: var(--radius-sm);
+      background: var(--bg-field);
+      border: 1px solid var(--border-subtle);
+      height: 32px;
+
+      &:focus-within {
+        border-color: var(--color-primary);
+      }
+    }
+
+    input {
+      width: 46px;
+      color: var(--text-primary);
+      background: transparent;
+      outline: none;
+      border: 0;
+      text-align: center;
+    }
+  }
+
+  &__receipt {
+    display: block;
+    user-select: text;
+    margin: 4px 0;
+  }
+
+  &__error {
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+  }
+
   &__context {
     overflow: hidden;
     white-space: nowrap;

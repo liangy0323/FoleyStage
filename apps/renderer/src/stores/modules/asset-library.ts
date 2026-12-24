@@ -18,7 +18,7 @@ const revokeBlobUrl = (url?: string): void => {
 };
 
 /**
- * 素材库状态仓库：管理音效与背景音乐的本地目录、导入与千问演示生成，
+ * 素材库状态仓库：管理音效与背景音乐的本地目录、导入与千问生成，
  * 并将 BGM 与音效数量实时同步到工作台概况。
  */
 export const useAssetLibraryStore = defineStore('asset-library', () => {
@@ -26,6 +26,7 @@ export const useAssetLibraryStore = defineStore('asset-library', () => {
 
   const sfxItems = ref<SfxAssetItem[]>([]);
   const bgmItems = ref<BgmAssetItem[]>([]);
+  const packAvailable = ref(true);
   const ready = ref(false);
   const loadFailed = ref(false);
   let loadSeq = 0;
@@ -43,6 +44,7 @@ export const useAssetLibraryStore = defineStore('asset-library', () => {
     try {
       const snapshot = await getAssetLibraryService().fetchCatalog();
       if (seq !== loadSeq) return;
+      packAvailable.value = snapshot.packAvailable !== false;
       sfxItems.value = snapshot.sfxItems;
       bgmItems.value = snapshot.bgmItems;
       ready.value = true;
@@ -114,7 +116,7 @@ export const useAssetLibraryStore = defineStore('asset-library', () => {
     id: `asset-sfx-${item.id}`,
     title: item.name,
     subtitle: `${item.category} · ${item.loop ? '循环音效' : '单次音效'} · ${item.format}`,
-    badge: item.source === 'builtin' ? '内置音效' : item.source === 'qwen' ? '千问生成 · 演示' : '外部导入',
+    badge: item.source === 'builtin' ? '内置音效' : item.source === 'qwen' ? '千问生成' : '外部导入',
     duration: Math.max(0.5, item.durationSec),
     audioUrl: resolveAudioUrl(item),
   });
@@ -141,6 +143,7 @@ export const useAssetLibraryStore = defineStore('asset-library', () => {
   return {
     sfxItems,
     bgmItems,
+    packAvailable,
     ready,
     loadFailed,
     loadCatalog,

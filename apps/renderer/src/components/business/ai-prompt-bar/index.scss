@@ -1,0 +1,86 @@
+.ai-prompt-bar {
+  position: relative;
+  padding: 12px 10px 9px;
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  background: var(--bg-surface-elevated);
+  transition: border-color var(--duration-fast) ease;
+
+  &:focus-within {
+    border-color: var(--color-primary-border);
+  }
+
+  &__context {
+    padding: 0 4px 7px;
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+  }
+
+  &__editor {
+    width: 100%;
+    display: block;
+    field-sizing: content;
+    font-size: var(--font-size-base);
+    line-height: 1.65;
+    min-height: 1lh;
+    max-height: 5lh;
+    resize: none;
+    padding: 0 4px;
+    color: var(--text-primary);
+    caret-color: var(--color-primary);
+    background: transparent;
+    border: 0;
+    outline: 0;
+    scrollbar-width: thin;
+
+    &::placeholder {
+      color: var(--text-secondary);
+      opacity: 0.8;
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+
+  &__tools {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 9px;
+    min-width: 0;
+    margin-left: -5px;
+  }
+
+  &__send {
+    display: grid;
+    place-items: center;
+    margin-left: auto;
+    width: 29px;
+    height: 29px;
+    flex: none;
+    border-radius: 50%;
+    color: var(--bg-field);
+    background: var(--color-primary);
+    transition:
+      background-color var(--duration-fast) ease,
+      color var(--duration-fast) ease,
+      filter var(--duration-fast) ease;
+
+    &:enabled:hover {
+      filter: brightness(1.12);
+    }
+
+    &:disabled {
+      background: var(--border-default);
+      color: var(--text-muted);
+      cursor: default;
+    }
+
+    &.is-busy {
+      background: var(--text-primary);
+      color: var(--bg-field);
+    }
+  }
+}

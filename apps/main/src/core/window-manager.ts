@@ -69,6 +69,34 @@ export const getWindowState = (win: BrowserWindow): WindowState => ({
   isAlwaysOnTop: win.isAlwaysOnTop(),
 });
 
+/** 仅允许工作台主文档请求麦克风。摄像头、混合权限和子框架一律拒绝。 */
+export const configureWindowPermissions = (win: BrowserWindow): void => {
+  const trusted = (
+    sender: Electron.WebContents | null,
+    details: { isMainFrame: boolean; requestingUrl?: string }
+  ): boolean =>
+    !win.isDestroyed() &&
+    sender === win.webContents &&
+    details.isMainFrame &&
+    isTrustedRendererUrl(sender.getURL()) &&
+    isTrustedRendererUrl(details.requestingUrl ?? '');
+  win.webContents.session.setPermissionRequestHandler((sender, permission, callback, details) => {
+    callback(
+      permission === 'clipboard-sanitized-write' ||
+        (permission === 'media' &&
+          trusted(sender, details) &&
+          'mediaTypes' in details &&
+          details.mediaTypes?.length === 1 &&
+          details.mediaTypes[0] === 'audio')
+    );
+  });
+  win.webContents.session.setPermissionCheckHandler(
+    (sender, permission, _origin, details) =>
+      permission === 'clipboard-sanitized-write' ||
+      (permission === 'media' && details.mediaType === 'audio' && trusted(sender, details))
+  );
+};
+
 /**
  * 创建并登记主窗口，页面准备好后再显示以避免启动白屏。
  *
@@ -111,12 +139,7 @@ export const createMainWindow = (): BrowserWindow => {
   }
 
   // 工作台的 Preload 仅服务当前窗口，拦截网页发起的新窗口、离开工作台的导航与非白名单设备权限。
-  win.webContents.session.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(permission === 'clipboard-sanitized-write');
-  });
-  win.webContents.session.setPermissionCheckHandler((_webContents, permission) => {
-    return permission === 'clipboard-sanitized-write';
-  });
+  configureWindowPermissions(win);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => {
     if (!isTrustedRendererUrl(event.url)) event.preventDefault();

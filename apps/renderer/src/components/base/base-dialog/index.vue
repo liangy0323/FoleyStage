@@ -249,6 +249,8 @@ const handleBeforeLeave = (): void => {
 };
 
 const handleAfterLeave = (): void => {
+  // 切到设置后快速返回时，上一次退场不能清空重新打开的表单。
+  if (isVisible.value) return;
   if (props.destroyOnClose) {
     isRendered.value = false;
   }

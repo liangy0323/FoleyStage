@@ -124,7 +124,7 @@ export interface SfxAssetItem {
   /**
    * 声道数（1 单声道 / 2 立体声）
    */
-  channels: 1 | 2;
+  channels?: 1 | 2;
 
   /**
    * 关联图标名
@@ -372,28 +372,11 @@ export interface ImportBgmInput {
   audioUrl?: string;
 }
 
-/**
- * 千问生成音效弹窗中的本地模拟候选样音
- */
+/** 输入快照用于确认入库，回放时长取自实际 WAV。 */
 export interface SfxCandidatePreview {
-  /**
-   * 候选试听临时标识
-   */
   id: string;
-
-  /**
-   * 本地合成的 WAV 文件对象
-   */
-  file: File;
-
-  /**
-   * 供播放器回放的 ObjectURL
-   */
+  input: Extract<import('@foleystage/shared').SpeechInput, { kind: 'sfx' }>;
   url: string;
-
-  /**
-   * 生成候选时的目标时长（秒）
-   */
   durationSec: number;
 }
 
@@ -425,6 +408,7 @@ export interface AssetLibraryService {
    * 读取当前可见的音效与背景音乐全量目录快照
    */
   fetchCatalog: () => Promise<{
+    packAvailable?: boolean;
     sfxItems: SfxAssetItem[];
     bgmItems: BgmAssetItem[];
   }>;

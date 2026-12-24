@@ -1,13 +1,40 @@
 import type { ComputedRef, Ref } from 'vue';
-import type { AppRuntimeInfo } from '@foleystage/shared';
+import type {
+  AppRuntimeInfo,
+  ChatModelSettings,
+  ConnectionCheck,
+  ModelFields,
+  ModelProvider,
+  ServiceProxy,
+  SettingsChange,
+  SettingsSnapshot,
+  SpeechDraft,
+  StudioPreferences,
+  ThinkingCapability,
+  ThinkingEffort,
+} from '@foleystage/shared';
+
+export type {
+  ChatModelSettings,
+  ConnectionCheck,
+  ModelFields,
+  ModelProvider,
+  ServiceProxy,
+  SettingsChange,
+  SettingsSnapshot,
+  SpeechDraft,
+  StudioPreferences,
+  ThinkingCapability,
+  ThinkingEffort,
+};
 
 /**
- * 导出音频格式：wav 无损母带，mp3 发行，flac 无损压缩，stems 分轨打包
+ * 导出音频格式：与共享 StudioPreferences['exportFormat'] 完全一致
  */
-export type ExportFormat = 'wav' | 'mp3' | 'flac' | 'stems';
+export type ExportFormat = StudioPreferences['exportFormat'];
 
 /**
- * 响度标准化目标：-16 适合播客，-14 适合视频，raw 保持原始电平
+ * 响度标准化界面分段选项：-16 播客，-14 视频，raw 保持原始电平（对应共享 null）
  */
 export type LoudnessTarget = '-16' | '-14' | 'raw';
 
@@ -17,24 +44,19 @@ export type LoudnessTarget = '-16' | '-14' | 'raw';
 export type SettingsTabId = 'models' | 'speech' | 'proxy' | 'export' | 'storage' | 'about';
 
 /**
- * 单个模型服务商的网络代理策略：direct 直连，global 走全局代理，custom 走独立代理地址
+ * 单个模型或语音服务的网络代理策略
  */
-export type ProxyMode = 'direct' | 'global' | 'custom';
+export type ProxyMode = ServiceProxy['proxyMode'];
 
 /**
- * 编剧与导演大模型支持的预设服务商标识
+ * 预设服务商标识别名（复用共享 ModelProvider）
  */
-export type LlmPresetId = 'deepseek' | 'kimi' | 'doubao' | 'glm' | 'minimax' | 'gemini' | 'ollama' | 'custom';
+export type LlmPresetId = ModelProvider;
 
 /**
- * 预设服务商与用户新增模型的统一标识
+ * 聊天模型唯一标识（预设为服务商名，个人新增为 model-*）
  */
-export type LlmProviderId = LlmPresetId | `model-${string}`;
-
-/**
- * 大模型接口通信协议族
- */
-export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'ollama';
+export type LlmProviderId = string;
 
 /**
  * 连通性测试运行状态
@@ -42,73 +64,28 @@ export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'ol
 export type ConnectionTestStatus = 'idle' | 'testing' | 'ok' | 'error';
 
 /**
+ * 设置快照读取状态：idle 初始，loading 读取中，ready 已就绪，error 读取失败
+ */
+export type SettingsLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+/**
  * 检查更新运行状态：idle 初始，checking 检查中，current 已是最新，available 有新版本，error 检查失败
  */
 export type UpdateCheckStatus = 'idle' | 'checking' | 'current' | 'available' | 'error';
 
 /**
- * 单个聊天模型配置项
+ * 单条模型在前端会话中的连通性检测状态（仅瞬态，不落库）
  */
-export interface LlmProviderConfig {
+export interface ModelConnectionState {
   /**
-   * 配置稳定标识
+   * 最近一次连通测试状态
    */
-  id: LlmProviderId;
+  status: ConnectionTestStatus;
 
   /**
-   * 新增模型所属的服务商预设标识，预设条目此项为空
+   * 最近一次连通测试反馈文案
    */
-  presetId?: LlmPresetId;
-
-  /**
-   * 面向用户的显示名称
-   */
-  label: string;
-
-  /**
-   * 底层协议类型
-   */
-  protocol: LlmProtocol;
-
-  /**
-   * 接口基础地址
-   */
-  baseUrl: string;
-
-  /**
-   * 模型 ID
-   */
-  model: string;
-
-  /**
-   * 仅保存在当前内存会话中的演示密钥，绝不写入 Web 存储、文件或日志
-   */
-  apiKey: string;
-
-  /**
-   * 是否必须填写密钥（本机 Ollama 允许免密）
-   */
-  requiresKey: boolean;
-
-  /**
-   * 网络代理策略
-   */
-  proxyMode: ProxyMode;
-
-  /**
-   * 独立代理地址
-   */
-  customProxyUrl: string;
-
-  /**
-   * 最近一次模拟连通测试状态
-   */
-  lastTestStatus: ConnectionTestStatus;
-
-  /**
-   * 最近一次模拟连通测试反馈文案
-   */
-  lastTestMessage: string;
+  message: string;
 }
 
 /**
@@ -116,7 +93,7 @@ export interface LlmProviderConfig {
  */
 export interface AddLlmModelInput {
   /**
-   * 显示名称（可为空，为空时沿用模型 ID）
+   * 显示名称（可为空，为空时主进程沿用模型 ID）
    */
   label: string;
 
@@ -131,7 +108,7 @@ export interface AddLlmModelInput {
   baseUrl: string;
 
   /**
-   * 演示密钥（云端服务可先留空，后续补填）
+   * 临时输入的密钥（可选；绝不持久化到 Web 存储）
    */
   apiKey: string;
 
@@ -147,23 +124,51 @@ export interface AddLlmModelInput {
 }
 
 /**
- * 修改已有聊天模型配置时的增量更新载荷
+ * 模型编辑区本地草稿状态（隔离未提交输入与主进程真实快照，密钥仅短期留存并在提交/取消后清空）
  */
-export type LlmProviderPatch = Partial<
-  Pick<LlmProviderConfig, 'baseUrl' | 'model' | 'apiKey' | 'proxyMode' | 'customProxyUrl'>
->;
+export interface ModelEditDraft {
+  /**
+   * 正在编辑的模型 ID
+   */
+  model: string;
+
+  /**
+   * 正在编辑的接口基础地址
+   */
+  baseUrl: string;
+
+  /**
+   * 本次新输入的替代密钥（已保存密钥永不回显，默认为空）
+   */
+  apiKey: string;
+
+  /**
+   * 是否显式请求清除已保存密钥（提交时发送空串 apiKey: ''）
+   */
+  clearKey: boolean;
+
+  /**
+   * 正在编辑的代理策略
+   */
+  proxyMode: ProxyMode;
+
+  /**
+   * 正在编辑的独立代理地址
+   */
+  customProxyUrl: string;
+}
 
 /**
- * 百炼千问语音服务配置
+ * 百炼千问语音服务草稿表单字段（已保存密钥永不回显，留空表示保留原密钥）
  */
-export interface QwenTtsConfig {
+export interface QwenSpeechDraftForm {
   /**
-   * 阿里云百炼北京地域的业务空间 ID
+   * 阿里云百炼北京地域的业务空间 ID 或地址
    */
   workspaceId: string;
 
   /**
-   * 仅存于当前内存会话中的演示密钥
+   * 本次新输入的 API Key（已配置后编辑默认为空，仅新填时随草稿传入）
    */
   apiKey: string;
 
@@ -176,25 +181,10 @@ export interface QwenTtsConfig {
    * 独立代理地址
    */
   customProxyUrl: string;
-
-  /**
-   * 最近一次模拟连通测试状态
-   */
-  lastTestStatus: ConnectionTestStatus;
-
-  /**
-   * 最近一次模拟连通测试反馈文案
-   */
-  lastTestMessage: string;
 }
 
 /**
- * 百炼千问表单可编辑字段集合
- */
-export type QwenTtsEditableFields = Pick<QwenTtsConfig, 'workspaceId' | 'apiKey' | 'proxyMode' | 'customProxyUrl'>;
-
-/**
- * 音频导出默认参数配置
+ * 音频导出默认参数视图模型
  */
 export interface ExportSettingsConfig {
   /**
@@ -203,7 +193,7 @@ export interface ExportSettingsConfig {
   defaultFormat: ExportFormat;
 
   /**
-   * 默认响度标准化目标
+   * 默认响度标准化目标（界面分段值）
    */
   defaultLoudness: LoudnessTarget;
 
@@ -269,7 +259,7 @@ export interface StartupCheckItem {
 }
 
 /**
- * 模拟连通性检测返回结果
+ * 连通性检测返回结果
  */
 export interface ConnectionTestResult {
   /**
@@ -278,7 +268,7 @@ export interface ConnectionTestResult {
   ok: boolean;
 
   /**
-   * 明确标注模拟属性的反馈文案
+   * 面向用户的反馈文案
    */
   message: string;
 }
@@ -323,39 +313,64 @@ export interface ClearCacheResult {
   clearedAtLabel: string;
 
   /**
-   * 明确标注模拟属性的结果提示
+   * 结果说明文案
    */
   message: string;
 }
 
 /**
- * 设置页外部能力适配接口，便于后续替换为 Electron 主进程真实服务
+ * 设置页外部能力适配接口：桌面端默认直连 S2 window.electronAPI.settings，测试环境可注入内存模拟适配器
  */
 export interface SettingsService {
+  /**
+   * 读取主进程持久化设置快照（严禁在失败时伪造成功）
+   */
+  readSettings: () => Promise<SettingsSnapshot>;
+
+  /**
+   * 向主进程提交单次显式设置变更并返回最新快照
+   */
+  applySettings: (change: SettingsChange) => Promise<SettingsSnapshot>;
+
+  /**
+   * 主动触发指定模型或语音草稿的连接检测（仅在用户点击后调用）
+   */
+  testConnection: (input: ConnectionCheck) => Promise<ConnectionTestResult>;
+
   /**
    * 读取应用真实版本与运行时信息（优先走 window.electronAPI.app.getInfo）
    */
   getAppRuntimeInfo: () => Promise<AppRuntimeInfo | null>;
 
   /**
-   * 执行聊天模型连通性模拟检测（不发起真实云端请求）
-   */
-  testLlmConnection: (config: LlmProviderConfig, globalProxyUrl: string) => Promise<ConnectionTestResult>;
-
-  /**
-   * 执行百炼千问语音服务连通性模拟检测（仅检查输入，不保存配置、不生成语音）
-   */
-  testQwenConnection: (config: QwenTtsEditableFields, globalProxyUrl: string) => Promise<ConnectionTestResult>;
-
-  /**
-   * 执行缓存模拟清理（不触碰真实磁盘文件）
+   * 执行缓存模拟清理（非本阶段范围，不触碰真实磁盘文件）
    */
   clearAudioCache: (currentBytes: number) => Promise<ClearCacheResult>;
 
   /**
-   * 执行更新检查模拟（不访问发布服务，不下载安装）
+   * 执行更新检查模拟（非本阶段范围，不访问发布服务）
    */
   checkForUpdates: (currentVersion: string) => Promise<UpdateCheckResult>;
+}
+
+/**
+ * 全局统一 AI 对话输入栏提交时附带的模型与思考偏好
+ */
+export interface AiPromptSendOptions {
+  /**
+   * 当前激活的模型配置标识（未配置模型时为空字符串）
+   */
+  providerId: string;
+
+  /**
+   * 当前激活的模型型号 ID
+   */
+  model: string;
+
+  /**
+   * 当前选择的思考强度（null 表示跟随模型默认）
+   */
+  effort: ThinkingEffort | null;
 }
 
 /**
@@ -363,9 +378,9 @@ export interface SettingsService {
  */
 export interface SpeechDraftController {
   /**
-   * 已保存的语音服务配置
+   * 已保存的语音服务公开快照（不含解密密钥）
    */
-  qwenTts: Ref<QwenTtsConfig>;
+  speech: ComputedRef<SettingsSnapshot['speech']>;
 
   /**
    * 当前是否已完成有效保存
@@ -375,7 +390,7 @@ export interface SpeechDraftController {
   /**
    * 全局代理地址
    */
-  globalProxyUrl: Ref<string>;
+  globalProxyUrl: ComputedRef<string>;
 
   /**
    * 全局代理地址是否合法
@@ -385,7 +400,7 @@ export interface SpeechDraftController {
   /**
    * 正在编辑中的草稿字段
    */
-  draft: Ref<QwenTtsEditableFields>;
+  draft: Ref<QwenSpeechDraftForm>;
 
   /**
    * 是否处于已配置后的显式编辑态
@@ -393,7 +408,12 @@ export interface SpeechDraftController {
   isEditing: Ref<boolean>;
 
   /**
-   * 每次进入编辑态递增的会话键，用于重置密码隐藏状态
+   * 是否正在提交保存至主进程
+   */
+  isSaving: Ref<boolean>;
+
+  /**
+   * 每次进入编辑态递增的会话键，用于重置密码可见性
    */
   editSessionKey: Ref<number>;
 
@@ -413,24 +433,24 @@ export interface SpeechDraftController {
   canSave: ComputedRef<boolean>;
 
   /**
-   * 当前模拟连通测试状态
+   * 当前连通测试状态
    */
   testStatus: Ref<ConnectionTestStatus>;
 
   /**
-   * 当前模拟连通测试反馈文案
+   * 当前连通测试反馈文案
    */
   testMessage: Ref<string>;
 
   /**
-   * 从只读态进入编辑态
+   * 从只读态进入编辑态（不回显旧密钥）
    */
   startEdit: () => void;
 
   /**
    * 增量修改草稿并清除旧测试结果
    */
-  updateDraft: (patch: Partial<QwenTtsEditableFields>) => void;
+  updateDraft: (patch: Partial<QwenSpeechDraftForm>) => void;
 
   /**
    * 更新草稿代理策略
@@ -438,17 +458,17 @@ export interface SpeechDraftController {
   setProxyMode: (mode: ProxyMode | null) => void;
 
   /**
-   * 取消编辑并恢复已保存配置
+   * 取消编辑、清空临时密钥并恢复已保存配置
    */
   cancelEdit: () => void;
 
   /**
-   * 显式保存当前草稿
+   * 显式保存当前草稿到主进程，成功后清空临时密钥
    */
-  saveDraft: () => void;
+  saveDraft: () => Promise<void>;
 
   /**
-   * 仅使用本次输入或已保存配置执行模拟测试，不保存配置
+   * 仅在用户主动点击时执行连通检测，不修改已保存配置
    */
   runConnectionTest: () => Promise<void>;
 }

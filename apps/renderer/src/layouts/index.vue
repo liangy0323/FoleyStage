@@ -27,6 +27,7 @@
 <script setup lang="ts">
 import foleyLogo from '@/assets/images/foleystage.svg';
 import StartupCheckDialog from '@/components/business/startup-check-dialog/index.vue';
+import { toast } from '@/composables';
 import { useAppStore, useSettingsStore, useWorkbenchStore } from '@/stores';
 import AppSettings from './components/app-settings/index.vue';
 import AppSidebar from './components/app-sidebar/index.vue';
@@ -44,12 +45,17 @@ const workbenchStore = useWorkbenchStore();
 const { recentEpisodes } = storeToRefs(workbenchStore);
 
 const settingsStore = useSettingsStore();
-const { shouldPromptOnStartup } = storeToRefs(settingsStore);
-const { openStartupCheck, loadAppRuntimeInfo } = settingsStore;
+const { shouldPromptOnStartup, loadError } = storeToRefs(settingsStore);
+const { openStartupCheck, loadAppRuntimeInfo, ensureLoaded } = settingsStore;
 
-onMounted(() => {
+onMounted(async () => {
   void workbenchStore.ensureLoaded();
   void loadAppRuntimeInfo();
+  const loaded = await ensureLoaded();
+  if (!loaded && loadError.value) {
+    toast.error(loadError.value);
+    return;
+  }
   if (shouldPromptOnStartup.value) {
     openStartupCheck();
   }

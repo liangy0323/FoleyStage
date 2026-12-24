@@ -26,7 +26,38 @@ export type FileChannel = 'file:pick-open' | 'file:pick-directory' | 'file:pick-
 /**
  * 主进程与安全桥接层约定的全部通道。
  */
-export type IpcChannel = AppChannel | WindowChannel | FileChannel;
+export type IpcChannel =
+  | 'library:audio'
+  | 'library:voices'
+  | 'library:update-voice'
+  | 'library:import-asset'
+  | 'library:remove-assets'
+  | 'library:pack-status'
+  | 'library:delete-voices'
+  | 'library:assets'
+  | 'library:stats'
+  | 'library:works'
+  | 'library:activity'
+  | 'speech:builtins'
+  | 'speech:plan'
+  | 'speech:confirm'
+  | 'speech:cancel'
+  | 'speech:history'
+  | 'speech:recover'
+  | 'speech:sample'
+  | 'speech:download-sfx'
+  | 'speech:save'
+  | 'agent:start'
+  | 'agent:resume'
+  | 'agent:stop'
+  | 'agent:progress'
+  | 'agent:pending'
+  | AppChannel
+  | WindowChannel
+  | FileChannel
+  | 'settings:read'
+  | 'settings:apply'
+  | 'settings:test';
 
 /**
  * 应用运行时基础信息与本机硬件摘要
@@ -288,6 +319,18 @@ export interface FileAPI {
  * Preload 通过 contextBridge 暴露给渲染进程的完整桥接接口
  */
 export interface IpcBridge {
+  /**
+   * 受限的模型任务与进度订阅。
+   */
+  agent: import('./agent').AgentAPI;
+  /** 千问语音使用单独的授权与回执通道。 */
+  library: import('./library').LibraryAPI;
+  speech: import('./speech').SpeechAPI;
+  /**
+   * 本机模型、语音和应用偏好。
+   */
+  settings: import('./settings').SettingsAPI;
+
   /**
    * 应用运行时信息查询
    */

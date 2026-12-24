@@ -257,6 +257,8 @@ export interface ConfirmDialogRequest {
  * 全局音频播放器接受的单条音轨描述
  */
 export interface AudioPlayerTrack {
+  /** 临时试听 URL 由播放器在换源或关闭时释放。 */
+  releaseOnClose?: boolean;
   /**
    * 音轨唯一标识（用于互斥切歌与高亮当前播放项）
    */

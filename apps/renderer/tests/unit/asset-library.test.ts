@@ -10,6 +10,8 @@ import {
   createBuiltinSfxItems,
   createDemoAssetLibraryService,
   resetAssetLibraryService,
+  createDemoWorkbenchService,
+  setWorkbenchService,
   resetWorkbenchService,
   setAssetLibraryService,
 } from '@/services';
@@ -51,7 +53,7 @@ describe('素材库 Store：内置目录、导入/生成入库、真实可播判
   beforeEach(() => {
     setActivePinia(createPinia());
     setAssetLibraryService(createDemoAssetLibraryService());
-    resetWorkbenchService();
+    setWorkbenchService(createDemoWorkbenchService());
     audioPlayer.closePlayer();
   });
 
@@ -187,7 +189,7 @@ describe('素材库 Store：内置目录、导入/生成入库、真实可播判
 describe('素材库视图：组合筛选、50/100 分页全选不扩展、追加失败可重试与删除停播', () => {
   beforeEach(() => {
     setAssetLibraryService(createDemoAssetLibraryService());
-    resetWorkbenchService();
+    setWorkbenchService(createDemoWorkbenchService());
     audioPlayer.closePlayer();
   });
 

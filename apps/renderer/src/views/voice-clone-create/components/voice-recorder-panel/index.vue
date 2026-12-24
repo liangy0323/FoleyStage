@@ -75,21 +75,12 @@
         </base-button>
       </template>
 
-      <template v-else-if="recordMode === 'live'">
+      <template v-else>
         <base-button variant="secondary" size="md" :disabled="isStopping" @click="handleCancelRecording">
           取消录制
         </base-button>
         <base-button variant="danger" size="md" :loading="isStopping" @click="handleStopRecording">
           <base-icon v-if="!isStopping" icon="Square" :size="13" fill="currentColor" aria-hidden="true" />停止录制
-        </base-button>
-      </template>
-
-      <template v-else>
-        <base-button variant="secondary" size="md" :disabled="isStopping" @click="handleCancelRecording">
-          取消
-        </base-button>
-        <base-button variant="primary" size="md" :loading="isStopping" @click="handleStopSimulation">
-          <base-icon v-if="!isStopping" icon="Square" :size="13" fill="currentColor" aria-hidden="true" />完成模拟录音
         </base-button>
       </template>
     </div>
@@ -106,12 +97,6 @@
           aria-label="选择录音麦克风设备"
         />
       </div>
-
-      <span class="voice-capture__divider" aria-hidden="true" />
-
-      <button type="button" class="voice-capture__link" @click="handleStartSimulation">模拟录制</button>
-      <span class="voice-capture__divider" aria-hidden="true" />
-      <button type="button" class="voice-capture__link" @click="emits('sampleRequest')">使用示例干声</button>
     </div>
   </div>
 </template>
@@ -123,7 +108,6 @@ import {
   SilkWaveRenderer,
   VoiceRecorder,
   VoiceRecorderError,
-  createDemoVoiceWav,
   listAudioInputDevices,
 } from '@/engine/audio-recorder';
 import type { AudioInputDeviceOption, RecordedAudioPayload, SelectOption, SelectValue } from '@/types';
@@ -165,11 +149,6 @@ interface Emits {
    * 拖拽文件到丝绸舞台松开时交付给父组件解析
    */
   fileDropped: [file: File];
-
-  /**
-   * 点击「使用示例干声」快捷入口
-   */
-  sampleRequest: [];
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -179,7 +158,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emits = defineEmits<Emits>();
 
-const SIMULATED_DEFAULT_SEC = 16;
+let disposed = false;
 
 const READING_PROMPTS = [
   '深秋的雨顺着破庙檐角滴在青石阶上，案桌前的油灯晃了两下，映出他按在刀柄上的指节。',
@@ -196,7 +175,7 @@ const devices = ref<AudioInputDeviceOption[]>([]);
 const selectedDeviceId = ref<SelectValue>('');
 const isDragging = ref(false);
 
-const recordMode = ref<'idle' | 'live' | 'simulating'>('idle');
+const recordMode = ref<'idle' | 'live'>('idle');
 const isStarting = ref(false);
 const isStopping = ref(false);
 const isSilentWarning = ref(false);
@@ -237,29 +216,13 @@ const alertInfo = computed<{ tone: 'warning' | 'danger'; text: string } | null>(
   return null;
 });
 
-const statusDotTone = computed<'live' | 'simulating' | 'silent'>(() => {
-  if (recordMode.value === 'live') {
-    return isSilentWarning.value ? 'silent' : 'live';
-  }
-  return 'simulating';
-});
-
-const statusText = computed<string>(() => {
-  if (recordMode.value === 'live') {
-    return isSilentWarning.value ? '未检测到声音' : '正在录制人声';
-  }
-  return '模拟人声采集中';
-});
-
-const durationGuideText = computed<string>(() => {
-  if (recordMode.value === 'live') {
-    if (!isMinDurationMet.value) {
-      return `还差 ${Math.max(1, MIN_RECORD_SEC - elapsedSec.value)} 秒达 5 秒最低时长`;
-    }
-    return '已满足时长要求，可随时停止';
-  }
-  return elapsedSec.value < MIN_RECORD_SEC ? '随时可点击完成，生成 16 秒试录 WAV' : '时长已达标，点击即可生成 WAV';
-});
+const statusDotTone = computed(() => (isSilentWarning.value ? 'silent' : 'live'));
+const statusText = computed(() => (isSilentWarning.value ? '未检测到声音' : '正在录制人声'));
+const durationGuideText = computed(() =>
+  isMinDurationMet.value
+    ? '已满足时长要求，可随时停止'
+    : '还差 ' + (MIN_RECORD_SEC - elapsedSec.value) + ' 秒达 5 秒最低时长'
+);
 
 const formatTimer = (totalSec: number): string => {
   const safe = Math.max(0, Math.floor(totalSec));
@@ -268,14 +231,14 @@ const formatTimer = (totalSec: number): string => {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 };
 
-const buildWavFileName = (isSimulated: boolean): string => {
+const buildWavFileName = (): string => {
   const now = new Date();
   const stamp = [
     String(now.getHours()).padStart(2, '0'),
     String(now.getMinutes()).padStart(2, '0'),
     String(now.getSeconds()).padStart(2, '0'),
   ].join('');
-  return isSimulated ? `mic_demo_${stamp}.wav` : `mic_recording_${stamp}.wav`;
+  return `mic_recording_${stamp}.wav`;
 };
 
 const clearTimer = (): void => {
@@ -307,7 +270,11 @@ const handleDragOver = (): void => {
 
 const handleDrop = (event: DragEvent): void => {
   isDragging.value = false;
-  if (isCapturing.value) return;
+  if (isCapturing.value || isStarting.value || props.isReadingFile) return;
+  if (event.dataTransfer?.files.length !== 1) {
+    errorState.value = { tone: 'warning', text: '请一次只拖入一个音频文件' };
+    return;
+  }
   const file = event.dataTransfer?.files?.[0];
   if (file) emits('fileDropped', file);
 };
@@ -355,6 +322,10 @@ const handleStartRecording = async (): Promise<void> => {
         }
       },
     });
+    if (disposed) {
+      recorder.dispose();
+      return;
+    }
     recordMode.value = 'live';
     silkWave?.setMode('recording');
     void refreshDevices();
@@ -366,7 +337,7 @@ const handleStartRecording = async (): Promise<void> => {
     const recorderError = error instanceof VoiceRecorderError ? error : null;
     errorState.value = {
       tone: recorderError?.code === 'permission-denied' ? 'danger' : 'warning',
-      text: recorderError?.message ?? '无法启动麦克风录音，可点击下方「模拟录制」或「上传音频」继续体验',
+      text: recorderError?.message ?? '无法启动麦克风录音，请检查权限或上传音频',
     };
     resetCaptureState();
   } finally {
@@ -380,13 +351,13 @@ const finalizeLiveRecording = async (): Promise<void> => {
   clearTimer();
 
   try {
-    const result = await recorder.stop();
-    const roundedSec = Math.max(1, Math.round(result.durationSec));
-    if (roundedSec < MIN_RECORD_SEC) {
+    const result = await recorder.stop(MAX_RECORD_SEC);
+    if (disposed) return;
+    if (result.durationSec < MIN_RECORD_SEC) {
       resetCaptureState();
       errorState.value = {
         tone: 'warning',
-        text: `本次有效录音仅 ${roundedSec} 秒，不足 5 秒最低时长，请重新录制`,
+        text: '有效录音不足 5 秒，请重新录制',
       };
       return;
     }
@@ -398,13 +369,16 @@ const finalizeLiveRecording = async (): Promise<void> => {
     isSilentWarning.value = false;
 
     emits('recorded', {
-      name: buildWavFileName(false),
+      name: buildWavFileName(),
       sizeBytes: result.wavBlob.size,
-      durationSec: roundedSec,
+      durationSec: result.durationSec,
       objectUrl,
       sampleRate: result.sampleRate,
-      isSimulated: false,
+      blob: result.wavBlob,
     });
+  } catch {
+    resetCaptureState();
+    errorState.value = { tone: 'danger', text: '录音处理失败，请重新录制或上传音频。' };
   } finally {
     isStopping.value = false;
   }
@@ -417,42 +391,6 @@ const handleStopRecording = (): void => {
     return;
   }
   void finalizeLiveRecording();
-};
-
-const handleStartSimulation = (): void => {
-  if (isCapturing.value || isStarting.value) return;
-  errorState.value = null;
-  isSilentWarning.value = false;
-  recordMode.value = 'simulating';
-  silkWave?.setMode('simulating');
-  startTicker(() => {
-    handleStopSimulation();
-  });
-};
-
-const handleStopSimulation = (): void => {
-  if (recordMode.value !== 'simulating' || isStopping.value) return;
-  isStopping.value = true;
-  clearTimer();
-
-  const durationSec = Math.max(SIMULATED_DEFAULT_SEC, elapsedSec.value);
-  const wavBuffer = createDemoVoiceWav(durationSec, DEFAULT_RECORD_SAMPLE_RATE);
-  const wavBlob = new Blob([wavBuffer], { type: 'audio/wav' });
-  const objectUrl = URL.createObjectURL(wavBlob);
-
-  silkWave?.setMode('ready');
-  recordMode.value = 'idle';
-  elapsedMs.value = 0;
-  isStopping.value = false;
-
-  emits('recorded', {
-    name: buildWavFileName(true),
-    sizeBytes: wavBlob.size,
-    durationSec,
-    objectUrl,
-    sampleRate: DEFAULT_RECORD_SAMPLE_RATE,
-    isSimulated: true,
-  });
 };
 
 const handleCancelRecording = (): void => {
@@ -474,6 +412,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   clearTimer();
   recorder.dispose();
   silkWave?.dispose();

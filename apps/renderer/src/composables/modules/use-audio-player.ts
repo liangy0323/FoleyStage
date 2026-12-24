@@ -17,6 +17,8 @@ let analyser: AnalyserNode | null = null;
 let mediaSource: MediaElementAudioSourceNode | null = null;
 
 const disposeAudioGraph = (): void => {
+  const previous = currentTrack.value;
+  if (previous?.releaseOnClose && previous.audioUrl?.startsWith('blob:')) URL.revokeObjectURL(previous.audioUrl);
   listeners?.abort();
   listeners = undefined;
   playVersion += 1;

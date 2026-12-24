@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from '@rstest/core';
 import { createPinia, setActivePinia } from 'pinia';
 import { createApp, effectScope, h, nextTick } from 'vue';
 
-import { previewVoicePrompt, reviseVoicePrompt } from '@/components/business/voice-design-dialog/prompt-demo';
 import { audioPlayer, useConfirmHost } from '@/composables';
 import { createAppRouter } from '@/router';
 import {
   buildLargeVoiceCatalog,
   createDemoVoiceLibraryService,
   resetVoiceLibraryService,
+  createDemoWorkbenchService,
+  setWorkbenchService,
   resetWorkbenchService,
   setVoiceLibraryService,
 } from '@/services';
@@ -68,14 +69,7 @@ describe('音色设计：规则校验、AI 提示词整理与参考干声校验'
     expect(validateCloneAudioMeta({ name: 'clip.wav', sizeBytes: 512_000, durationSec: 60 })).toBeNull();
   });
 
-  it('AI 整理提示词支持空描述起步、保留多轮补充要求，且全文检索覆盖绑定角色与远端 ID', () => {
-    const emptyDraft = previewVoicePrompt({ description: '', gender: 'female', ageGroup: 'young' });
-    expect(emptyDraft).toContain('青年女声');
-    expect(emptyDraft.length).toBeGreaterThan(10);
-
-    const revised = reviseVoicePrompt(emptyDraft, '尾音带一点笑意');
-    expect(revised).toContain('尾音带一点笑意');
-
+  it('全文检索覆盖绑定角色与远端 ID', () => {
     const service = createDemoVoiceLibraryService({ trialDelayMs: 0 });
     setVoiceLibraryService(service);
     setActivePinia(createPinia());
@@ -95,7 +89,7 @@ describe('音色库 Store：试听复用、删除影响、同名隔离、内置�
   beforeEach(() => {
     setActivePinia(createPinia());
     setVoiceLibraryService(createDemoVoiceLibraryService({ trialDelayMs: 0 }));
-    resetWorkbenchService();
+    setWorkbenchService(createDemoWorkbenchService());
     audioPlayer.closePlayer();
   });
 
@@ -176,7 +170,7 @@ describe('音色库 Store：试听复用、删除影响、同名隔离、内置�
 describe('音色列表与克隆向导：action=design 一次消费、18/36 分页全选不扩展、追加失败可重试、授权重置', () => {
   beforeEach(() => {
     setVoiceLibraryService(createDemoVoiceLibraryService({ trialDelayMs: 0 }));
-    resetWorkbenchService();
+    setWorkbenchService(createDemoWorkbenchService());
     audioPlayer.closePlayer();
   });
 
@@ -264,7 +258,7 @@ describe('音色列表与克隆向导：action=design 一次消费、18/36 分�
     await result.retryCatalog();
 
     const innkeeper = result.rows.value.find((item) => item.id === 'voice-design-innkeeper')!;
-    result.preview(innkeeper);
+    await result.preview(innkeeper);
     expect(audioPlayer.isTrackActive(innkeeper.id)).toBe(true);
     expect(audioPlayer.isPlaying.value).toBe(true);
 
@@ -295,21 +289,20 @@ describe('音色列表与克隆向导：action=design 一次消费、18/36 分�
 
     expect(result.isAuthorized.value).toBe(false);
 
-    // 载入示例干声后授权依然必须为未勾选
-    result.handleLoadSampleAudio();
-    expect(result.sourceAudio.value).not.toBeNull();
-    expect(result.isAuthorized.value).toBe(false);
-
-    // 勾选授权后，一旦录音替换或清空音源，授权必须立即重置为 false
-    result.isAuthorized.value = true;
-    result.handleRecordedAudio({
+    const recording = {
       name: 'mic_recording_120000.wav',
       sizeBytes: 120_000,
       durationSec: 12,
       objectUrl: 'mock-blob://rec-1',
       sampleRate: 44100,
-      isSimulated: true,
-    });
+      blob: new Blob([new Uint8Array(120000)]),
+    };
+    result.handleRecordedAudio(recording);
+    expect(result.sourceAudio.value).not.toBeNull();
+    await result.handleNextStep();
+    expect(result.hasAuthError.value).toBe(true);
+    result.isAuthorized.value = true;
+    result.handleRecordedAudio({ ...recording, name: 'again.wav' });
     expect(result.isAuthorized.value).toBe(false);
 
     result.isAuthorized.value = true;

@@ -12,23 +12,28 @@ const pinia = createPinia();
 app.use(pinia);
 app.use(router);
 
-if (import.meta.env.DEV && typeof window !== 'undefined') {
+if (
+  import.meta.env.DEV &&
+  typeof window !== 'undefined' &&
+  !window.electronAPI &&
+  new URLSearchParams(window.location.search).has('fixtures')
+) {
   const appStore = useAppStore(pinia);
   const workbenchStore = useWorkbenchStore(pinia);
   const voiceStore = useVoiceLibraryStore(pinia);
   const assetStore = useAssetLibraryStore(pinia);
   const settingsStore = useSettingsStore(pinia);
 
-  const seedSingleModel = (): void => {
-    settingsStore.addLlmModel('deepseek', {
+  const seedSingleModel = async (): Promise<void> => {
+    await settingsStore.addModel('deepseek', {
       label: 'DeepSeek 演示',
-      model: 'deepseek-chat',
+      model: 'deepseek-flash',
       baseUrl: 'https://api.deepseek.com/v1',
       apiKey: 'demo-key-deepseek-session',
       proxyMode: 'direct',
       customProxyUrl: '',
     });
-    settingsStore.saveQwenTts({
+    await settingsStore.saveSpeech({
       workspaceId: 'ws-demo-beijing-01',
       apiKey: 'demo-key-qwen-session',
       proxyMode: 'direct',
@@ -37,9 +42,17 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
     settingsStore.dismissStartupCheck(true);
   };
 
-  const seedMultiModels = (): void => {
-    seedSingleModel();
-    settingsStore.addLlmModel('kimi', {
+  const seedMultiModels = async (): Promise<void> => {
+    await seedSingleModel();
+    await settingsStore.addModel('glm', {
+      label: 'GLM 4.5',
+      model: 'glm-4.5',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      apiKey: 'demo-key-glm-session',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+    await settingsStore.addModel('kimi', {
       label: 'Kimi 长文本',
       model: 'moonshot-v1-32k',
       baseUrl: 'https://api.moonshot.cn/v1',
@@ -47,7 +60,7 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
       proxyMode: 'direct',
       customProxyUrl: '',
     });
-    settingsStore.addLlmModel('gemini', {
+    await settingsStore.addModel('gemini', {
       label: 'Gemini Pro',
       model: 'gemini-2.5-pro',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -61,9 +74,10 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
     applyScenario: async (scenario: DevFixtureScenario): Promise<void> => {
       await applyDevFixtureScenario(scenario, {
         reloadWorkbench: () => workbenchStore.loadAll(),
+        reloadSettings: () => settingsStore.loadSettings(),
         reloadVoices: () => voiceStore.loadCatalog(),
         reloadAssets: () => assetStore.loadCatalog(),
-        resetSettings: () => settingsStore.resetSettings(),
+        resetSettings: () => settingsStore.resetSettingsState(),
         seedSingleModel,
         seedMultiModels,
       });
@@ -78,7 +92,7 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
       if (open) {
         settingsStore.openStartupCheck();
       } else {
-        settingsStore.dismissStartupCheck(true);
+        settingsStore.dismissStartupCheck(false);
       }
     },
   };

@@ -197,7 +197,10 @@
   }
 
   &__ops {
-    width: 32px;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    width: 64px;
     flex-shrink: 0;
   }
 
@@ -223,4 +226,10 @@
     border-color: var(--color-primary);
     background-color: var(--bg-current-line);
   }
+}
+
+.asset-pack-notice {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
 }

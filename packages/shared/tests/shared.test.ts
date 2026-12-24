@@ -3,9 +3,12 @@ import { IPC_CHANNELS, PORT_BRIDGE_TAG, WINDOW_BACKGROUND_COLOR } from '../src';
 
 it('桌面通道唯一且使用域名和短横线操作名', () => {
   const channels = Object.values(IPC_CHANNELS);
-  expect(channels).toHaveLength(14);
+  expect(channels).toHaveLength(42);
+  expect(IPC_CHANNELS.LIBRARY_DELETE_VOICES).toBe('library:delete-voices');
+  expect(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX).toBe('speech:download-sfx');
   expect(new Set(channels).size).toBe(channels.length);
-  for (const channel of channels) expect(channel).toMatch(/^(app|window|file):[a-z]+(?:-[a-z]+)*$/);
+  for (const channel of channels)
+    expect(channel).toMatch(/^(app|window|file|settings|agent|library|speech):[a-z]+(?:-[a-z]+)*$/);
   expect(PORT_BRIDGE_TAG).toBe('__foleystage_port__');
 });
 

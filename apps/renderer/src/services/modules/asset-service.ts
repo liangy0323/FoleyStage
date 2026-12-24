@@ -1,3 +1,5 @@
+import type { LibraryItem } from '@foleystage/shared';
+import { desktopBridge } from './desktop';
 import { makeSfxPreview } from '@/engine/sfx-preview';
 import type {
   AssetLibraryItem,
@@ -987,7 +989,87 @@ export const createDemoAssetLibraryService = (options?: {
   };
 };
 
-let activeAssetLibraryService: AssetLibraryService = createDemoAssetLibraryService();
+const commonFields = (row: LibraryItem) => {
+  return {
+    id: row.id,
+    name: row.name,
+    keywords: row.keywords,
+    durationSec: row.durationMs / 1000,
+    loop: row.loop,
+    addedAt: row.addedAt ? new Date(row.addedAt).toLocaleString() : '',
+    fileName: row.fileName,
+    format: row.format,
+    sizeLabel: row.sizeLabel,
+    playable: row.hasAudio,
+  };
+};
+const sfxItem = (row: LibraryItem): SfxAssetItem => ({
+  ...commonFields(row),
+  source: row.source,
+  object: row.objectName,
+  action: row.actionName,
+  category: row.groupName as SfxCategory,
+  prompt: row.description,
+  icon: 'Volume2',
+  wave: row.wave,
+});
+const bgmItem = (row: LibraryItem): BgmAssetItem => ({
+  ...commonFields(row),
+  source: row.source === 'builtin' ? 'builtin' : 'local',
+  mood: row.groupName as BgmMood,
+  sceneHint: row.sceneHint,
+});
+
+const importLocal = async (input: ImportSfxInput | ImportBgmInput, file?: File) => {
+  if (!file) throw new Error('请选择本地音频文件。');
+  const bytes = await file.arrayBuffer();
+  // 先验证客户端确实可以解码，保存时主进程再独立核实文件内容和时长。
+  const decoder = new OfflineAudioContext(1, 1, 16000);
+  const decoded = await decoder.decodeAudioData(bytes.slice(0)).catch(() => null);
+  if (!decoded?.length) throw new Error('无法解码音频，请检查文件是否完整。');
+  return desktopBridge().library.importAsset({
+    kind: 'category' in input ? 'sfx' : 'bgm',
+    name: input.name,
+    groupName: 'category' in input ? input.category : input.mood,
+    sceneHint: 'sceneHint' in input ? input.sceneHint : '',
+    keywords: input.keywords,
+    loop: input.loop,
+    fileName: file.name,
+    audio: new Uint8Array(bytes),
+  });
+};
+let catalogCounts = { sfxCount: 0, bgmCount: 0 };
+const desktopAssets: AssetLibraryService = {
+  async fetchCatalog() {
+    const library = desktopBridge().library;
+    const [rows, packAvailable] = await Promise.all([library.assets(), library.packStatus()]);
+    const sfxItems = rows.filter((row) => row.kind === 'sfx').map(sfxItem);
+    const bgmItems = rows.filter((row) => row.kind === 'bgm').map(bgmItem);
+    catalogCounts = { sfxCount: sfxItems.length, bgmCount: bgmItems.length };
+    return { sfxItems, bgmItems, packAvailable };
+  },
+  async loadNextPage() {
+    /* 复用已读的本地快照。 */
+  },
+  getAssetCounts: () => ({ ...catalogCounts }),
+  resolvePlayableAudioUrl: (item) => item.audioUrl,
+  async importSfxAsset(input, file) {
+    const item = sfxItem(await importLocal(input, file));
+    catalogCounts.sfxCount++;
+    return item;
+  },
+  async importBgmAsset(input, file) {
+    const item = bgmItem(await importLocal(input, file));
+    catalogCounts.bgmCount++;
+    return item;
+  },
+  async removeAssets(kind, ids) {
+    const removed = await desktopBridge().library.removeAssets(kind, ids);
+    catalogCounts[kind === 'sfx' ? 'sfxCount' : 'bgmCount'] -= removed.length;
+    return removed;
+  },
+};
+let activeAssetLibraryService: AssetLibraryService = desktopAssets;
 
 /**
  * 读取当前素材库数据服务适配器
@@ -1002,8 +1084,8 @@ export const setAssetLibraryService = (service: AssetLibraryService): void => {
 };
 
 /**
- * 恢复默认本地演示素材服务适配器
+ * 恢复正式桌面素材服务适配器
  */
 export const resetAssetLibraryService = (): void => {
-  activeAssetLibraryService = createDemoAssetLibraryService();
+  activeAssetLibraryService = desktopAssets;
 };

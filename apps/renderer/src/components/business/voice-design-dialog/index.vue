@@ -1,20 +1,24 @@
 <template>
   <base-dialog
-    v-model="isOpen"
+    v-model="dialogVisible"
     :class="{ 'voice-design-dialog--with-player': Boolean(currentTrack) }"
     :title="assisting ? 'AI 整理提示词' : dialogTitle"
     :width="640"
     align-center
     destroy-on-close
-    :show-close="!isSaving"
-    :close-on-click-modal="!isSaving"
-    :close-on-press-escape="!isSaving"
+    :show-close="!isSaving && !isGeneratingTrial"
+    :close-on-click-modal="!isSaving && !isGeneratingTrial"
+    :close-on-press-escape="!isSaving && !isGeneratingTrial"
     :before-close="beforeClose"
-    @closed="handleReset"
+    @closed="!isOpen && handleReset()"
   >
     <voice-prompt-assistant
       v-if="assisting"
       v-model="suggestion"
+      v-model:busy="assistantBusy"
+      v-model:has-suggestion="hasSuggestion"
+      :work-id="props.novelId"
+      :character-id="props.characterId"
       :name="props.characterName || label"
       :work="props.novelTitle"
       :gender="gender"
@@ -37,7 +41,7 @@
             v-model="label"
             size="sm"
             clearable
-            :disabled="isSaving"
+            :disabled="isSaving || isGeneratingTrial"
             placeholder="例如：微哑带笑掌柜女声"
             @input="hasError = false"
           />
@@ -45,12 +49,24 @@
 
         <label class="voice-design-form__field">
           <span class="voice-design-form__label">声线性别</span>
-          <base-select v-model="gender" size="sm" :disabled="isSaving" :options="genderOptions" aria-label="声线性别" />
+          <base-select
+            v-model="gender"
+            size="sm"
+            :disabled="isSaving || isGeneratingTrial"
+            :options="genderOptions"
+            aria-label="声线性别"
+          />
         </label>
 
         <label class="voice-design-form__field">
           <span class="voice-design-form__label">年龄段</span>
-          <base-select v-model="ageGroup" size="sm" :disabled="isSaving" :options="ageOptions" aria-label="年龄段" />
+          <base-select
+            v-model="ageGroup"
+            size="sm"
+            :disabled="isSaving || isGeneratingTrial"
+            :options="ageOptions"
+            aria-label="年龄段"
+          />
         </label>
       </div>
 
@@ -82,7 +98,7 @@
           v-model="prompt"
           :maxlength="maxPromptChars"
           rows="4"
-          :disabled="isSaving"
+          :disabled="isSaving || isGeneratingTrial"
           class="voice-design-form__textarea"
           placeholder="描述听感年龄、音质和说话习惯，也可以先写一句想法，让 AI 帮你整理。"
           @input="hasError = false"
@@ -105,7 +121,7 @@
           id="voice-design-preview"
           v-model="previewText"
           rows="3"
-          :disabled="isSaving"
+          :disabled="isSaving || isGeneratingTrial"
           class="voice-design-form__textarea"
           :maxlength="maxPreviewChars"
           placeholder="输入一段 15 至 200 字的角色台词"
@@ -117,7 +133,11 @@
 
       <div class="voice-design-form__notice">
         <base-icon icon="Info" :size="14" aria-hidden="true" />
-        <span>当前是本地交互演示，试听和保存不会创建云端音色或产生费用。</span>
+        <span v-if="settings.isQwenReady">首次生成会在百炼创建音色并占用名额。试听后保存沿用同一音色。</span>
+        <template v-else>
+          <span>生成前请先配置百炼千问，返回后保留当前输入。</span>
+          <base-button size="xs" variant="secondary" @click="app.openSettings('speech')">去配置</base-button>
+        </template>
       </div>
 
       <!-- 仅在「生成并保存」执行时覆盖表单范围，不遮挡弹窗页脚或整个应用窗口。 -->
@@ -131,12 +151,15 @@
 
     <template #footer="{ close }">
       <div v-if="assisting" class="voice-design-form__footer">
-        <span class="voice-design-form__tip">本地演示 · 补充要求按原文合入</span>
+        <span class="voice-design-form__tip">{{
+          hasSuggestion ? '采纳只会更新声音描述' : '发送需求后，AI 会结合当前音色设置整理提示词'
+        }}</span>
         <div class="voice-design-form__footer-right">
           <base-button variant="ghost" @click="leaveAssistant">返回</base-button>
           <base-button
+            v-if="hasSuggestion"
             variant="primary"
-            :disabled="!suggestion.trim() || [...suggestion.trim()].length > maxPromptChars"
+            :disabled="assistantBusy || !suggestion.trim() || [...suggestion.trim()].length > maxPromptChars"
             @click="acceptSuggestion"
           >
             <base-icon icon="Check" :size="14" aria-hidden="true" />采纳提示词
@@ -144,13 +167,18 @@
         </div>
       </div>
       <div v-else class="voice-design-form__footer">
-        <base-button variant="secondary" :disabled="isSaving" :loading="isGeneratingTrial" @click="handleGenerateTrial">
+        <base-button
+          variant="secondary"
+          :disabled="isSaving || isGeneratingTrial"
+          :loading="isGeneratingTrial"
+          @click="handleGenerateTrial"
+        >
           <base-icon v-if="!isGeneratingTrial" icon="Sparkles" :size="14" aria-hidden="true" />
           <span>{{ isTrialPlaying ? '暂停试听' : trialResult ? '再次试听' : '生成并试听' }}</span>
         </base-button>
 
         <div class="voice-design-form__footer-right">
-          <base-button variant="ghost" :disabled="isSaving" @click="close">取消</base-button>
+          <base-button variant="ghost" :disabled="isSaving || isGeneratingTrial" @click="close">取消</base-button>
           <base-button
             variant="primary"
             :disabled="isGeneratingTrial || isSaving"
@@ -168,7 +196,8 @@
 
 <script setup lang="ts">
 import { toast, useAudioPlayer } from '@/composables';
-import { useVoiceLibraryStore } from '@/stores';
+import { CancelledSpeech, speechError } from '@/services/modules/desktop-voice';
+import { useAppStore, useSettingsStore, useVoiceLibraryStore } from '@/stores';
 import type { CharacterAgeGroup, CharacterGender, VoiceActorOption, VoiceRoleType, VoiceTrialResult } from '@/types';
 import {
   VOICE_CLONE_PREVIEW_MAX_CHARS as maxPreviewChars,
@@ -178,7 +207,6 @@ import {
   voiceGenderOptions as genderOptions,
 } from '@/utils';
 
-import { previewVoicePrompt } from './prompt-demo';
 import VoicePromptAssistant from './voice-prompt-assistant.vue';
 
 const isOpen = defineModel<boolean>({ default: false });
@@ -264,6 +292,15 @@ interface Emits {
 const emits = defineEmits<Emits>();
 
 const voiceStore = useVoiceLibraryStore();
+const settings = useSettingsStore();
+const app = useAppStore();
+// 设置是独立的全屏视图，暂时收起传送到 body 的表单，保留草稿。
+const dialogVisible = computed({
+  get: () => isOpen.value && !app.isSettingsOpen,
+  set: (value: boolean) => {
+    if (!app.isSettingsOpen) isOpen.value = value;
+  },
+});
 const { currentTrack, playTrack, isTrackPlaying, isTrackActive, closePlayer } = useAudioPlayer();
 
 const DEFAULT_PREVIEW_TEXT = '外头雨越下越大，咱们把账簿摊在灯下慢慢算——这笔旧账，今夜总得有个着落。';
@@ -283,6 +320,8 @@ const isGeneratingForSave = ref(false);
 const assistButton = useTemplateRef<HTMLButtonElement>('assistButton');
 const assisting = ref(false);
 const suggestion = ref('');
+const assistantBusy = ref(false);
+const hasSuggestion = ref(false);
 
 let trialSeq = 0;
 
@@ -314,23 +353,20 @@ const invalidateTrial = (): void => {
 };
 
 const openAssistant = (): void => {
-  suggestion.value = previewVoicePrompt({
-    description: prompt.value,
-    gender: gender.value,
-    ageGroup: ageGroup.value,
-    roleType: props.roleType,
-  });
+  hasSuggestion.value = false;
+  suggestion.value = prompt.value;
   assisting.value = true;
 };
 
 const leaveAssistant = (): void => {
+  assistantBusy.value = false;
   assisting.value = false;
   suggestion.value = '';
   void nextTick(() => assistButton.value?.focus());
 };
 
 const beforeClose = (done: () => void): void => {
-  if (isSaving.value) return;
+  if (isSaving.value || isGeneratingTrial.value) return;
   if (assisting.value) {
     leaveAssistant();
     return;
@@ -360,8 +396,8 @@ const handlePlayTrial = (trial: VoiceTrialResult): void => {
   playTrack({
     id: trialTrackId,
     title: label.value.trim() || '试听设计音色',
-    subtitle: `设计音色示例 · ${prompt.value.trim().slice(0, 32)}`,
-    badge: '音色设计 · 演示',
+    subtitle: `百炼千问 · ${prompt.value.trim().slice(0, 32)}`,
+    badge: '试镜',
     duration: trial.previewDurationSec,
     audioUrl: trial.previewAudioUrl,
   });
@@ -398,10 +434,10 @@ const handleGenerateTrial = async (): Promise<void> => {
     }
     trialResult.value = result;
     handlePlayTrial(result);
-  } catch {
-    if (seq === trialSeq) {
+  } catch (error) {
+    if (seq === trialSeq && !(error instanceof CancelledSpeech)) {
       hasError.value = true;
-      errorMessage.value = '试听生成失败，请稍后重试';
+      errorMessage.value = speechError(error, '试听生成失败，请稍后重试');
     }
   } finally {
     if (seq === trialSeq) {
@@ -412,6 +448,11 @@ const handleGenerateTrial = async (): Promise<void> => {
 
 const handleSave = async (): Promise<void> => {
   if (isSaving.value || isGeneratingTrial.value) return;
+  if ([...label.value.trim()].length > 128) {
+    hasError.value = true;
+    errorMessage.value = '音色名称不能超过 128 字';
+    return;
+  }
   if (!label.value.trim()) {
     hasError.value = true;
     errorMessage.value = '请填写音色名称';
@@ -440,7 +481,9 @@ const handleSave = async (): Promise<void> => {
       });
     }
 
+    trialResult.value = resolvedTrial;
     const created = await voiceStore.createDesignedVoice({
+      jobId: resolvedTrial.jobId,
       label: label.value.trim(),
       prompt: prompt.value.trim(),
       previewText: previewText.value.trim(),
@@ -455,11 +498,9 @@ const handleSave = async (): Promise<void> => {
       linkedCharacterName: props.characterName || undefined,
     });
 
-    // 已将试听样音地址所有权移交 Store，关闭弹窗时不再回收该 URL。
-    trialResult.value = null;
-    if (isTrackActive(trialTrackId)) {
-      closePlayer();
-    }
+    // 正式库读取持久样音，试听临时 URL 随弹窗回收。
+    if (!resolvedTrial.jobId) trialResult.value = null;
+    invalidateTrial();
     isOpen.value = false;
     emits('created', created);
     toast.success(
@@ -467,9 +508,10 @@ const handleSave = async (): Promise<void> => {
         ? `已为「${props.characterName}」设计并绑定音色「${created.label}」`
         : `已保存设计音色「${created.label}」至我的音色`
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof CancelledSpeech) return;
     hasError.value = true;
-    errorMessage.value = '音色保存失败，请重试';
+    errorMessage.value = speechError(error, '音色保存失败，请重试');
   } finally {
     isSaving.value = false;
     isGeneratingForSave.value = false;

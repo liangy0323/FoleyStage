@@ -1,4 +1,9 @@
 .voice-hub {
+  &__actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
   &__grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

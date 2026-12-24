@@ -14,8 +14,16 @@
       <base-button v-if="isReadOnly" size="sm" variant="secondary" @click="startEdit">编辑</base-button>
       <div v-else class="speech-panel__actions">
         <span v-if="isEditing && isDirty" class="speech-panel__state">未保存</span>
-        <base-button v-if="isEditing" size="sm" variant="ghost" @click="cancelEdit">取消</base-button>
-        <base-button size="sm" :variant="canSave ? 'primary' : 'secondary'" :disabled="!canSave" @click="handleSave">
+        <base-button v-if="isEditing" size="sm" variant="ghost" :disabled="isSaving" @click="cancelEdit">
+          取消
+        </base-button>
+        <base-button
+          size="sm"
+          :variant="canSave ? 'primary' : 'secondary'"
+          :disabled="!canSave"
+          :loading="isSaving"
+          @click="handleSave"
+        >
           保存
         </base-button>
       </div>
@@ -23,14 +31,14 @@
 
     <dl v-if="isReadOnly" class="speech-panel__summary">
       <dt>业务空间 ID</dt>
-      <dd>{{ qwenTts.workspaceId }}</dd>
+      <dd>{{ speech.workspaceId }}</dd>
       <dt>API Key</dt>
       <dd aria-label="密钥已隐藏">••••••••</dd>
       <dt>网络代理</dt>
       <dd>
-        {{ proxyLabel(qwenTts.proxyMode) }}
-        <span v-if="qwenTts.proxyMode === 'custom'">{{ qwenTts.customProxyUrl }}</span>
-        <span v-else-if="qwenTts.proxyMode === 'global'">
+        {{ proxyLabel(speech.proxyMode) }}
+        <span v-if="speech.proxyMode === 'custom'">{{ speech.customProxyUrl }}</span>
+        <span v-else-if="speech.proxyMode === 'global'">
           {{ isGlobalProxyValid ? globalProxyUrl : '（全局代理地址无效）' }}
         </span>
       </dd>
@@ -42,8 +50,9 @@
           业务空间 ID
           <base-input
             :model-value="draft.workspaceId"
+            :disabled="isSaving"
             aria-label="业务空间 ID"
-            placeholder="输入阿里云百炼北京地域的业务空间 ID"
+            placeholder="输入阿里云百炼北京地域的业务空间 ID 或地址"
             @update:model-value="updateDraft({ workspaceId: $event })"
           />
         </label>
@@ -54,14 +63,15 @@
             id="speech-key"
             :key="editSessionKey"
             :model-value="draft.apiKey"
+            :disabled="isSaving"
             aria-label="API Key"
             type="password"
             show-password
             autocomplete="off"
-            placeholder="输入演示密钥，不写入本地文件或存储"
+            :placeholder="speech.hasKey ? '已安全保存（••••••••），留空保持现有密钥' : '输入百炼 API Key'"
             @update:model-value="updateDraft({ apiKey: $event })"
           />
-          <p class="speech-panel__hint">演示密钥仅保存在当前内存会话中，请勿输入真实密钥。</p>
+          <p class="speech-panel__hint">密钥仅在保存时写入桌面安全存储，不向渲染层回显明文。</p>
         </div>
       </div>
 
@@ -85,6 +95,7 @@
           <base-segmented
             :model-value="draft.proxyMode"
             :options="props.proxyOptions"
+            :disabled="isSaving"
             aria-label="代理策略"
             @update:model-value="setProxyMode"
           />
@@ -94,6 +105,7 @@
           独立代理地址
           <base-input
             :model-value="draft.customProxyUrl"
+            :disabled="isSaving"
             aria-label="独立代理地址"
             placeholder="http://127.0.0.1:7897"
             @update:model-value="updateDraft({ customProxyUrl: $event })"
@@ -113,10 +125,16 @@
             'speech-panel__hint--ok': testStatus === 'ok',
           }"
         >
-          {{ testMessage || '仅检查本次输入，不保存配置、不请求云端、不生成语音。' }}
+          {{ testMessage || '仅在手动点击后测试本次输入或已保存配置，不修改生效配置、不生成语音。' }}
         </p>
       </div>
-      <base-button variant="secondary" size="sm" :loading="testStatus === 'testing'" @click="runConnectionTest">
+      <base-button
+        variant="secondary"
+        size="sm"
+        :disabled="isSaving"
+        :loading="testStatus === 'testing'"
+        @click="runConnectionTest"
+      >
         测试连通
       </base-button>
     </div>
@@ -126,6 +144,7 @@
 <script setup lang="ts">
 import { toast } from '@/composables';
 import type { ProxyMode, SegmentedOption } from '@/types';
+
 import { useSpeechDraft } from './composables/use-speech-draft';
 
 /**
@@ -141,12 +160,13 @@ interface Props {
 const props = defineProps<Props>();
 
 const {
-  qwenTts,
+  speech,
   isQwenReady,
   globalProxyUrl,
   isGlobalProxyValid,
   draft,
   isEditing,
+  isSaving,
   editSessionKey,
   isReadOnly,
   isDirty,
@@ -164,10 +184,10 @@ const {
 const proxyLabel = (mode: ProxyMode): string =>
   props.proxyOptions.find((option) => option.value === mode)?.label ?? mode;
 
-const handleSave = (): void => {
+const handleSave = async (): Promise<void> => {
   try {
-    saveDraft();
-    toast.success('语音配置已保存（仅当前会话有效）');
+    await saveDraft();
+    toast.success('语音配置已保存');
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '语音配置保存失败');
   }

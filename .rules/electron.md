@@ -31,5 +31,5 @@
 - `apps/main` 使用 `TypeScript 6.0.3` + `CommonJS` 输出，编译后经 `tsc-alias` 还原 `@/` 路径别名。
 - `packages/preload` 用 `tsc` 生成类型声明，用 esbuild 将共享常量与桥接代码打成单个 CommonJS 文件。`electron` 由沙箱运行时提供。
 - `electron-builder` 通过 `extraResources` 聚合 `packages/preload/dist` 与 `apps/renderer/dist`；`apps/main/dist/agent/worker.js` 随主进程一并打包。
-- `assets/foleystage.svg` 是工作台标志原稿。更新原稿时同步导出同名的 1024 × 1024 透明 PNG，供 Electron 原生窗口、开发版 Dock 和 `electron-builder` 使用。同步更新 `apps/renderer/src/assets/images/foleystage.svg`，标题栏与关于页使用渲染包内的副本。网页页签使用从 PNG 导出的多尺寸 `apps/renderer/public/favicon.ico`。
+- `resources/brand/foleystage.svg` 是工作台标志原稿。更新原稿时同步导出同名的 1024 × 1024 透明 PNG，供 Electron 原生窗口、开发版 Dock 和 `electron-builder` 使用。同步更新 `apps/renderer/src/assets/images/foleystage.svg`，标题栏与关于页使用渲染包内的副本。网页页签使用从 PNG 导出的多尺寸 `apps/renderer/public/favicon.ico`。
 - 本地二进制工具（如 `ffmpeg-static`）必须配置 `asarUnpack` 并在 `utils/modules/paths.ts` 中处理 `app.asar → app.asar.unpacked` 路径替换。

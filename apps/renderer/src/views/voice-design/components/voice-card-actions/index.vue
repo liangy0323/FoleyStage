@@ -7,19 +7,21 @@
     <div :id="menuId" ref="menu" class="voice-actions__menu" popover="auto">
       <button type="button" @click="handleEdit">
         <base-icon icon="Pencil" :size="14" aria-hidden="true" />{{
-          props.voice.source === 'preset' ? '查看详情' : '编辑资料'
+          canEdit && props.voice.source !== 'preset' ? '编辑资料' : '查看详情'
         }}
       </button>
       <button v-if="remoteId" type="button" @click="handleCopyVoiceId">
         <base-icon icon="Copy" :size="14" aria-hidden="true" />复制 Voice ID
       </button>
-      <template v-if="props.voice.source !== 'preset'">
+      <template v-if="canEdit && props.voice.source !== 'preset'">
         <button type="button" @click="handleChooseCover">
           <base-icon icon="Upload" :size="14" aria-hidden="true" />更换头像
         </button>
         <button v-if="meta?.coverUrl" type="button" @click="handleSetCover(undefined)">
           <base-icon icon="RotateCcw" :size="14" aria-hidden="true" />恢复默认头像
         </button>
+      </template>
+      <template v-if="props.voice.source === 'design' || (canEdit && props.voice.source === 'clone')">
         <button type="button" @click="handleAction('batch')">
           <base-icon icon="ListChecks" :size="14" aria-hidden="true" />批量操作
         </button>
@@ -42,6 +44,7 @@
 
 <script setup lang="ts">
 import { toast, useCoverImage } from '@/composables';
+import { getVoiceLibraryService } from '@/services';
 import { useVoiceLibraryStore } from '@/stores';
 import type { VoiceActorOption } from '@/types';
 
@@ -56,6 +59,7 @@ interface Props {
 }
 
 const props = defineProps<Props>();
+const canEdit = !getVoiceLibraryService().readOnlyProfiles;
 
 /**
  * 向上转发需要父页弹框或流程处理的动作
@@ -112,8 +116,17 @@ const handleChooseCover = (): void => {
 const handleSetCover = async (coverUrl?: string): Promise<void> => {
   menu.value?.hidePopover();
   cancelCover();
-  await voiceStore.updateVoiceProfile(props.voice.id, { coverUrl });
-  toast.success(coverUrl ? '已更新音色头像' : '已恢复默认头像');
+  let retained = false;
+  try {
+    const saved = await voiceStore.updateVoiceProfile(props.voice.id, { coverUrl });
+    if (!saved) return;
+    retained = (saved.designMeta ?? saved.cloneMeta)?.coverUrl === coverUrl;
+    toast.success(coverUrl ? '已更新音色头像' : '已恢复默认头像');
+  } catch {
+    toast.error('头像保存失败，请检查图片和工作目录。');
+  } finally {
+    if (coverUrl && !retained) URL.revokeObjectURL(coverUrl);
+  }
 };
 
 const handleReadCover = async (): Promise<void> => {

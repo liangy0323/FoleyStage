@@ -1,24 +1,27 @@
+import type { SpeechDraft } from '@foleystage/shared';
+
 import { useSettingsStore } from '@/stores';
-import type { ConnectionTestStatus, ProxyMode, QwenTtsEditableFields, SpeechDraftController } from '@/types';
+import type { ConnectionTestStatus, ProxyMode, QwenSpeechDraftForm, SpeechDraftController } from '@/types';
 
 /**
- * 管理百炼千问语音服务的待配置、已保存只读与编辑草稿状态，
- * 确保测试连通仅检查本次输入、取消或离开时丢弃未保存改动。
+ * 管理百炼千问语音服务的待配置、已保存只读与编辑草稿状态。
+ * 已保存密钥永不回显到表单；测试草稿与保存分离，取消或保存成功后立即清空临时密钥。
  */
 export const useSpeechDraft = (): SpeechDraftController => {
   const settings = useSettingsStore();
-  const { qwenTts, isQwenReady, globalProxyUrl, isGlobalProxyValid } = storeToRefs(settings);
-  const { saveQwenTts, testQwenConnection } = settings;
+  const { speech, isQwenReady, globalProxyUrl, isGlobalProxyValid } = storeToRefs(settings);
+  const { saveSpeech, testSpeechConnection } = settings;
 
-  const cloneSaved = (): QwenTtsEditableFields => ({
-    workspaceId: qwenTts.value.workspaceId,
-    apiKey: qwenTts.value.apiKey,
-    proxyMode: qwenTts.value.proxyMode,
-    customProxyUrl: qwenTts.value.customProxyUrl,
+  const cloneSavedForm = (): QwenSpeechDraftForm => ({
+    workspaceId: speech.value.workspaceId,
+    apiKey: '',
+    proxyMode: speech.value.proxyMode,
+    customProxyUrl: speech.value.customProxyUrl,
   });
 
-  const draft = ref<QwenTtsEditableFields>(cloneSaved());
+  const draft = ref<QwenSpeechDraftForm>(cloneSavedForm());
   const isEditing = ref(false);
+  const isSaving = ref(false);
   const editSessionKey = ref(0);
   const testStatus = ref<ConnectionTestStatus>('idle');
   const testMessage = ref('');
@@ -27,19 +30,21 @@ export const useSpeechDraft = (): SpeechDraftController => {
   const isReadOnly = computed<boolean>(() => isQwenReady.value && !isEditing.value);
 
   const isDirty = computed<boolean>(() => {
-    const saved = qwenTts.value;
+    const saved = speech.value;
     const current = draft.value;
     return (
-      current.workspaceId !== saved.workspaceId ||
-      current.apiKey !== saved.apiKey ||
+      current.workspaceId.trim() !== saved.workspaceId ||
+      current.apiKey.trim().length > 0 ||
       current.proxyMode !== saved.proxyMode ||
-      (current.proxyMode === 'custom' && current.customProxyUrl !== saved.customProxyUrl)
+      (current.proxyMode === 'custom' && current.customProxyUrl.trim() !== saved.customProxyUrl)
     );
   });
 
-  const canSave = computed<boolean>(
-    () => isDirty.value && draft.value.workspaceId.trim().length > 0 && draft.value.apiKey.trim().length > 0
-  );
+  const canSave = computed<boolean>(() => {
+    if (!isDirty.value || isSaving.value) return false;
+    if (!draft.value.workspaceId.trim()) return false;
+    return speech.value.hasKey || draft.value.apiKey.trim().length > 0;
+  });
 
   const clearTestState = (): void => {
     testRequestSeq += 1;
@@ -47,14 +52,27 @@ export const useSpeechDraft = (): SpeechDraftController => {
     testMessage.value = '';
   };
 
+  const buildDraftPayload = (): SpeechDraft => {
+    const payload: SpeechDraft = {
+      workspaceId: draft.value.workspaceId.trim(),
+      proxyMode: draft.value.proxyMode,
+      customProxyUrl: draft.value.proxyMode === 'custom' ? draft.value.customProxyUrl.trim() : '',
+    };
+    const trimmedKey = draft.value.apiKey.trim();
+    if (trimmedKey) {
+      payload.apiKey = trimmedKey;
+    }
+    return payload;
+  };
+
   const startEdit = (): void => {
-    draft.value = cloneSaved();
+    draft.value = cloneSavedForm();
     editSessionKey.value += 1;
     isEditing.value = true;
     clearTestState();
   };
 
-  const updateDraft = (patch: Partial<QwenTtsEditableFields>): void => {
+  const updateDraft = (patch: Partial<QwenSpeechDraftForm>): void => {
     draft.value = { ...draft.value, ...patch };
     clearTestState();
   };
@@ -64,37 +82,42 @@ export const useSpeechDraft = (): SpeechDraftController => {
   };
 
   const cancelEdit = (): void => {
-    draft.value = cloneSaved();
+    draft.value = cloneSavedForm();
     isEditing.value = false;
     clearTestState();
   };
 
-  const saveDraft = (): void => {
+  const saveDraft = async (): Promise<void> => {
     if (!canSave.value) return;
-    saveQwenTts(draft.value);
-    draft.value = cloneSaved();
-    isEditing.value = false;
-    clearTestState();
+    isSaving.value = true;
+    try {
+      await saveSpeech(buildDraftPayload());
+      draft.value = cloneSavedForm();
+      editSessionKey.value += 1;
+      isEditing.value = false;
+      clearTestState();
+    } finally {
+      isSaving.value = false;
+    }
   };
 
   const runConnectionTest = async (): Promise<void> => {
-    if (testStatus.value === 'testing') return;
+    if (testStatus.value === 'testing' || isSaving.value) return;
     const seq = ++testRequestSeq;
     testStatus.value = 'testing';
-    testMessage.value = '正在执行模拟语音检测…';
+    testMessage.value = '正在检测语音服务连接…';
 
-    const target: QwenTtsEditableFields = isReadOnly.value ? cloneSaved() : { ...draft.value };
-    const result = await testQwenConnection(target);
+    const result = isReadOnly.value ? await testSpeechConnection() : await testSpeechConnection(buildDraftPayload());
     if (seq !== testRequestSeq) return;
     testStatus.value = result.ok ? 'ok' : 'error';
     testMessage.value = result.message;
   };
 
   watch(
-    qwenTts,
+    speech,
     () => {
       if (!isEditing.value) {
-        draft.value = cloneSaved();
+        draft.value = cloneSavedForm();
         clearTestState();
       }
     },
@@ -103,15 +126,17 @@ export const useSpeechDraft = (): SpeechDraftController => {
 
   onScopeDispose(() => {
     testRequestSeq += 1;
+    draft.value.apiKey = '';
   });
 
   return {
-    qwenTts,
+    speech,
     isQwenReady,
     globalProxyUrl,
     isGlobalProxyValid,
     draft,
     isEditing,
+    isSaving,
     editSessionKey,
     isReadOnly,
     isDirty,

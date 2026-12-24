@@ -1,3 +1,4 @@
+import { desktopBridge } from './desktop';
 import type { CreationActivitySnapshot, StudioStatsSnapshot, WorkbenchDramaSummary, WorkbenchService } from '@/types';
 
 import { getAssetLibraryService } from './asset-service';
@@ -92,7 +93,12 @@ export const createDemoWorkbenchService = (options?: {
   };
 };
 
-let activeWorkbenchService: WorkbenchService = createDemoWorkbenchService();
+const desktopWorkbench: WorkbenchService = {
+  fetchWorks: () => desktopBridge().library.works(),
+  fetchStudioStats: () => desktopBridge().library.stats(),
+  fetchCreationActivity: async () => ({ events: await desktopBridge().library.activity(), isDemoData: false }),
+};
+let activeWorkbenchService: WorkbenchService = desktopWorkbench;
 
 /**
  * 读取当前工作台数据服务适配器
@@ -107,8 +113,8 @@ export const setWorkbenchService = (service: WorkbenchService): void => {
 };
 
 /**
- * 恢复为空库默认演示适配器
+ * 恢复正式桌面适配器
  */
 export const resetWorkbenchService = (): void => {
-  activeWorkbenchService = createDemoWorkbenchService();
+  activeWorkbenchService = desktopWorkbench;
 };

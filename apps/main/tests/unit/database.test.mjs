@@ -15,6 +15,7 @@ const {
   DatabaseVersionError,
 } = require('../../dist/core/database.js');
 const { readStudioCounts } = require('../../dist/core/workspace-repository.js');
+const { createLibrary } = require('../../dist/core/library.js');
 
 /**
  * 每个用例独占本次新建的临时目录，不读取应用的 userData 或用户工作目录。
@@ -57,9 +58,9 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   for (const [type, count] of Object.entries({ table: 43, view: 4, trigger: 132 })) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE type=?').get(type).n, count);
   }
-  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0, bgmCount: 12, sfxCount: 23 });
-  assert.equal(scalar(db, 'SELECT count(*) FROM assets'), 0);
-  assert.equal(scalar(db, "SELECT count(*) FROM library_items WHERE source='builtin' AND asset_id IS NULL"), 35);
+  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0, bgmCount: 12, sfxCount: 68 });
+  assert.equal(scalar(db, 'SELECT count(*) FROM assets'), 80);
+  assert.equal(scalar(db, "SELECT count(*) FROM library_items WHERE source='builtin' AND asset_id IS NULL"), 0);
   db.exec(saveWork);
   db.exec(`
     INSERT INTO voices(id,kind,name,model,remote_id,version,created_at) VALUES ('v','builtin','内置','test','v','1',0);
@@ -75,7 +76,37 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   settings(next);
   assert.equal(scalar(next, 'SELECT export_format FROM preferences'), 'flac');
   assert.equal(scalar(next, "SELECT count(*) FROM characters WHERE role_type='narrator'"), 1);
-  assert.deepEqual(readStudioCounts(next), { dramaCount: 1, voiceCount: 0, bgmCount: 12, sfxCount: 22 });
+  assert.deepEqual(readStudioCounts(next), { dramaCount: 1, voiceCount: 0, bgmCount: 12, sfxCount: 67 });
+});
+
+it('按备份清单补齐占位素材，保留作者音频和移除标记，内置试听独立于作品目录', async (t) => {
+  const { open } = workspace(t);
+  const db = open();
+  db.exec(`
+    DELETE FROM library_items WHERE kind='sfx' AND sort_order>=23;
+    UPDATE library_items SET asset_id=NULL,name='旧占位',duration_ms=1;
+    UPDATE library_items SET removed_at=123 WHERE id='sfx-004-01';
+    DELETE FROM assets;
+    INSERT INTO assets VALUES('mine','audio','imports/mine.wav',lower(hex(randomblob(32))));
+    INSERT INTO library_items(id,kind,source,name,group_name,keywords,loop,duration_ms,file_name,format,size_label,asset_id)
+    VALUES('custom','sfx','local','作者音效','环境','[]',0,1000,'mine.wav','wav','1 KB','mine');
+    UPDATE preferences SET work_root='unavailable';
+  `);
+  closeDatabase();
+  const next = open();
+  const library = createLibrary(next);
+  const items = await library.assets();
+  assert.equal(items.find((item) => item.id === 'custom').name, '作者音效');
+  assert.equal(scalar(next, "SELECT removed_at FROM library_items WHERE id='sfx-004-01'"), 123);
+  await assert.rejects(library.audio('sfx-004-01'), /缺少音频/);
+  const builtins = items.filter((item) => item.source === 'builtin');
+  assert.equal(builtins.length, 79);
+  assert.match(builtins.find((item) => item.id === 'bgm-calm-01').name, /First Sunlight/);
+  for (const item of builtins) {
+    assert.ok(item.hasAudio && item.wave.length === 28 && item.durationMs > 1);
+    assert.equal((await library.audio(item.id)).subarray(0, 4).toString(), 'OggS');
+  }
+  assert.deepEqual(next.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 it('写入、提交和异步误用出错均回滚，连接可继续使用', (t) => {

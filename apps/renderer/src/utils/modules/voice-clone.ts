@@ -58,13 +58,9 @@ export const getAudioExtension = (fileName: string): string => {
 };
 
 /**
- * 校验待上传参考干声是否满足格式、体积与时长硬约束，合规返回 null，否则返回中文错误提示
+ * 在解码前检查文件后缀和大小
  */
-export const validateCloneAudioMeta = (input: {
-  name: string;
-  sizeBytes: number;
-  durationSec: number;
-}): string | null => {
+export const validateCloneFile = (input: { name: string; sizeBytes: number }): string | null => {
   const ext = getAudioExtension(input.name);
   if (!VOICE_CLONE_ALLOWED_EXTS.includes(ext as (typeof VOICE_CLONE_ALLOWED_EXTS)[number])) {
     return '仅支持 WAV、MP3 或 M4A 格式的音频文件';
@@ -75,6 +71,16 @@ export const validateCloneAudioMeta = (input: {
   if (input.sizeBytes > VOICE_CLONE_MAX_SIZE_BYTES) {
     return '参考音频超过 10 MB 上限，请先裁剪或转为高码率 MP3 / M4A';
   }
+  return null;
+};
+
+export const validateCloneAudioMeta = (input: {
+  name: string;
+  sizeBytes: number;
+  durationSec: number;
+}): string | null => {
+  const error = validateCloneFile(input);
+  if (error) return error;
   if (!Number.isFinite(input.durationSec) || input.durationSec <= 0) {
     return '无法读取音频时长，请选择其他文件';
   }
@@ -115,7 +121,8 @@ export const formatVoiceGender = (gender: CharacterGender): string => GENDER_LAB
 /**
  * 将声线年龄段枚举转为界面显示文案
  */
-export const formatVoiceAgeGroup = (ageGroup: CharacterAgeGroup): string => AGE_GROUP_LABELS[ageGroup];
+export const formatVoiceAgeGroup = (ageGroup?: CharacterAgeGroup): string =>
+  ageGroup ? AGE_GROUP_LABELS[ageGroup] : '';
 
 /**
  * 声线性别标准下拉选项

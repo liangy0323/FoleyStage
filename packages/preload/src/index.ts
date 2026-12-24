@@ -23,6 +23,50 @@ const syncCloseSubscription = (): void => {
  * 仅桥接约定好的操作，订阅回调不向页面传递原始事件或发送方。
  */
 const bridge: IpcBridge = {
+  library: {
+    audio: (id) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_AUDIO, id),
+    voices: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_VOICES),
+    updateVoice: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_UPDATE_VOICE, ...args),
+    importAsset: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_IMPORT_ASSET, ...args),
+    removeAssets: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_REMOVE_ASSETS, ...args),
+    packStatus: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_PACK_STATUS, ...args),
+    deletePersonalVoices: (ids) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_DELETE_VOICES, ids),
+    assets: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ASSETS),
+    stats: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_STATS),
+    works: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_WORKS),
+    activity: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ACTIVITY),
+  },
+  speech: {
+    builtins: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_BUILTINS, ...args),
+    plan: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_PLAN, ...args),
+    confirm: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_CONFIRM, ...args),
+    cancel: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_CANCEL, ...args),
+    history: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_HISTORY, ...args),
+    recover: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_RECOVER, ...args),
+    sample: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_SAMPLE, ...args),
+    downloadSfx: (target) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX, target),
+    save: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_SAVE, ...args),
+  },
+  agent: {
+    pending: (workId) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_PENDING, workId),
+    start: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_START, input),
+    resume: (input, attempt) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RESUME, input, attempt),
+    stop: (target) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_STOP, target),
+    onProgress: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, progress: import('@foleystage/shared').AgentProgress) =>
+        listener(progress);
+      ipcRenderer.on(IPC_CHANNELS.AGENT_PROGRESS, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.AGENT_PROGRESS, handler);
+      };
+    },
+  },
+  settings: {
+    read: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_READ),
+    apply: (change) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_APPLY, change),
+    test: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_TEST, input),
+  },
+
   /**
    * 应用运行时信息
    */

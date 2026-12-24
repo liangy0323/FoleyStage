@@ -1,17 +1,20 @@
 <template>
   <base-dialog
     v-model="isOpen"
-    :title="currentVoice?.source === 'preset' ? '内置声音详情' : '编辑音色资料'"
+    :title="
+      currentVoice?.source === 'preset' ? '内置声音详情' : canEdit ? '编辑音色资料' : currentVoice?.label || '音色详情'
+    "
     :width="580"
     align-center
   >
     <div v-if="currentVoice" class="voice-detail">
-      <div v-if="currentVoice.source !== 'preset'" class="voice-detail__fields">
+      <div v-if="canEdit && currentVoice.source !== 'preset'" class="voice-detail__fields">
         <div class="voice-detail__field">
           <label class="voice-detail__label" for="voice-detail-name">音色名称</label>
           <base-input
             id="voice-detail-name"
             v-model="draftLabel"
+            :maxlength="128"
             clearable
             placeholder="输入便于识别的音色名称"
             @keydown.enter.prevent="handleSave"
@@ -34,6 +37,7 @@
           <base-input
             id="voice-detail-style"
             v-model="draftStyle"
+            :maxlength="500"
             clearable
             placeholder="例如：冷峻克制、尾音带气息感"
           />
@@ -45,6 +49,15 @@
           <strong>{{ currentVoice.source === 'preset' ? currentVoice.label : '音色档案' }}</strong>
         </div>
         <dl class="voice-detail__grid u-tabular">
+          <template v-if="currentVoice.workspaceId"
+            ><dt>百炼空间</dt>
+            <dd>
+              {{ currentVoice.workspaceId
+              }}<span v-if="settings.speech.workspaceId !== currentVoice.workspaceId">
+                · 仅可本地回听，合成前请切回此业务空间</span
+              >
+            </dd></template
+          >
           <dt>音色 ID</dt>
           <dd class="voice-detail__id-cell">
             <span :title="remoteId">{{ remoteId }}</span>
@@ -78,8 +91,12 @@
             <dt>音频预处理</dt>
             <dd>{{ currentVoice.cloneMeta.needVolumeNormalization ? '音量归一化' : '保留原音量' }}</dd>
 
-            <dt>本地目录</dt>
-            <dd class="voice-detail__path" :title="currentVoice.cloneMeta.sourceAudioPath">
+            <dt v-if="currentVoice.cloneMeta.sourceAudioPath">工作区路径</dt>
+            <dd
+              v-if="currentVoice.cloneMeta.sourceAudioPath"
+              class="voice-detail__path"
+              :title="currentVoice.cloneMeta.sourceAudioPath"
+            >
               {{ currentVoice.cloneMeta.sourceAudioPath }}
             </dd>
           </template>
@@ -104,10 +121,14 @@
     </div>
 
     <template #footer="{ close }">
-      <base-button v-if="currentVoice?.source === 'preset'" variant="secondary" @click="close">关闭</base-button>
+      <base-button v-if="!canEdit || currentVoice?.source === 'preset'" variant="secondary" @click="close"
+        >关闭</base-button
+      >
       <div v-else class="voice-detail__actions">
         <base-button variant="secondary" @click="close">取消</base-button>
-        <base-button variant="primary" :disabled="!draftLabel.trim()" @click="handleSave">保存修改</base-button>
+        <base-button variant="primary" :disabled="!draftLabel.trim()" :loading="saving" @click="handleSave"
+          >保存修改</base-button
+        >
       </div>
     </template>
   </base-dialog>
@@ -115,7 +136,8 @@
 
 <script setup lang="ts">
 import { toast } from '@/composables';
-import { useVoiceLibraryStore } from '@/stores';
+import { getVoiceLibraryService } from '@/services';
+import { useSettingsStore, useVoiceLibraryStore } from '@/stores';
 import type { CharacterAgeGroup, CharacterGender, VoiceActorOption } from '@/types';
 import {
   formatAudioDuration,
@@ -139,8 +161,10 @@ interface Props {
 }
 
 const props = defineProps<Props>();
+const canEdit = !getVoiceLibraryService().readOnlyProfiles;
 
 const router = useRouter();
+const settings = useSettingsStore();
 const voiceStore = useVoiceLibraryStore();
 
 const currentVoice = computed<VoiceActorOption | undefined>(() =>
@@ -159,7 +183,7 @@ const syncDraft = (): void => {
   if (!currentVoice.value) return;
   draftLabel.value = currentVoice.value.label;
   draftGender.value = currentVoice.value.gender;
-  draftAgeGroup.value = currentVoice.value.ageGroup;
+  draftAgeGroup.value = currentVoice.value.ageGroup ?? 'young';
   draftStyle.value = currentVoice.value.style;
 };
 
@@ -182,16 +206,26 @@ const handleOpenDrama = (dramaId: string): void => {
   void router.push({ name: 'drama-detail', params: { dramaId } });
 };
 
+const saving = ref(false);
 const handleSave = async (): Promise<void> => {
-  if (!currentVoice.value || currentVoice.value.source === 'preset' || !draftLabel.value.trim()) return;
-  await voiceStore.updateVoiceProfile(currentVoice.value.id, {
-    label: draftLabel.value.trim(),
-    gender: draftGender.value,
-    ageGroup: draftAgeGroup.value,
-    style: draftStyle.value.trim(),
-  });
-  isOpen.value = false;
-  toast.success('已保存音色资料');
+  if (saving.value || !currentVoice.value || currentVoice.value.source === 'preset' || !draftLabel.value.trim()) return;
+  saving.value = true;
+  const id = currentVoice.value.id;
+  try {
+    const updated = await voiceStore.updateVoiceProfile(id, {
+      label: draftLabel.value.trim(),
+      gender: draftGender.value,
+      ageGroup: draftAgeGroup.value,
+      style: draftStyle.value.trim(),
+    });
+    if (!updated || currentVoice.value?.id !== id) return;
+    isOpen.value = false;
+    toast.success('已保存音色资料');
+  } catch {
+    toast.error('资料保存失败，请检查名称和风格后重试。');
+  } finally {
+    saving.value = false;
+  }
 };
 </script>
 

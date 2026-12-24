@@ -69,7 +69,7 @@ export interface VoiceCloneProfile extends VoiceSampleProfile {
   sourceAudioName: string;
 
   /**
-   * 本地目录展示路径（演示）
+   * 工作区内的参考干声路径
    */
   sourceAudioPath: string;
 
@@ -123,6 +123,7 @@ export interface VoiceDesignProfile extends VoiceSampleProfile {
  * 音色库统一档案条目（覆盖我的音色、内置声音与音色克隆）
  */
 export interface VoiceActorOption {
+  workspaceId?: string;
   /**
    * 稳定唯一标识（同名音色按此区分）
    */
@@ -146,7 +147,7 @@ export interface VoiceActorOption {
   /**
    * 声线年龄段分类
    */
-  ageGroup: CharacterAgeGroup;
+  ageGroup?: CharacterAgeGroup;
 
   /**
    * 音色风格与适用场景简介
@@ -218,6 +219,7 @@ export interface VoiceBindingRef {
  * 新建设计音色提交参数
  */
 export interface CreateDesignedVoiceInput {
+  jobId?: string;
   /**
    * 音色展示名称
    */
@@ -283,65 +285,13 @@ export interface CreateDesignedVoiceInput {
  * 新建克隆音色提交参数
  */
 export interface CreateClonedVoiceInput {
-  /**
-   * 音色展示名称
-   */
   label: string;
-
-  /**
-   * 声线性别
-   */
   gender: CharacterGender;
-
-  /**
-   * 声线年龄段
-   */
   ageGroup: CharacterAgeGroup;
-
-  /**
-   * 风格与适用角色说明
-   */
   style: string;
-
-  /**
-   * 演示远端音色标识
-   */
-  remoteVoiceId: string;
-
-  /**
-   * 原始参考干声文件名
-   */
-  sourceAudioName: string;
-
-  /**
-   * 参考干声时长（秒）
-   */
-  sourceDurationSec: number;
-
-  /**
-   * 参考干声文件字节数
-   */
-  sourceSizeBytes: number;
-
-  /**
-   * 试镜台词
-   */
-  previewText: string;
-
-  /**
-   * 试听样音时长（秒）
-   */
-  previewDurationSec: number;
-
-  /**
-   * 本地试听样音地址
-   */
-  previewAudioUrl?: string;
-
-  /**
-   * 是否开启音量归一化
-   */
-  needVolumeNormalization: boolean;
+  /** 试镜任务及生成时的原始快照，用于保存时再次核对。 */
+  jobId: string;
+  input: Extract<import('@foleystage/shared').SpeechInput, { kind: 'clone' }>;
 }
 
 /**
@@ -375,34 +325,10 @@ export interface UpdateVoiceProfileInput {
 }
 
 /**
- * AI 提示词整理演示入参
- */
-export interface VoicePromptInput {
-  /**
-   * 当前表单中的声音描述草稿
-   */
-  description: string;
-
-  /**
-   * 当前选中的性别
-   */
-  gender: CharacterGender;
-
-  /**
-   * 当前选中的年龄段
-   */
-  ageGroup: CharacterAgeGroup;
-
-  /**
-   * 预留角色戏份定位
-   */
-  roleType?: VoiceRoleType;
-}
-
-/**
  * 新建音色弹窗本地模拟试听生成产物
  */
 export interface VoiceTrialResult {
+  jobId?: string;
   /**
    * 演示分配的远端音色标识，保存到我的音色时直接复用
    */
@@ -443,6 +369,7 @@ export interface VoicePreviewTemplate {
  * 音色库查询与操作适配接口，隔离前端交互与未来主进程/百炼服务
  */
 export interface VoiceLibraryService {
+  readonly readOnlyProfiles?: boolean;
   /**
    * 读取全部音色档案与模拟角色绑定快照
    */
@@ -462,7 +389,7 @@ export interface VoiceLibraryService {
   getPersonalVoiceCount: () => number;
 
   /**
-   * 模拟生成文生音色试听样音（纯本地 WAV，不调用云端）
+   * 预检并确认创建，已有结果可直接复用
    */
   generateDesignTrial: (input: {
     prompt: string;
@@ -474,7 +401,7 @@ export interface VoiceLibraryService {
   /**
    * 生成或解析指定音色的本地可播放试听地址
    */
-  ensurePlayableAudioUrl: (voice: VoiceActorOption) => string;
+  ensurePlayableAudioUrl: (voice: VoiceActorOption) => string | Promise<string>;
 
   /**
    * 保存新设计的音色到我的音色顶部
@@ -524,6 +451,7 @@ export interface VoiceTabItem {
  * 音色设计列表页组合逻辑返回契约
  */
 export interface VoiceDesignListController {
+  loadingVoice: Ref<string>;
   /**
    * 共享音频播放器控制器
    */
@@ -692,7 +620,7 @@ export interface VoiceDesignListController {
   /**
    * 试听或暂停指定音色
    */
-  preview: (voice: VoiceActorOption) => void;
+  preview: (voice: VoiceActorOption) => Promise<void>;
 }
 
 /**
@@ -730,12 +658,12 @@ export interface VoiceCloneCreateController {
   step: Ref<1 | 2>;
 
   /**
-   * 是否正在执行模拟复刻过渡
+   * 是否正在执行复刻过渡
    */
   isCloning: Ref<boolean>;
 
   /**
-   * 模拟复刻过渡提示文案
+   * 复刻过渡提示文案
    */
   cloningStepText: Ref<string>;
 
@@ -748,6 +676,7 @@ export interface VoiceCloneCreateController {
    * 参考干声校验错误文案
    */
   sourceAudioError: Ref<string>;
+  pendingDownload: Ref<string>;
 
   /**
    * 是否正在读取本地音频元数据
@@ -817,7 +746,7 @@ export interface VoiceCloneCreateController {
   /**
    * 是否正在试听复刻样音
    */
-  isDemoPlaying: ComputedRef<boolean>;
+  isTrialPlaying: ComputedRef<boolean>;
 
   /**
    * 选择本地参考干声文件
@@ -830,11 +759,6 @@ export interface VoiceCloneCreateController {
   handleRecordedAudio: (payload: import('./audio-recorder').RecordedAudioPayload) => void;
 
   /**
-   * 载入示例参考干声（授权仍保持未勾选）
-   */
-  handleLoadSampleAudio: () => void;
-
-  /**
    * 移除参考干声并重置授权勾选
    */
   handleClearSourceAudio: () => void;
@@ -845,7 +769,7 @@ export interface VoiceCloneCreateController {
   handleTogglePlaySource: () => void;
 
   /**
-   * 校验后进入第二步模拟复刻
+   * 校验后进入第二步复刻
    */
   handleNextStep: () => Promise<void>;
 
@@ -862,7 +786,7 @@ export interface VoiceCloneCreateController {
   /**
    * 试听或暂停复刻样音
    */
-  handleTogglePlayDemo: () => void;
+  handleTogglePlayTrial: () => void;
 
   /**
    * 保存克隆音色并返回音色克隆页签

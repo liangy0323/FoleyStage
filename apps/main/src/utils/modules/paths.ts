@@ -10,13 +10,18 @@ import { isDev } from './env';
 const mainDistDirectory = path.resolve(__dirname, '../..');
 
 /**
- * 返回品牌图标所在目录：开发态读取仓库根 assets，打包后读取 extraResources/assets。
+ * 开发和打包使用同一主进程编译产物，独立进程按需启动。
+ */
+export const getAgentWorkerPath = (): string => path.join(mainDistDirectory, 'agent/worker.js');
+
+/**
+ * 返回品牌图标所在目录：开发态读取仓库 resources/brand，打包后读取 extraResources/brand。
  */
 const getBrandAssetsDirectory = (): string => {
   if (isDev()) {
-    return path.resolve(mainDistDirectory, '../../../assets');
+    return path.resolve(mainDistDirectory, '../../../resources/brand');
   }
-  return path.join(process.resourcesPath, 'assets');
+  return path.join(process.resourcesPath, 'brand');
 };
 
 /**

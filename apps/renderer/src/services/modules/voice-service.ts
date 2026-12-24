@@ -1,9 +1,9 @@
+import { createDesktopVoiceService } from './desktop-voice';
 import { DEFAULT_WORKSPACE_ROOT } from '@/constants';
 import { createDemoVoiceWav } from '@/engine/audio-recorder';
 import type {
   CharacterAgeGroup,
   CharacterGender,
-  CreateClonedVoiceInput,
   CreateDesignedVoiceInput,
   UpdateVoiceProfileInput,
   VoiceActorOption,
@@ -12,7 +12,6 @@ import type {
   VoiceSource,
   VoiceTrialResult,
 } from '@/types';
-import { getAudioExtension } from '@/utils';
 
 const TTS_PROVIDER = '百炼千问';
 
@@ -329,7 +328,10 @@ export const createDemoVoiceLibraryService = (options?: {
     if (cached) return cached;
 
     const durationSec = voice.designMeta?.previewDurationSec ?? voice.cloneMeta?.previewDurationSec ?? 5;
-    const url = createLocalVoiceBlobUrl(durationSec, resolveVoiceFrequency(voice.gender, voice.ageGroup, voice.id));
+    const url = createLocalVoiceBlobUrl(
+      durationSec,
+      resolveVoiceFrequency(voice.gender, voice.ageGroup ?? 'young', voice.id)
+    );
     generatedAudioUrls.set(voice.id, url);
     return url;
   };
@@ -421,41 +423,8 @@ export const createDemoVoiceLibraryService = (options?: {
       return cloneVoiceActor(created);
     },
 
-    async createClonedVoice(input: CreateClonedVoiceInput): Promise<VoiceActorOption> {
-      const id = `voice-clone-${Date.now()}-${seq++}`;
-      const ext = getAudioExtension(input.sourceAudioName) || 'wav';
-      const previewAudioUrl =
-        input.previewAudioUrl ??
-        createLocalVoiceBlobUrl(
-          input.previewDurationSec,
-          resolveVoiceFrequency(input.gender, input.ageGroup, input.label)
-        );
-
-      const created: VoiceActorOption = {
-        id,
-        label: input.label.trim(),
-        provider: TTS_PROVIDER,
-        gender: input.gender,
-        ageGroup: input.ageGroup,
-        style: input.style.trim() || input.sourceAudioName,
-        source: 'clone',
-        language: 'zh',
-        cloneMeta: {
-          remoteVoiceId: input.remoteVoiceId,
-          sourceAudioName: input.sourceAudioName,
-          sourceAudioPath: `${DEFAULT_WORKSPACE_ROOT}\\voices\\${input.remoteVoiceId}\\source.${ext}`,
-          sourceDurationSec: input.sourceDurationSec,
-          sourceSizeBytes: input.sourceSizeBytes,
-          previewText: input.previewText.trim(),
-          previewDurationSec: input.previewDurationSec,
-          previewAudioUrl,
-          needVolumeNormalization: input.needVolumeNormalization,
-          updatedAt: '刚刚',
-        },
-      };
-
-      catalog.unshift(created);
-      return cloneVoiceActor(created);
+    async createClonedVoice(): Promise<never> {
+      throw new Error('请在桌面客户端完成音色克隆。');
     },
 
     async updateVoiceProfile(id: string, patch: UpdateVoiceProfileInput): Promise<VoiceActorOption | undefined> {
@@ -513,7 +482,7 @@ export const createDemoVoiceLibraryService = (options?: {
   };
 };
 
-let activeVoiceLibraryService: VoiceLibraryService = createDemoVoiceLibraryService();
+let activeVoiceLibraryService: VoiceLibraryService = createDesktopVoiceService();
 
 /**
  * 读取当前音色库数据服务适配器
@@ -528,8 +497,8 @@ export const setVoiceLibraryService = (service: VoiceLibraryService): void => {
 };
 
 /**
- * 恢复默认本地演示音色服务适配器
+ * 恢复正式桌面音色服务适配器
  */
 export const resetVoiceLibraryService = (): void => {
-  activeVoiceLibraryService = createDemoVoiceLibraryService();
+  activeVoiceLibraryService = createDesktopVoiceService();
 };

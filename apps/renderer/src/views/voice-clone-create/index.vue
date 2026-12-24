@@ -57,15 +57,17 @@
 
       <div class="voice-card">
         <section v-if="isCloning" class="voice-stage" role="status">
-          <base-spark-loading :size="36" label="正在模拟复刻音色" />
-          <h2 class="voice-stage__title">正在复刻你的专属音色</h2>
+          <base-spark-loading :size="36" label="正在处理音色" />
+          <h2 class="voice-stage__title">正在准备试镜</h2>
           <p class="voice-stage__desc">{{ cloningStepText }}</p>
         </section>
 
         <section v-else-if="step === 1" class="voice-step-one" aria-label="第一步：采集声音">
           <div class="voice-step-one__intro">
             <h2 class="voice-step-one__title">录制或上传参考干声</h2>
-            <p class="voice-step-one__desc">准备 5 至 60 秒清晰纯人声 · 支持 WAV / MP3 / M4A，建议安静无背景音乐</p>
+            <p class="voice-step-one__desc">
+              5 至 60 秒清晰单人干声 · 16 位 WAV / MP3 / M4A · 至少 16 kHz · 不超过 10 MB
+            </p>
           </div>
 
           <voice-recorder-panel
@@ -75,7 +77,6 @@
             @recorded="handleRecordedAudio"
             @upload-request="handleOpenSourcePicker"
             @file-dropped="handleSelectSourceFile"
-            @sample-request="handleLoadSampleAudio"
           />
 
           <div v-else class="voice-ready">
@@ -95,7 +96,7 @@
                 <span>{{ formatAudioDuration(sourceAudio.durationSec) }}</span>
                 <span>{{ formatFileSize(sourceAudio.sizeBytes) }}</span>
                 <span class="voice-ready__ok">
-                  {{ sourceAudio.origin === 'record' ? '44.1kHz WAV · 已就绪' : '符合时长与格式要求' }}
+                  {{ sourceAudio.origin === 'record' ? '44.1kHz WAV · 已就绪' : '本地已载入' }}
                 </span>
               </div>
             </div>
@@ -171,6 +172,7 @@
                 v-model="isAuthorized"
                 type="checkbox"
                 class="voice-consent__check"
+                :disabled="!sourceAudio"
                 @change="hasAuthError = false"
               />
               <span>我确认已获得该音源说话人的合法授权或为本人原声，仅用于合规有声剧创作</span>
@@ -187,17 +189,22 @@
               <button
                 type="button"
                 class="voice-preview__play"
-                :aria-pressed="isDemoPlaying"
-                :aria-label="isDemoPlaying ? '暂停复刻试听' : '播放复刻试听'"
-                @click="handleTogglePlayDemo"
+                :aria-pressed="isTrialPlaying"
+                :aria-label="isTrialPlaying ? '暂停复刻试听' : '播放复刻试听'"
+                @click="handleTogglePlayTrial"
               >
-                <base-icon :icon="isDemoPlaying ? 'Pause' : 'Play'" :size="20" fill="currentColor" aria-hidden="true" />
+                <base-icon
+                  :icon="isTrialPlaying ? 'Pause' : 'Play'"
+                  :size="20"
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
               </button>
 
               <div class="voice-preview__copy">
                 <div class="voice-preview__top">
                   <strong>复刻效果试听</strong>
-                  <span class="voice-preview__badge">本地演示</span>
+                  <span class="voice-preview__badge">千问 Plus</span>
                 </div>
                 <p class="voice-preview__text">{{ previewText.trim() }}</p>
               </div>
@@ -211,6 +218,7 @@
               </label>
               <base-input
                 id="voice-clone-name"
+                :maxlength="128"
                 v-model="label"
                 clearable
                 required
@@ -226,6 +234,7 @@
               <label for="voice-clone-style" class="voice-profile__label">风格与适用角色（选填）</label>
               <base-input
                 id="voice-clone-style"
+                :maxlength="500"
                 v-model="styleDesc"
                 placeholder="例如：声线沉稳温润，适合长篇旁白"
                 clearable
@@ -253,7 +262,15 @@
         <div class="create-footer__actions">
           <div class="voice-footer-hint">
             <base-icon icon="Info" :size="14" aria-hidden="true" />
-            <span>本地模拟复刻，不上传音频、不产生费用</span>
+            <span v-if="step === 2">保存沿用本次试镜。退出不会撤销已发生的云端操作。</span>
+            <span v-else-if="pendingDownload">仅下载已有试镜，不会重新复刻或合成。</span>
+            <span v-else-if="settings.isQwenReady">确认后才上传干声。首次复刻占用音色名额，试镜按量计费。</span>
+            <template v-else
+              >请先配置百炼千问
+              <base-button size="xs" variant="secondary" @click="app.openSettings('speech')"
+                >去配置</base-button
+              ></template
+            >
           </div>
 
           <div class="voice-footer-buttons">
@@ -274,9 +291,10 @@
               class="create-footer__primary"
               variant="primary"
               :loading="isCloning || isReadingAudio"
+              :disabled="!settings.isQwenReady"
               @click="handleNextStep"
             >
-              下一步：生成复刻
+              {{ pendingDownload ? '重试下载' : '下一步：生成复刻' }}
               <base-icon v-if="!isCloning && !isReadingAudio" icon="ArrowRight" :size="14" aria-hidden="true" />
             </base-button>
 
@@ -297,11 +315,14 @@
 </template>
 
 <script setup lang="ts">
+import { useAppStore, useSettingsStore } from '@/stores';
 import { formatAudioDuration, formatFileSize } from '@/utils';
 
 import VoiceRecorderPanel from './components/voice-recorder-panel/index.vue';
 import { useVoiceCloneCreate } from './composables/use-voice-clone-create';
 
+const settings = useSettingsStore();
+const app = useAppStore();
 const route = useRoute();
 const pageTitle = computed<string>(() => (typeof route.meta.title === 'string' ? route.meta.title : '新建音色克隆'));
 
@@ -316,6 +337,7 @@ const {
   cloningStepText,
   sourceAudio,
   sourceAudioError,
+  pendingDownload,
   isReadingAudio,
   isAuthorized,
   hasAuthError,
@@ -329,16 +351,15 @@ const {
   previewCharCount,
   isSubmitting,
   isSourcePlaying,
-  isDemoPlaying,
+  isTrialPlaying,
   handleSelectSourceFile,
   handleRecordedAudio,
-  handleLoadSampleAudio,
   handleClearSourceAudio,
   handleTogglePlaySource,
   handleNextStep,
   handlePreviousStep,
   handleApplyPreviewTemplate,
-  handleTogglePlayDemo,
+  handleTogglePlayTrial,
   handleSaveVoice,
   handleCancel,
 } = useVoiceCloneCreate();

@@ -5,7 +5,7 @@ import { it } from 'node:test';
 
 const mainRoot = path.resolve(import.meta.dirname, '../..');
 const repoRoot = path.resolve(mainRoot, '../..');
-const assetsDir = path.join(repoRoot, 'assets');
+const assetsDir = path.join(repoRoot, 'resources', 'brand');
 const rendererFavicon = path.join(repoRoot, 'apps/renderer/public/favicon.ico');
 
 it('品牌图标原稿、1024px 透明 PNG、Windows 多尺寸 ICO 与网页 favicon 完整有效', () => {
@@ -37,6 +37,12 @@ it('主进程 electron-builder 打包图标与 extraResources 均指向真实文
 
   for (const rel of [pkg.build.icon, pkg.build.win?.icon, pkg.build.mac?.icon, pkg.build.linux?.icon]) {
     assert.ok(typeof rel === 'string' && rel.length > 0);
+    assert.equal(path.dirname(path.resolve(mainRoot, rel)), assetsDir);
     assert.equal(existsSync(path.resolve(mainRoot, rel)), true, `打包图标路径不存在：${rel}`);
+  }
+  for (const file of ['foleystage.png', 'foleystage.ico']) {
+    const resource = pkg.build.extraResources.find((entry) => entry.to === 'brand/' + file);
+    assert.ok(resource);
+    assert.equal(path.resolve(mainRoot, resource.from), path.join(assetsDir, file));
   }
 });

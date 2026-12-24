@@ -49,6 +49,8 @@
   }
 
   &__message {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     font-size: var(--font-size-base);
     line-height: 1.6;
     color: var(--text-secondary);

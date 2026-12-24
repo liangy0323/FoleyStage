@@ -111,11 +111,6 @@
       animation: voice-capture-pulse 1.2s ease-in-out infinite;
     }
 
-    &--simulating {
-      background-color: var(--color-primary);
-      animation: voice-capture-pulse 1.2s ease-in-out infinite;
-    }
-
     &--silent {
       background-color: var(--color-warning);
     }
@@ -218,23 +213,6 @@
   &__device-icon {
     color: var(--text-muted);
     flex: none;
-  }
-
-  &__divider {
-    width: 3px;
-    height: 3px;
-    border-radius: var(--radius-circle);
-    background-color: var(--text-disabled);
-  }
-
-  &__link {
-    font-size: var(--font-size-sm);
-    color: var(--text-secondary);
-    transition: color var(--duration-fast);
-
-    &:hover {
-      color: var(--color-primary);
-    }
   }
 }
 

@@ -10,9 +10,17 @@
     "test": "pnpm build && node --test tests/unit/*.test.mjs"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "catalog:",
+    "@ai-sdk/openai": "catalog:",
+    "@ai-sdk/google": "catalog:",
+    "@ai-sdk/openai-compatible": "catalog:",
+    "ai": "catalog:",
     "@foleystage/preload": "workspace:*",
     "@foleystage/shared": "workspace:*",
-    "electron-store": "catalog:"
+    "electron-store": "catalog:",
+    "music-metadata": "catalog:",
+    "undici": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "electron": "catalog:",
@@ -23,15 +31,15 @@
   "build": {
     "appId": "com.foleystage.app",
     "productName": "FoleyStage",
-    "icon": "../../assets/foleystage.png",
+    "icon": "../../resources/brand/foleystage.png",
     "win": {
-      "icon": "../../assets/foleystage.ico"
+      "icon": "../../resources/brand/foleystage.ico"
     },
     "mac": {
-      "icon": "../../assets/foleystage.png"
+      "icon": "../../resources/brand/foleystage.png"
     },
     "linux": {
-      "icon": "../../assets/foleystage.png"
+      "icon": "../../resources/brand/foleystage.png"
     },
     "extraResources": [
       {
@@ -43,12 +51,12 @@
         "to": "renderer"
       },
       {
-        "from": "../../assets/foleystage.png",
-        "to": "assets/foleystage.png"
+        "from": "../../resources/brand/foleystage.png",
+        "to": "brand/foleystage.png"
       },
       {
-        "from": "../../assets/foleystage.ico",
-        "to": "assets/foleystage.ico"
+        "from": "../../resources/brand/foleystage.ico",
+        "to": "brand/foleystage.ico"
       }
     ]
   }

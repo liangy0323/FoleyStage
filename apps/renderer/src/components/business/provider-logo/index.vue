@@ -140,6 +140,30 @@
       />
     </svg>
 
+    <svg
+      v-else-if="props.provider === 'openai'"
+      viewBox="0 0 24 24"
+      class="provider-logo__svg provider-logo__svg--mono"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.65"
+      stroke-linejoin="round"
+    >
+      <path
+        v-for="n in 6"
+        :key="n"
+        :transform="`rotate(${60 * n} 12 12)`"
+        d="M8.5 14.02V6.9a5.55 5.55 0 0 1 10.99-.89"
+      />
+    </svg>
+    <svg v-else-if="props.provider === 'anthropic'" viewBox="0 0 24 24" class="provider-logo__svg" fill="#D97757">
+      <path
+        v-for="(angle, index) in [0, 27, 57, 89, 118, 150, 182, 211, 242, 268, 302, 330]"
+        :key="angle"
+        :transform="`rotate(${angle} 12 12)`"
+        :d="index % 3 === 0 ? 'M11 13 9.9 1.6 12.5.4 13 12Z' : 'M10.8 13 11.4 1.2 13 .7 13.2 12Z'"
+      />
+    </svg>
     <base-icon v-else icon="Cpu" :size="props.size" class="provider-logo__fallback" />
   </span>
 </template>

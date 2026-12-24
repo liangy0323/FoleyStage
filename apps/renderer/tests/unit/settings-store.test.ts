@@ -1,106 +1,247 @@
+import { MODEL_PRESETS, getThinkingCapability } from '@foleystage/shared';
+import type { SettingsChange, SettingsSnapshot } from '@foleystage/shared';
 import { afterEach, beforeEach, describe, expect, it } from '@rstest/core';
 import { createPinia, setActivePinia } from 'pinia';
 import { effectScope } from 'vue';
 
 import { useSpeechDraft } from '@/layouts/components/app-settings/composables/use-speech-draft';
-import { createDemoSettingsService, resetSettingsService, setSettingsService } from '@/services';
+import {
+  createDemoSettingsService,
+  createElectronSettingsService,
+  resetSettingsService,
+  setSettingsService,
+} from '@/services';
 import { useAppStore, useSettingsStore } from '@/stores';
 
-describe('设置中心：模型管理首次启用、全局单选与移除回退', () => {
+describe('S2 设置桥接：读写、失败回滚与串行防乱序', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
-    setSettingsService(createDemoSettingsService({ delayMs: 0 }));
   });
 
   afterEach(() => {
     resetSettingsService();
   });
 
-  it('初始未配置且六大预设按 DeepSeek、Kimi、豆包、GLM、MiniMax、Gemini 排列', () => {
+  it('桌面设置桥缺失时如实进入 error 状态，绝不回落虚假成功', async () => {
+    setSettingsService(createElectronSettingsService());
     const settings = useSettingsStore();
-    expect(settings.needsFirstModel).toBe(true);
-    const starterLabels = settings.llmPresets
-      .filter((preset) => preset.id !== 'ollama' && preset.id !== 'custom')
-      .map((preset) => preset.label);
-    expect(starterLabels).toEqual(['DeepSeek', 'Kimi', '豆包', 'GLM', 'MiniMax', 'Gemini']);
+
+    const loaded = await settings.loadSettings();
+    expect(loaded).toBe(false);
+    expect(settings.loadStatus).toBe('error');
+    expect(settings.loadError).toContain('桌面设置服务暂不可用');
+    expect(settings.shouldPromptOnStartup).toBe(false);
   });
 
-  it('首个新增模型自动启用，后续新增不切换默认模型；移除按 PRD 规则回退', () => {
+  it('读取失败后可点击重试恢复，写入失败完整回滚并保留上次提交快照', async () => {
+    setSettingsService(createDemoSettingsService({ delayMs: 0, failReadOnce: true, failApplyOnce: true }));
     const settings = useSettingsStore();
 
-    const firstId = settings.addLlmModel('deepseek', {
+    expect(await settings.loadSettings()).toBe(false);
+    expect(settings.loadStatus).toBe('error');
+
+    expect(await settings.loadSettings()).toBe(true);
+    expect(settings.loadStatus).toBe('ready');
+    expect(settings.globalProxyUrl).toBe('http://127.0.0.1:7897');
+
+    // 首次 apply 模拟失败 -> 原快照完好无损
+    await expect(settings.updateGlobalProxy('http://127.0.0.1:9999')).rejects.toThrow('模拟写入设置失败');
+    expect(settings.globalProxyUrl).toBe('http://127.0.0.1:7897');
+
+    // 再次提交成功
+    await settings.updateGlobalProxy('http://127.0.0.1:9999');
+    expect(settings.globalProxyUrl).toBe('http://127.0.0.1:9999');
+  });
+
+  it('连续并发提交经由队列串行执行，避免慢响应倒序覆盖最新配置', async () => {
+    const inner = createDemoSettingsService({ delayMs: 0 });
+    const callOrder: string[] = [];
+    let firstApplied = false;
+
+    setSettingsService({
+      ...inner,
+      async applySettings(change: SettingsChange): Promise<SettingsSnapshot> {
+        callOrder.push(change.type === 'globalProxy' ? change.url : change.type);
+        if (!firstApplied) {
+          firstApplied = true;
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+        }
+        return inner.applySettings(change);
+      },
+    });
+
+    const settings = useSettingsStore();
+    await settings.loadSettings();
+
+    const first = settings.updateGlobalProxy('http://127.0.0.1:8001');
+    const second = settings.updateGlobalProxy('http://127.0.0.1:8002');
+    await Promise.all([first, second]);
+
+    expect(callOrder).toEqual(['http://127.0.0.1:8001', 'http://127.0.0.1:8002']);
+    expect(settings.globalProxyUrl).toBe('http://127.0.0.1:8002');
+  });
+});
+
+describe('设置中心：模型分组、首次添加、移除回退与密钥隔离', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    setSettingsService(createDemoSettingsService({ delayMs: 0 }));
+    await useSettingsStore().loadSettings();
+  });
+
+  afterEach(() => {
+    resetSettingsService();
+  });
+
+  it('初始 activeModelId 为 null 且八个快捷预设严格来自共享 MODEL_PRESETS', () => {
+    const settings = useSettingsStore();
+    expect(settings.needsFirstModel).toBe(true);
+    expect(settings.activeModelId).toBeNull();
+    expect(settings.configuredModels).toHaveLength(0);
+    expect(settings.modelOptions).toHaveLength(0);
+
+    const starterLabels = settings.presetTemplates
+      .filter((item) => item.provider !== 'ollama' && item.provider !== 'custom')
+      .map((item) => item.label);
+    expect(starterLabels).toEqual([
+      'DeepSeek',
+      'Kimi',
+      '豆包',
+      'GLM',
+      'MiniMax',
+      'Gemini',
+      'OpenAI GPT',
+      'Claude Opus',
+    ]);
+    expect(settings.presetTemplates.find((item) => item.provider === 'deepseek')?.model).toBe(
+      MODEL_PRESETS.deepseek[1]
+    );
+  });
+
+  it('首个个人模型自动启用，后续新增不抢占默认项，移除按 S2 规则回退且预设不可删', async () => {
+    const settings = useSettingsStore();
+
+    const firstId = await settings.addModel('deepseek', {
       label: 'DeepSeek 主力',
-      model: 'deepseek-chat',
+      model: 'deepseek-flash',
       baseUrl: 'https://api.deepseek.com/v1',
-      apiKey: 'demo-key-1',
+      apiKey: 'demo-local-key-1',
       proxyMode: 'direct',
       customProxyUrl: '',
     });
-    expect(settings.activeLlmProviderId).toBe(firstId);
+    expect(settings.activeModelId).toBe(firstId);
     expect(settings.needsFirstModel).toBe(false);
 
-    const secondId = settings.addLlmModel('kimi', {
+    const secondId = await settings.addModel('kimi', {
       label: 'Kimi 剧本',
       model: 'moonshot-v1-32k',
       baseUrl: 'https://api.moonshot.cn/v1',
-      apiKey: 'demo-key-2',
+      apiKey: 'demo-local-key-2',
       proxyMode: 'direct',
       customProxyUrl: '',
     });
-    // 后续新增保持原启用项不变
-    expect(settings.activeLlmProviderId).toBe(firstId);
+    expect(settings.activeModelId).toBe(firstId);
 
-    const thirdId = settings.addLlmModel('gemini', {
+    const thirdId = await settings.addModel('gemini', {
       label: 'Gemini 审稿',
       model: 'gemini-2.5-pro',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      apiKey: 'demo-key-3',
+      apiKey: 'demo-local-key-3',
       proxyMode: 'global',
       customProxyUrl: '',
     });
-    expect(settings.activeLlmProviderId).toBe(firstId);
+    expect(settings.activeModelId).toBe(firstId);
 
-    // 移除未启用模型保留原启用项
-    settings.removeLlmModel(thirdId);
-    expect(settings.activeLlmProviderId).toBe(firstId);
+    // 预设不可移除
+    await expect(settings.removeModel('deepseek')).rejects.toThrow('预设模型不可移除');
 
-    // 移除已启用模型 -> 回退到剩余个人模型第一项（secondId）
-    settings.removeLlmModel(firstId);
-    expect(settings.activeLlmProviderId).toBe(secondId);
-    expect(settings.needsFirstModel).toBe(false);
+    // 移除未启用模型不影响当前默认模型
+    await settings.removeModel(thirdId);
+    expect(settings.activeModelId).toBe(firstId);
 
-    // 移除最后一个个人模型 -> 回退到 deepseek 预设，并重新回到首次添加态
-    settings.removeLlmModel(secondId);
-    expect(settings.activeLlmProviderId).toBe('deepseek');
+    // 移除当前默认个人模型 -> 回退到剩余个人模型第一项
+    await settings.removeModel(firstId);
+    expect(settings.activeModelId).toBe(secondId);
+
+    // 移除最后一个个人模型（且无已配置预设）-> 回到 null 首次添加态
+    await settings.removeModel(secondId);
+    expect(settings.activeModelId).toBeNull();
     expect(settings.needsFirstModel).toBe(true);
   });
 
-  it('校验重复显示名称、无效地址与代理，以及模拟测试失败后重试恢复', async () => {
-    setSettingsService(createDemoSettingsService({ delayMs: 0, failLlmTestOnce: true }));
+  it('密钥永不回显：快照仅含 hasKey，省略 apiKey 保留旧密钥，改地址须重填或显式清除', async () => {
     const settings = useSettingsStore();
 
-    const id = settings.addLlmModel('deepseek', {
-      label: '我的模型 A',
-      model: 'deepseek-chat',
+    const id = await settings.addModel('deepseek', {
+      label: 'DeepSeek 密钥测试',
+      model: 'deepseek-flash',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'secret-never-echo-token',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+
+    // 快照中绝不包含任何明文密钥字段或密钥内容
+    const serialized = JSON.stringify(settings.snapshot);
+    expect(serialized).not.toContain('secret-never-echo-token');
+    expect(serialized).not.toContain('"apiKey"');
+    expect(settings.getModelById(id)?.hasKey).toBe(true);
+
+    // 未修改密钥时省略 apiKey -> 保留原密钥
+    await settings.updateModel(id, { proxyMode: 'global', customProxyUrl: '' });
+    expect(settings.getModelById(id)?.hasKey).toBe(true);
+
+    // 更改接口地址但未提供 apiKey -> 主进程/S2 规则拒绝
+    await expect(settings.updateModel(id, { baseUrl: 'https://proxy.example.com/v1' })).rejects.toThrow(
+      '接口地址已更改，请重新填写或清除密钥'
+    );
+    expect(settings.getModelById(id)?.baseUrl).toBe('https://api.deepseek.com/v1');
+
+    // 显式清空密钥（apiKey: ''）可同时改地址并置 hasKey 为 false
+    await settings.updateModel(id, { baseUrl: 'https://proxy.example.com/v1', apiKey: '' });
+    expect(settings.getModelById(id)?.baseUrl).toBe('https://proxy.example.com/v1');
+    expect(settings.getModelById(id)?.hasKey).toBe(false);
+
+    // 本机 Ollama 拒绝填写 API Key
+    await expect(
+      settings.addModel('ollama', {
+        label: '本机 Ollama',
+        model: 'qwen3:14b',
+        baseUrl: 'http://127.0.0.1:11434',
+        apiKey: 'unexpected-key',
+        proxyMode: 'direct',
+        customProxyUrl: '',
+      })
+    ).rejects.toThrow('无需 API Key');
+  });
+
+  it('校验重名（大小写不敏感）、无效地址，以及测试失败后修改清除状态并重试通过', async () => {
+    setSettingsService(createDemoSettingsService({ delayMs: 0, failLlmTestOnce: true }));
+    const settings = useSettingsStore();
+    await settings.loadSettings();
+
+    const id = await settings.addModel('deepseek', {
+      label: 'My Model A',
+      model: 'deepseek-flash',
       baseUrl: 'https://api.deepseek.com/v1',
       apiKey: 'demo-key-a',
       proxyMode: 'direct',
       customProxyUrl: '',
     });
 
-    expect(() =>
-      settings.addLlmModel('kimi', {
-        label: '我的模型 A',
+    await expect(
+      settings.addModel('kimi', {
+        label: 'my model a',
         model: 'moonshot-v1-32k',
         baseUrl: 'https://api.moonshot.cn/v1',
         apiKey: '',
         proxyMode: 'direct',
         customProxyUrl: '',
       })
-    ).toThrow('名称已存在');
+    ).rejects.toThrow('名称已存在');
 
-    expect(() =>
-      settings.addLlmModel('custom', {
+    await expect(
+      settings.addModel('custom', {
         label: '非法地址',
         model: 'm1',
         baseUrl: 'ftp://invalid-host',
@@ -108,146 +249,224 @@ describe('设置中心：模型管理首次启用、全局单选与移除回退'
         proxyMode: 'direct',
         customProxyUrl: '',
       })
-    ).toThrow('有效的 HTTP 或 HTTPS 接口地址');
+    ).rejects.toThrow('有效的 HTTP 或 HTTPS 接口地址');
 
-    // 首次模拟检测失败
-    const failed = await settings.testLlmConnection(id);
+    const failed = await settings.testModelConnection(id);
     expect(failed.ok).toBe(false);
-    expect(settings.getLlmProvider(id)?.lastTestStatus).toBe('error');
+    expect(settings.getModelTestState(id).status).toBe('error');
 
-    // 修改字段立即清除旧测试状态
-    settings.updateLlmProvider(id, { model: 'deepseek-reasoner' });
-    expect(settings.getLlmProvider(id)?.lastTestStatus).toBe('idle');
+    await settings.updateModel(id, { model: 'deepseek-chat' });
+    expect(settings.getModelTestState(id).status).toBe('idle');
 
-    // 再次重试通过
-    const passed = await settings.testLlmConnection(id);
+    const passed = await settings.testModelConnection(id);
     expect(passed.ok).toBe(true);
-    expect(settings.getLlmProvider(id)?.lastTestStatus).toBe('ok');
-    expect(passed.message).toContain('模拟');
+    expect(settings.getModelTestState(id).status).toBe('ok');
   });
 });
 
-describe('设置中心：语音服务保存/取消语义、测试不保存与代理校验', () => {
-  beforeEach(() => {
+describe('思考强度与共享能力：各模型独立记忆、跟随默认与动态档位', () => {
+  beforeEach(async () => {
     setActivePinia(createPinia());
     setSettingsService(createDemoSettingsService({ delayMs: 0 }));
+    await useSettingsStore().loadSettings();
   });
 
   afterEach(() => {
     resetSettingsService();
   });
 
-  it('测试连通只检查本次输入，不保存配置、不改变已配置状态', async () => {
+  it('档位严格对齐共享 getThinkingCapability，切换模型各自独立记忆思考强度', async () => {
     const settings = useSettingsStore();
-    expect(settings.isQwenReady).toBe(false);
-    expect(settings.qwenTts.proxyMode).toBe('direct');
 
-    const result = await settings.testQwenConnection({
-      workspaceId: 'ws-draft-01',
-      apiKey: 'demo-draft-key',
+    const deepseekId = await settings.addModel('deepseek', {
+      label: 'DeepSeek 主力',
+      model: 'deepseek-flash',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'demo-key-ds',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+    const glmId = await settings.addModel('glm', {
+      label: 'GLM 助手',
+      model: 'glm-4.5',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      apiKey: 'demo-key-glm',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+    const kimiId = await settings.addModel('kimi', {
+      label: 'Kimi 普通版',
+      model: 'moonshot-v1-32k',
+      baseUrl: 'https://api.moonshot.cn/v1',
+      apiKey: 'demo-key-kimi',
       proxyMode: 'direct',
       customProxyUrl: '',
     });
 
-    expect(result.ok).toBe(true);
-    expect(result.message).toContain('未保存');
-    // 已保存配置仍为空，未被测试副作用写入
-    expect(settings.isQwenReady).toBe(false);
-    expect(settings.qwenTts.workspaceId).toBe('');
-    expect(settings.qwenTts.apiKey).toBe('');
+    expect(settings.getModelById(deepseekId)?.capability).toEqual(getThinkingCapability('deepseek', 'deepseek-flash'));
+    expect(settings.getModelById(glmId)?.capability).toEqual(getThinkingCapability('glm', 'glm-4.5'));
+    expect(settings.getModelById(kimiId)?.capability).toEqual(getThinkingCapability('kimi', 'moonshot-v1-32k'));
+
+    // 默认 effort 为 null（跟随模型默认）
+    expect(settings.activeModel?.id).toBe(deepseekId);
+    expect(settings.activeModel?.effort).toBeNull();
+
+    // DeepSeek 设为 max
+    await settings.setThinkingEffort('max');
+    expect(settings.activeModel?.effort).toBe('max');
+
+    // 切到 GLM 并设为 off（两档开关）
+    await settings.activateModel(glmId);
+    expect(settings.activeModel?.effort).toBeNull();
+    await settings.setThinkingEffort('off');
+    expect(settings.activeModel?.effort).toBe('off');
+
+    // GLM 不支持 max，提交应被拒绝且原值不受影响
+    await expect(settings.setThinkingEffort('max')).rejects.toThrow('不支持此思考档位');
+    expect(settings.activeModel?.effort).toBe('off');
+
+    // 切到无思考能力的 Kimi
+    await settings.activateModel(kimiId);
+    expect(settings.activeModel?.capability.levels).toEqual([]);
+    await expect(settings.setThinkingEffort('high')).rejects.toThrow('不支持此思考档位');
+
+    // 切回 DeepSeek 与 GLM，各自保留独立记忆
+    await settings.activateModel(deepseekId);
+    expect(settings.activeModel?.effort).toBe('max');
+    await settings.activateModel(glmId);
+    expect(settings.activeModel?.effort).toBe('off');
+
+    // 恢复默认（null）
+    await settings.setThinkingEffort(null);
+    expect(settings.activeModel?.effort).toBeNull();
   });
 
-  it('显式保存生效，代理无效时拒绝保存并保留原有有效配置', () => {
+  it('修改模型 ID 会重算 capability 并重置 effort 为 null', async () => {
     const settings = useSettingsStore();
 
-    settings.saveQwenTts({
-      workspaceId: '  ws-beijing-01  ',
-      apiKey: '  demo-qwen-key  ',
+    const id = await settings.addModel('deepseek', {
+      label: 'DeepSeek 动态切换',
+      model: 'deepseek-flash',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'demo-key-ds',
       proxyMode: 'direct',
       customProxyUrl: '',
     });
+    await settings.setThinkingEffort('high', id);
+    expect(settings.getModelById(id)?.effort).toBe('high');
 
-    expect(settings.isQwenReady).toBe(true);
-    expect(settings.qwenTts.workspaceId).toBe('ws-beijing-01');
-    expect(settings.qwenTts.apiKey).toBe('demo-qwen-key');
+    // 换为普通模型型号 -> 思考强度重置为 null，能力同步更新
+    await settings.updateModel(id, { model: 'deepseek-chat' });
+    expect(settings.getModelById(id)?.effort).toBeNull();
+    expect(settings.getModelById(id)?.capability).toEqual(getThinkingCapability('deepseek', 'deepseek-chat'));
+  });
+});
 
-    // 清空全局代理后尝试以全局代理保存，应报错指向“网络代理”且不破坏原配置
-    settings.updateGlobalProxy('');
-    expect(() =>
-      settings.saveQwenTts({
-        workspaceId: 'ws-beijing-02',
-        apiKey: 'demo-qwen-key-2',
-        proxyMode: 'global',
-        customProxyUrl: '',
-      })
-    ).toThrow('网络代理');
-
-    expect(settings.qwenTts.workspaceId).toBe('ws-beijing-01');
-    expect(settings.qwenTts.proxyMode).toBe('direct');
+describe('设置中心：百炼语音草稿、密钥不回显与北京空间校验', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    setSettingsService(createDemoSettingsService({ delayMs: 0 }));
+    await useSettingsStore().loadSettings();
   });
 
-  it('语音草稿支持编辑未保存、取消恢复原值、测试不保存且改值清除旧测试结果', async () => {
+  afterEach(() => {
+    resetSettingsService();
+  });
+
+  it('测试连通只校验本次草稿不落库；拒绝纯数字或 sk- 空间 ID', async () => {
+    const settings = useSettingsStore();
+    expect(settings.isQwenReady).toBe(false);
+
+    const invalidResult = await settings.testSpeechConnection({
+      workspaceId: '123456',
+      apiKey: 'demo-speech-key',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+    expect(invalidResult.ok).toBe(false);
+    expect(invalidResult.message).toContain('北京业务空间');
+
+    const okResult = await settings.testSpeechConnection({
+      workspaceId: 'llm-demo-beijing',
+      apiKey: 'demo-speech-key',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+    expect(okResult.ok).toBe(true);
+    expect(okResult.message).toContain('未保存');
+    expect(settings.isQwenReady).toBe(false);
+    expect(settings.speech.workspaceId).toBe('');
+    expect(settings.speech.hasKey).toBe(false);
+  });
+
+  it('语音草稿保存后清空临时密钥，再次编辑不回显旧密钥且留空可保留原密钥，取消彻底恢复', async () => {
     const scope = effectScope();
     const settings = useSettingsStore();
 
     await scope.run(async () => {
       const controller = useSpeechDraft();
-
-      // 待配置状态下填写草稿并测试：测试通过但不保存
       expect(controller.isReadOnly.value).toBe(false);
       expect(controller.canSave.value).toBe(false);
 
-      controller.updateDraft({ workspaceId: 'ws-first', apiKey: 'demo-key-first' });
+      // 首次配置：填写北京空间 URL 与密钥并测试（测试不落库）
+      controller.updateDraft({
+        workspaceId: 'https://llm-beijing-01.cn-beijing.maas.aliyuncs.com/v1',
+        apiKey: 'secret-speech-never-echo',
+      });
       expect(controller.canSave.value).toBe(true);
+
       await controller.runConnectionTest();
       expect(controller.testStatus.value).toBe('ok');
       expect(settings.isQwenReady).toBe(false);
 
-      // 显式保存后转为只读态
-      controller.saveDraft();
+      // 显式保存 -> 归一化空间 ID、进入只读态、清空草稿明文密钥、快照不含明文密钥
+      await controller.saveDraft();
       expect(settings.isQwenReady).toBe(true);
+      expect(settings.speech.workspaceId).toBe('llm-beijing-01');
+      expect(settings.speech.hasKey).toBe(true);
       expect(controller.isReadOnly.value).toBe(true);
-      expect(controller.testStatus.value).toBe('idle');
+      expect(controller.draft.value.apiKey).toBe('');
+      expect(JSON.stringify(settings.snapshot)).not.toContain('secret-speech-never-echo');
 
-      // 进入编辑、修改草稿、测试草稿，再点击取消 -> 彻底恢复原保存配置
+      // 再次编辑 -> apiKey 必须为空（不回显），修改空间名不填密钥仍可保存并保留旧密钥
       controller.startEdit();
-      expect(controller.isReadOnly.value).toBe(false);
+      expect(controller.draft.value.apiKey).toBe('');
       expect(controller.isDirty.value).toBe(false);
-      expect(controller.canSave.value).toBe(false);
-
-      controller.updateDraft({ workspaceId: 'ws-unsaved', proxyMode: 'global' });
+      controller.updateDraft({ workspaceId: 'llm-beijing-02' });
       expect(controller.isDirty.value).toBe(true);
       expect(controller.canSave.value).toBe(true);
 
-      await controller.runConnectionTest();
-      expect(controller.testStatus.value).toBe('ok');
-      // 再次编辑输入立即清空旧测试结果
-      controller.updateDraft({ workspaceId: 'ws-unsaved-2' });
-      expect(controller.testStatus.value).toBe('idle');
+      await controller.saveDraft();
+      expect(settings.speech.workspaceId).toBe('llm-beijing-02');
+      expect(settings.speech.hasKey).toBe(true);
+      expect(controller.isReadOnly.value).toBe(true);
 
+      // 再次编辑并填写临时密钥，点击取消 -> 清空临时密钥且不改动已保存数据
+      controller.startEdit();
+      controller.updateDraft({ workspaceId: 'llm-unsaved-99', apiKey: 'temp-key-discard' });
       controller.cancelEdit();
       expect(controller.isReadOnly.value).toBe(true);
-      expect(controller.draft.value.workspaceId).toBe('ws-first');
-      expect(controller.draft.value.proxyMode).toBe('direct');
-      expect(settings.qwenTts.workspaceId).toBe('ws-first');
-      expect(settings.qwenTts.proxyMode).toBe('direct');
+      expect(controller.draft.value.workspaceId).toBe('llm-beijing-02');
+      expect(controller.draft.value.apiKey).toBe('');
+      expect(settings.speech.workspaceId).toBe('llm-beijing-02');
     });
 
     scope.stop();
   });
 });
 
-describe('设置中心：导出默认值、存储路径规范化、缓存清理与检查更新', () => {
-  beforeEach(() => {
+describe('设置中心：导出默认项、工作目录、启动提示、缓存与更新模拟', () => {
+  beforeEach(async () => {
     setActivePinia(createPinia());
     setSettingsService(createDemoSettingsService({ delayMs: 0 }));
+    await useSettingsStore().loadSettings();
   });
 
   afterEach(() => {
     resetSettingsService();
   });
 
-  it('导出默认 WAV、-16 LUFS、开启 LRC 字幕，并正确规范化工作根目录', () => {
+  it('导出默认项、工作根目录和跳过启动提示均通过 S2 持久化', async () => {
     const app = useAppStore();
     const settings = useSettingsStore();
 
@@ -257,14 +476,29 @@ describe('设置中心：导出默认值、存储路径规范化、缓存清理�
       exportLrcSubtitle: true,
     });
 
-    settings.updateWorkspaceRoot('  E:\\AudioWork\\\\  ');
+    await settings.updateExportConfig({
+      defaultFormat: 'mp3_320',
+      defaultLoudness: 'raw',
+      exportLrcSubtitle: false,
+    });
+    expect(settings.snapshot.exportFormat).toBe('mp3_320');
+    expect(settings.snapshot.loudnessTarget).toBeNull();
+    expect(settings.snapshot.withLrc).toBe(false);
+
+    await settings.updateWorkspaceRoot('  E:\\AudioWork\\\\  ');
     expect(app.workspaceRoot).toBe('E:\\AudioWork');
 
-    settings.updateWorkspaceRoot('   ');
+    await settings.resetWorkspaceRoot();
     expect(app.workspaceRoot).toBe('D:\\FoleyStage');
+
+    expect(settings.shouldPromptOnStartup).toBe(true);
+    settings.dismissStartupCheck(true);
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    expect(settings.snapshot.skipStartupCheck).toBe(true);
+    expect(settings.shouldPromptOnStartup).toBe(false);
   });
 
-  it('缓存模拟清理支持失败保留占用与重试清空，检查更新覆盖可用与失败重试状态', async () => {
+  it('缓存清理与检查更新保持独立本地模拟（失败保留并支持重试）', async () => {
     setSettingsService(
       createDemoSettingsService({
         delayMs: 0,
@@ -273,9 +507,9 @@ describe('设置中心：导出默认值、存储路径规范化、缓存清理�
       })
     );
     const settings = useSettingsStore();
-    const initialBytes = settings.cacheBytes;
-    expect(initialBytes).toBeGreaterThan(0);
+    await settings.loadSettings();
 
+    const initialBytes = settings.cacheBytes;
     await expect(settings.clearAudioCache()).rejects.toThrow('模拟清理失败');
     expect(settings.cacheBytes).toBe(initialBytes);
 
