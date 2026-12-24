@@ -1,0 +1,117 @@
+.voice-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+
+  &__fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  &__pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+
+  &__field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  &__label {
+    font-size: var(--font-size-md);
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  &__card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-radius: var(--radius-lg);
+    background-color: var(--bg-field);
+    border: 1px solid var(--border-subtle);
+  }
+
+  &__card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font-size: var(--font-size-md);
+    color: var(--text-primary);
+  }
+
+  &__grid {
+    display: grid;
+    grid-template-columns: 90px minmax(0, 1fr);
+    gap: 10px var(--space-3);
+    font-size: var(--font-size-sm);
+    align-items: center;
+
+    dt {
+      color: var(--text-muted);
+    }
+
+    dd {
+      color: var(--text-secondary);
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__id-cell {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    color: var(--text-primary);
+
+    span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  &__path {
+    color: var(--text-secondary);
+  }
+
+  &__bindings {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  &__binding-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    background-color: var(--color-primary-soft);
+    color: var(--color-primary);
+    font-size: var(--font-size-sm);
+    transition: background-color var(--duration-fast);
+
+    &:hover {
+      background-color: var(--color-primary-soft-hover);
+    }
+  }
+
+  &__muted {
+    color: var(--text-muted);
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-left: auto;
+  }
+}

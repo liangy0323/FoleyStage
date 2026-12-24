@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 204" width="300" height="204" fill="none" font-family="PingFang SC, Microsoft YaHei UI, Microsoft YaHei, sans-serif" font-weight="bold" font-size="18">
+  <title>整本导入 · 从书稿到分集目录</title>
+  <defs>
+    <clipPath id="panel"><rect x="20" y="12" width="260" height="180" rx="14"/></clipPath>
+    <filter id="shadow" x="-30%" y="-45%" width="160%" height="210%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#080915" flood-opacity=".26"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#panel)">
+    <path fill="#262E48" d="M20 12h260v180H20z"/>
+    <rect x="26" y="76" width="164" height="190" rx="14" transform="rotate(-13 26 76)" fill="#5268AE"/>
+    <rect x="56" y="53" width="164" height="192" rx="14" transform="rotate(-6 56 53)" fill="#91A8FA"/>
+    <path fill="#F6F8FF" d="M80 49Q80 34 95 34H208L245 71V208H80Z"/>
+    <path fill="#B7C8FF" d="M208 34V59Q208 71 220 71H245Z"/>
+    <g stroke-width="8" stroke-linecap="round">
+      <path stroke="#B4C4F6" d="M107 92h108m-108 20h78m-78 42h89m-89 21h51"/>
+      <path stroke="#5475EC" d="M107 133h28m15 0h61"/>
+    </g>
+  </g>
+  <g filter="url(#shadow)">
+    <rect x="1" y="28" width="136" height="54" rx="15" fill="#303341"/>
+    <path d="M17 44q10-3 15 2 6-5 15-2v22q-9-3-15 2-5-5-15-2zM32 46v22" stroke="#CBD8FF" stroke-width="3" stroke-linejoin="round"/>
+    <text x="60" y="61" fill="white">整本稿</text>
+    <rect x="166" y="119" width="133" height="54" rx="15" fill="#465EC2"/>
+    <path d="M183 137h1m-1 9h1m-1 9h1m9-18h15m-15 9h15m-15 9h15" stroke="#D9E2FF" stroke-width="4" stroke-linecap="round"/>
+    <text x="222" y="152" fill="white">分集表</text>
+  </g>
+</svg>

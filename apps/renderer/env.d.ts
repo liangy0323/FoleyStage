@@ -12,6 +12,11 @@ interface Window {
    * 通过浏览器访问 Rsbuild 开发页面时为 undefined，调用方须做可选判断。
    */
   electronAPI?: import('@foleystage/shared').IpcBridge;
+
+  /**
+   * 仅在开发模式下挂载的演示场景切换入口，便于独立验收而不污染正式界面
+   */
+  __FOLEYSTAGE_DEV__?: import('@/types').DevFixtureBridge;
 }
 
 /**
@@ -24,4 +29,14 @@ declare module '*.vue' {
 
   const component: DefineComponent<object, object, unknown>;
   export default component;
+}
+
+/**
+ * 片段着色器源码模块声明
+ *
+ * 供侧栏 WebGL 声音粒子按原始文本导入 GLSL 源码。
+ */
+declare module '*.frag?raw' {
+  const source: string;
+  export default source;
 }

@@ -7,6 +7,7 @@ import { persistWindowPlacement, readWindowPlacement } from './store-service';
 import {
   buildNativeCloseGuardCopy,
   DEV_RENDERER_URL,
+  getAppIconPath,
   getPreloadPath,
   getProdRendererIndexPath,
   isDev,
@@ -81,10 +82,13 @@ export const createMainWindow = (): BrowserWindow => {
     screen.getPrimaryDisplay().workArea,
     screen.getAllDisplays().map((display) => display.workArea)
   );
-  // 占位页面使用系统标题栏，保留原生拖动与窗口按钮。
+  // 渲染进程绘制自定义标题栏，移除原生边框与重复窗口按钮，保留缩放、拖拽、尺寸恢复与应用图标。
+  const appIconPath = getAppIconPath();
   const win = new BrowserWindow({
     title: 'FoleyStage',
     ...placement,
+    frame: false,
+    ...(appIconPath ? { icon: appIconPath } : {}),
     backgroundColor: WINDOW_BACKGROUND_COLOR,
     show: false,
     webPreferences: {

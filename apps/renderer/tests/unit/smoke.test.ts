@@ -1,13 +1,26 @@
 import { readFileSync } from 'node:fs';
 import { WINDOW_BACKGROUND_COLOR } from '@foleystage/shared';
 import { expect, it } from '@rstest/core';
+import { createPinia } from 'pinia';
 import { createSSRApp } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
 import App from '@/App.vue';
+import { createAppRouter } from '@/router';
 
-it('根组件渲染应用名称', async () => {
-  expect(await renderToString(createSSRApp(App))).toContain('>FoleyStage</main>');
+it('根应用挂载桌面壳与工作台首页', async () => {
+  const app = createSSRApp(App);
+  const pinia = createPinia();
+  const router = createAppRouter();
+  app.use(pinia);
+  app.use(router);
+  await router.push('/');
+  await router.isReady();
+
+  const html = await renderToString(app);
+  expect(html).toContain('FoleyStage');
+  expect(html).toContain('快捷入口');
+  expect(html).toContain('工作室概况');
 });
 
 it('加载前和挂载后始终使用深色，工作区与原生窗口底色一致', () => {

@@ -1,0 +1,261 @@
+import { confirmDialog, toast, useAudioPlayer, useLibraryPages } from '@/composables';
+import { useVoiceLibraryStore } from '@/stores';
+import type { VoiceActorOption, VoiceDesignListController, VoiceSource, VoiceTabItem } from '@/types';
+import { matchesVoice, projectAvatar, voiceAgeOptions, voiceGenderOptions } from '@/utils';
+
+const VOICE_SOURCES: readonly { value: VoiceSource; label: string }[] = [
+  { value: 'design', label: '我的音色' },
+  { value: 'preset', label: '内置声音' },
+  { value: 'clone', label: '音色克隆' },
+];
+
+const resolveInitialTab = (action: unknown, tab: unknown): VoiceSource => {
+  if (action === 'design') return 'design';
+  return VOICE_SOURCES.find((item) => item.value === tab)?.value ?? 'design';
+};
+
+/**
+ * 音色设计列表页组合逻辑：统一管理三页签切换、筛选搜索、18 条分页与失败重试、
+ * 一次性消费 action=design、试听以及单个/批量删除与影响提示。
+ */
+export const useVoiceDesignList = (): VoiceDesignListController => {
+  const route = useRoute();
+  const router = useRouter();
+  const voiceStore = useVoiceLibraryStore();
+  const player = useAudioPlayer();
+
+  const activeTab = ref<VoiceSource>(resolveInitialTab(route.query.action, route.query.tab));
+  const isDesignDialogOpen = ref(false);
+  const editingVoice = ref<VoiceActorOption | undefined>(undefined);
+  const isDetailOpen = ref(false);
+
+  const ageOptions = [{ value: 'all', label: '年龄' }, ...voiceAgeOptions];
+  const genderOptions = [{ value: 'all', label: '性别' }, ...voiceGenderOptions];
+  const age = ref('all');
+  const gender = ref('all');
+  const keyword = ref('');
+
+  const isReady = computed<boolean>(() => voiceStore.ready);
+  const loadFailed = computed<boolean>(() => voiceStore.loadFailed);
+
+  const tabs = computed<readonly VoiceTabItem[]>(() =>
+    VOICE_SOURCES.map((tab) => ({
+      ...tab,
+      count: voiceStore.voices.filter((item) => item.source === tab.value).length,
+    }))
+  );
+
+  const voices = computed<VoiceActorOption[]>(() =>
+    voiceStore.voices.filter((item) => item.source === activeTab.value)
+  );
+
+  const filtered = computed<VoiceActorOption[]>(() =>
+    voices.value.filter(
+      (voice) =>
+        (age.value === 'all' || voice.ageGroup === age.value) &&
+        (gender.value === 'all' || voice.gender === gender.value) &&
+        matchesVoice(voice, keyword.value, voiceStore.getVoiceBindings(voice.id))
+    )
+  );
+
+  const {
+    rows,
+    hasMore,
+    isLoadingMore,
+    appendError,
+    loadMore,
+    retryLoadMore,
+    resetPage,
+    selectedIds,
+    selected,
+    allSelected,
+    toggleAll,
+    toggleItem,
+  } = useLibraryPages(filtered, 18, {
+    canSelect: (voice) => voice.source !== 'preset',
+    onBeforeAppend: (nextOffset) => voiceStore.loadNextPage(activeTab.value, nextOffset),
+  });
+
+  const batching = ref(false);
+
+  const exitBatch = (): void => {
+    batching.value = false;
+    selectedIds.value = new Set();
+  };
+
+  const beginBatch = (): void => {
+    if (activeTab.value !== 'preset') {
+      batching.value = true;
+    }
+  };
+
+  const toggleCardSelection = (voice: VoiceActorOption): void => {
+    if (!batching.value) return;
+    toggleItem(voice);
+  };
+
+  /**
+   * 仅从工作台「音色设计」快捷入口进入时一次性打开新建音色弹窗，并立即清除地址栏中的一次性意图参数。
+   */
+  const consumeDesignAction = (): void => {
+    if (route.query.action !== 'design') return;
+    activeTab.value = 'design';
+    isDesignDialogOpen.value = true;
+    const nextQuery = { ...route.query };
+    delete nextQuery.action;
+    void router.replace({ query: nextQuery });
+  };
+
+  consumeDesignAction();
+
+  watch(
+    () => route.query.action,
+    () => {
+      consumeDesignAction();
+    }
+  );
+
+  watch(
+    () => route.query.tab,
+    (nextTab) => {
+      const matched = VOICE_SOURCES.find((item) => item.value === nextTab)?.value;
+      if (matched && matched !== activeTab.value) {
+        activeTab.value = matched;
+      }
+    }
+  );
+
+  const retryCatalog = async (): Promise<void> => {
+    await voiceStore.loadCatalog();
+  };
+
+  const remove = async (single?: VoiceActorOption): Promise<void> => {
+    const targets = single ? [single] : [...selected.value];
+    if (!targets.length || targets.some((voice) => voice.source === 'preset')) return;
+
+    const bindings = targets.flatMap((voice) => voiceStore.getVoiceBindings(voice.id));
+    const examples = bindings
+      .slice(0, 3)
+      .map((item) => `《${item.dramaTitle}》·${item.characterName}`)
+      .join('、');
+    const impact = bindings.length
+      ? `将解除${examples}${bindings.length > 3 ? '等' : ''}共 ${bindings.length} 处角色绑定。`
+      : '';
+
+    const confirmed = await confirmDialog({
+      type: 'danger',
+      title: single ? '删除音色' : '批量删除音色',
+      message:
+        (single ? `确定删除「${single.label}」吗？` : `确定删除已选的 ${targets.length} 个音色吗？`) +
+        impact +
+        '仅移除本地音色记录，不会删除云端音色或释放云端额度。',
+      confirmText: '确认删除',
+    });
+
+    // 取消确认时保持已选项与当前滚动位置不变。
+    if (!confirmed) return;
+
+    const visibleIds = new Set((single ? rows.value : selected.value).map((item) => item.id));
+    if (
+      targets.some((voice) => {
+        const latest = voiceStore.getVoiceById(voice.id);
+        return !visibleIds.has(voice.id) || !latest || latest.source !== activeTab.value || latest.source === 'preset';
+      })
+    ) {
+      return;
+    }
+
+    if (targets.some((voice) => player.isTrackActive(voice.id))) {
+      player.closePlayer();
+    }
+
+    const { deletedIds } = await voiceStore.deletePersonalVoices(targets.map((voice) => voice.id));
+    if (!deletedIds.length) return;
+
+    exitBatch();
+    toast.success(single ? `已删除音色「${single.label}」` : `已删除 ${deletedIds.length} 个音色`);
+  };
+
+  const reset = (): void => {
+    age.value = 'all';
+    gender.value = 'all';
+    keyword.value = '';
+  };
+
+  watch(activeTab, () => {
+    exitBatch();
+    reset();
+  });
+
+  watch([activeTab, age, gender, keyword], () => {
+    resetPage();
+  });
+
+  if (getCurrentInstance()) {
+    onMounted(() => {
+      void voiceStore.ensureLoaded();
+    });
+  }
+
+  onScopeDispose(exitBatch);
+
+  const openClone = (): void => {
+    void router.push({ name: 'voice-design-clone' });
+  };
+
+  const openDetail = (voice: VoiceActorOption): void => {
+    editingVoice.value = voice;
+    isDetailOpen.value = true;
+  };
+
+  const preview = (voice: VoiceActorOption): void => {
+    const meta = voice.designMeta ?? voice.cloneMeta;
+    const audioUrl = voiceStore.ensurePlayableAudioUrl(voice);
+    player.playTrack({
+      id: voice.id,
+      title: voice.label,
+      subtitle: meta?.previewText || voice.style,
+      badge: VOICE_SOURCES.find((tab) => tab.value === voice.source)?.label,
+      coverUrl: meta?.coverUrl || projectAvatar(voice.id),
+      duration: meta?.previewDurationSec ?? 6,
+      audioUrl,
+    });
+  };
+
+  return {
+    player,
+    isReady,
+    loadFailed,
+    retryCatalog,
+    activeTab,
+    tabs,
+    isDesignDialogOpen,
+    isDetailOpen,
+    editingVoice,
+    voices,
+    rows,
+    hasMore,
+    isLoadingMore,
+    appendError,
+    loadMore,
+    retryLoadMore,
+    selectedIds,
+    selected,
+    allSelected,
+    toggleAll,
+    toggleCardSelection,
+    batching,
+    beginBatch,
+    exitBatch,
+    remove,
+    age,
+    gender,
+    ageOptions,
+    genderOptions,
+    keyword,
+    reset,
+    openClone,
+    openDetail,
+    preview,
+  };
+};

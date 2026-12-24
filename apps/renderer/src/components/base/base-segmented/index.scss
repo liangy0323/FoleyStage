@@ -1,0 +1,105 @@
+.base-segmented {
+  --item-height: 30px;
+  --item-padding: 14px;
+  --item-font-size: var(--font-size-md);
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-xs);
+  background-color: var(--segmented-track);
+  box-shadow: var(--shadow-track);
+  -webkit-tap-highlight-color: transparent;
+
+  &[data-size='sm'] {
+    --item-height: 26px;
+    --item-padding: 12px;
+    --item-font-size: var(--font-size-sm);
+  }
+
+  &[data-size='lg'] {
+    --item-height: 36px;
+    --item-padding: 16px;
+    --item-font-size: var(--font-size-base);
+  }
+
+  &[aria-orientation='vertical'] {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  &__thumb {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 0;
+    border-radius: var(--radius-xs);
+    background-color: var(--segmented-active);
+    box-shadow: var(--shadow-thumb);
+    pointer-events: none;
+
+    &--animated {
+      transition:
+        transform var(--duration-normal) var(--ease-out),
+        width var(--duration-normal) var(--ease-out),
+        height var(--duration-normal) var(--ease-out);
+    }
+  }
+
+  &__item {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: var(--item-height);
+    padding: 0 var(--item-padding);
+    border-radius: var(--radius-xs);
+    user-select: none;
+    white-space: nowrap;
+    font-size: var(--item-font-size);
+    font-weight: 500;
+    line-height: 1;
+    color: var(--text-secondary);
+    transition: color var(--duration-fast) ease;
+
+    &:hover:not(:disabled) {
+      color: var(--text-primary);
+    }
+
+    &[aria-checked='true'] {
+      color: var(--btn-text);
+      font-weight: 600;
+
+      .base-segmented__icon {
+        color: var(--color-primary);
+      }
+    }
+
+    &--disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+
+  &__label {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  &__icon {
+    flex-shrink: 0;
+    transition: color var(--duration-fast) ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &__thumb--animated,
+    &__item {
+      transition: none;
+    }
+  }
+}

@@ -1,45 +1,210 @@
-/* 窗口创建到工作区挂载期间保持同一底色，系统外观变化不影响应用。 */
+/* 窗口创建到工作区挂载期间保持同一深色主题，系统外观变化不影响应用。 */
 :root {
   color-scheme: dark;
+
+  /* 字体体系 */
   --font-sans:
     'PingFang SC', 'Hiragino Sans GB', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'Microsoft YaHei UI',
     'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
 
-  --bg-workspace: #181818;
+  /* 全站最小字号硬下限为 12px，保留两个小字号变量供不同场景使用。 */
+  --font-size-xs: 12px;
+  --font-size-sm: 12px;
+  --font-size-md: 13px;
+  --font-size-base: 14px;
+  --font-size-lg: 16px;
+  --font-size-xl: 20px;
+  --font-size-display: 18px;
+  --font-size-reading: 15px;
+  --line-height-body: 1.55;
+  --line-height-compact: 1.4;
+
+  /* 间距标尺 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* 统一圆角 */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-card: 16px;
+  --radius-circle: 50%;
+  --radius-tag: 5px;
+  --radius-avatar: 7px;
+  --radius-cell: 2px;
+  --radius-marker: 3px;
+  --radius-pill: 999px;
+
+  /* 主壳结构尺寸 */
+  --layout-sidebar-width: 224px;
+  --layout-sidebar-collapsed-width: 64px;
+  --layout-titlebar-height: 36px;
+  --layout-page-header-min-height: 60px;
+  --layout-page-footer-height: 64px;
+  --layout-player-height: 84px;
+
+  /* 动效节奏 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 140ms;
+  --duration-normal: 200ms;
+  --duration-layout: 220ms;
+
+  /* 浮层层级 */
+  --z-drawer: 1000;
+  --z-dialog: 1100;
+  --z-overlay-stack: 1200;
+  --z-popover: 1250;
+  --z-toast: 2200;
+
+  /* 窗口外壳、路由工作区和编辑器 */
+  --bg-canvas: var(--bg-workspace);
   --bg-shell: #242424;
+  --bg-workspace: #181818;
+  --bg-editor: #121212;
+  --bg-editor-header: #141414;
+
+  /* 卡片、面板和控件背景 */
+  --body-bg-color: var(--bg-shell);
+  --page-bg-color: var(--bg-workspace);
+  --header-bg-color: var(--bg-shell);
+  --text-color: var(--text-primary);
   --bg-surface: #242424;
   --bg-panel: #262626;
   --bg-surface-elevated: #2c2c2c;
   --bg-field: #1c1c1c;
+  --bg-field-focus: #202020;
+  --bg-backdrop: rgb(0 0 0 / 62%);
+  --bg-subtle: rgb(255 255 255 / 5%);
   --bg-hover: rgb(255 255 255 / 8%);
   --bg-active: #333333;
-  --body-bg-color: var(--bg-shell);
-  --page-bg-color: var(--bg-workspace);
-  --header-bg-color: var(--bg-shell);
+  --bg-nav-hover: rgb(255 255 255 / 5.5%);
+  --bg-nav-active: #303030;
+  --segmented-track: var(--bg-surface);
+  --segmented-active: #383838;
+  --segmented-edge: rgb(255 255 255 / 10%);
 
+  /* 文字四阶（纯中性灰白） */
   --text-primary: #f0f0f0;
   --text-secondary: #a3a3a3;
   --text-muted: #737373;
   --text-disabled: #4d4d4d;
-  --text-color: var(--text-primary);
+
+  /* 精细发丝边框 */
   --border-subtle: rgb(255 255 255 / 6.5%);
   --border-default: rgb(255 255 255 / 10%);
   --border-strong: rgb(255 255 255 / 18%);
+  --bevel-top: inset 0 1px 0 rgb(255 255 255 / 6%);
 
-  /* 选中与焦点使用幕声青，白字按钮使用更深的填充色。 */
+  /* 幕声青用于选中与焦点，白字主操作按钮使用更深的同色系填充 */
+  --action-fill: #08796c;
+  --action-hover: #098477;
   --color-primary: #2dd4bf;
   --color-primary-hover: #22c4b0;
   --color-primary-active: #14b8a6;
   --color-primary-contrast: #ffffff;
+  --btn-text: #ffffff;
+  --color-primary-soft: rgb(45 212 191 / 13%);
+  --color-primary-soft-hover: rgb(45 212 191 / 20%);
+  --color-primary-border: rgb(45 212 191 / 38%);
+  --color-primary-focus: rgb(45 212 191 / 20%);
+  --color-primary-glow: rgb(45 212 191 / 34%);
+
+  /* 控件的焦点与内描边 */
+  --shadow-focus: 0 0 0 3px var(--color-primary-focus);
+  --shadow-invalid: 0 0 0 3px var(--color-danger-soft);
+  --shadow-today: inset 0 0 0 1.5px var(--color-primary);
+  --shadow-selection: inset 0 0 0 1px var(--color-primary-border);
+  --shadow-track: inset 0 0 0 1px var(--border-subtle);
+  --shadow-thumb: inset 0 1px 0 var(--segmented-edge);
+  --shadow-poster: inset 0 0 0 1px var(--border-default);
+
+  /* 阴影 */
+  --shadow-card: 0 2px 8px -4px rgb(0 0 0 / 48%);
+  --shadow-card-hover: 0 12px 28px -12px rgb(0 0 0 / 72%), 0 2px 6px -2px rgb(0 0 0 / 38%);
+  --shadow-page-footer: 0 -6px 16px -6px rgb(0 0 0 / 48%);
+  --shadow-popover: 0 24px 56px -16px rgb(0 0 0 / 82%), 0 4px 12px -2px rgb(0 0 0 / 48%);
+
+  /* 语义状态色 */
+  --color-success: #34d399;
+  --color-success-soft: rgb(52 211 153 / 13%);
+  --color-success-border: rgb(52 211 153 / 30%);
+  --color-warning: #fbbf24;
+  --color-warning-soft: rgb(251 191 36 / 13%);
+  --color-warning-border: rgb(251 191 36 / 34%);
+  --color-danger: #f87171;
+  --color-danger-hover: #ef4444;
+  --color-danger-contrast: #ffffff;
+  --color-danger-soft: rgb(248 113 113 / 13%);
+  --color-danger-border: rgb(248 113 113 / 32%);
+  --color-info: #60a5fa;
+  --color-info-soft: rgb(96 165 250 / 12%);
+  --color-info-border: rgb(96 165 250 / 32%);
+  --status-danger-solid: #c93228;
   --focus-ring-color: var(--color-primary);
-  --action-fill: #08796c;
-  --action-hover: #098477;
+
+  /* 创作入口、情绪标签与审听提醒底色 */
+  --bg-entry: #5b5e6d1a;
+  --text-entry: #cacace;
+  --border-entry: rgb(255 255 255 / 56%);
+  --color-novel: #b3c3ff;
+  --bg-novel: rgb(138 162 255 / 14%);
+  --bg-review: rgb(251 191 36 / 5%);
+  --bg-current-line: rgb(45 212 191 / 6%);
+
+  /* 音轨与波形色 */
+  --wave-sfx: #83baff;
+  --wave-event: #203d60;
+  --wave-bgm: #b59af6;
+
+  /* 播放器唱片、封面与遮罩 */
+  --bg-player: rgb(26 26 26 / 92%);
+  --bg-disc: #141414;
+  --bg-disc-center: #232323;
+  --border-disc: rgb(45 212 191 / 18%);
+  --border-disc-active: rgb(45 212 191 / 48%);
+  --border-player: rgb(45 212 191 / 28%);
+  --bg-player-scrim: rgb(0 0 0 / 44%);
+  --bg-player-scrim-hover: rgb(0 0 0 / 28%);
+  --bg-player-progress: rgb(255 255 255 / 12%);
+  --border-disc-center: rgb(45 212 191 / 45%);
+  --disc-ring: rgb(255 255 255 / 7%);
+  --disc-line: rgb(255 255 255 / 6%);
+  --disc-groove: rgb(255 255 255 / 5%);
+  --disc-shine: rgb(255 255 255 / 18%);
+  --disc-edge: rgb(255 255 255 / 14%);
+  --shadow-disc: 0 4px 14px rgb(0 0 0 / 45%);
+  --shadow-player: 0 18px 48px rgb(0 0 0 / 56%), inset 0 1px 0 rgb(255 255 255 / 7%);
+
+  /* 热力图强度由数据映射至五级颜色 */
+  --text-heatmap: #98989d;
+  --heatmap-0: #2f3032;
+  --heatmap-1: #16443f;
+  --heatmap-2: #187266;
+  --heatmap-3: #1fa893;
+  --heatmap-4: var(--color-primary);
+
+  /* 局部内描边与导航指示器 */
+  --shadow-cell: inset 0 0 0 1px rgb(255 255 255 / 3%);
+  --shadow-button-text: 0 1px 1px rgb(0 0 0 / 16%);
+  --color-white: #ffffff;
+  --mask-opaque: #000;
+  --nav-fade: rgb(45 212 191 / 8%);
+  --nav-indicator: linear-gradient(
+    105deg,
+    var(--color-primary-soft-hover),
+    var(--color-primary-soft) 70%,
+    var(--nav-fade)
+  );
+  --shadow-nav: inset 0 0 0 1px var(--color-primary-soft);
 
   background-color: var(--bg-workspace);
   color: var(--text-color);
   font-family: var(--font-sans);
-}
-
-body {
-  margin: 0;
 }

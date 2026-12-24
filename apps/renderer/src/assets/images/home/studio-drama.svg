@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 204" width="300" height="204" fill="none" font-family="PingFang SC, Microsoft YaHei UI, Microsoft YaHei, sans-serif" font-weight="bold" font-size="18">
+  <title>有声剧制作 · 旁白与对白分轨配音</title>
+  <defs>
+    <clipPath id="panel">
+      <rect x="20" y="12" width="260" height="180" rx="14"/>
+    </clipPath>
+    <filter id="shadow" x="-30%" y="-45%" width="160%" height="210%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#080915" flood-opacity=".26"/>
+    </filter>
+    <g id="play">
+      <circle r="18" fill="white"/>
+      <path d="M-4.5-6a1.3 1.3 0 0 1 2-1.1L8 0a1.2 1.2 0 0 1-.5 1.5L-2.5 7a1.3 1.3 0 0 1-2-1z" fill="#181B21"/>
+    </g>
+  </defs>
+  <g clip-path="url(#panel)">
+    <path fill="#1A2124" d="M20 12h260v180H20z"/>
+    <path stroke="#344043" stroke-width="2" d="M20 94h260M20 165h260"/>
+    <path stroke="#364044" stroke-width="2" d="M30 12v11M40 12v5M50 12v5M60 12v5M70 12v11M80 12v5M90 12v5M100 12v5M110 12v11M120 12v5M130 12v5M140 12v5M150 12v11M160 12v5M170 12v5M180 12v5M190 12v11M200 12v5M210 12v5M220 12v5M230 12v11M240 12v5M250 12v5M260 12v5M270 12v11"/>
+    <g fill="#313B40">
+      <rect x="50" y="47" width="154" height="32" rx="10"/>
+      <rect x="220" y="47" width="106" height="32" rx="10"/>
+      <rect x="-4" y="111" width="97" height="32" rx="10"/>
+      <rect x="106" y="111" width="118" height="32" rx="10"/>
+    </g>
+    <path stroke="#70EAD6" d="M187 23v170" stroke-width="2"/>
+    <path d="M179 12h16v9l-8 7-8-7z" fill="#70EAD6"/>
+  </g>
+  <g filter="url(#shadow)">
+    <rect x="1" y="32" width="177" height="62" rx="16" fill="#303139"/>
+    <text x="17" y="69" fill="white">旁白</text>
+    <path stroke="#E5E5F0" stroke-width="3" stroke-linecap="round" d="M66 61v4M71 58v10M76 52v22M81 56v14M86 59.5v7M91 55.5v15M96 49v28M101 54v18M106 59.5v7M111 56v14M116 60.5v5"/>
+    <use href="#play" x="146" y="63"/>
+    <rect x="110" y="108" width="189" height="62" rx="16" fill="#137D77"/>
+    <text x="126" y="145" fill="white">对白</text>
+    <path stroke="#98FFEC" stroke-width="3" stroke-linecap="round" d="M174 137v4M179 133v12M184 135v8M189 130.5v17M194 124v30M199 130v18M204 134.5v9M209 132v14M214 128v22M219 134.5v9M224 136.5v5M229 134v10M234 137v4"/>
+    <use href="#play" x="267" y="139"/>
+  </g>
+</svg>

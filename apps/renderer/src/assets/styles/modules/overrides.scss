@@ -1,0 +1,30 @@
+/* 用父级 Block 限定子组件的内部节点，避免在 scoped 样式中穿透覆盖。 */
+.base-page {
+  & &__content {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    padding: 4px 20px 24px;
+  }
+}
+
+.app-sidebar {
+  & &__nav {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+  }
+}
+
+.global-audio-player {
+  body:has(.create-footer) & {
+    bottom: calc(var(--layout-page-footer-height) + var(--space-6));
+  }
+}
+
+@media (max-width: 1496px) {
+  .base-dialog.voice-design-dialog--with-player {
+    margin-bottom: calc(var(--layout-player-height) + 12px);
+    max-height: calc(100vh - var(--layout-player-height) - 60px);
+  }
+}

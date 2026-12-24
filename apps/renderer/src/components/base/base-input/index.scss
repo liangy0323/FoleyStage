@@ -1,0 +1,72 @@
+.base-input {
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-field);
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
+
+  &--sm {
+    height: 32px;
+    padding: 0 10px;
+  }
+
+  &:hover:not(:has(:disabled)):not(:focus-within):not([data-invalid]) {
+    border-color: var(--color-primary-border);
+  }
+
+  &:focus-within {
+    border-color: var(--color-primary);
+    box-shadow: var(--shadow-focus);
+    background-color: var(--bg-field-focus);
+  }
+
+  &[data-invalid] {
+    border-color: var(--color-danger);
+  }
+
+  &[data-invalid]:focus-within {
+    border-color: var(--color-danger);
+    box-shadow: var(--shadow-invalid);
+  }
+
+  &:has(:disabled) {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  &__native {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: var(--font-size-base);
+
+    &::placeholder {
+      color: var(--text-muted);
+    }
+
+    &::-webkit-search-cancel-button {
+      display: none;
+    }
+  }
+
+  &__addon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+}

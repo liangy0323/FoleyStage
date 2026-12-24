@@ -1,0 +1,17 @@
+@use '../../../../assets/styles/modules/popover' as popover;
+
+.voice-actions {
+  position: relative;
+
+  &__more {
+    transform: rotate(90deg);
+  }
+
+  &__menu {
+    @include popover.menu;
+  }
+
+  &__delete {
+    color: var(--color-danger);
+  }
+}

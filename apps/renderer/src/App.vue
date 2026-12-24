@@ -1,19 +1,17 @@
 <template>
-  <main class="app-placeholder">{{ title }}</main>
+  <router-view />
+  <global-audio-player />
+  <base-toast />
+  <base-confirm />
 </template>
 
 <script setup lang="ts">
-const title = 'FoleyStage';
-</script>
+import GlobalAudioPlayer from '@/components/business/global-audio-player/index.vue';
 
-<style lang="scss" scoped>
-.app-placeholder {
-  position: fixed;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background-color: var(--page-bg-color);
-  color: var(--text-color);
-  font: 600 32px var(--font-sans);
-}
-</style>
+onErrorCaptured((error) => {
+  if (import.meta.env.DEV) {
+    console.error('渲染视图捕获未处理异常：', error);
+  }
+  return false;
+});
+</script>

@@ -1,0 +1,31 @@
+/* 卡片只约定外观与交互反馈，内边距和内容布局由使用方控制。 */
+.app-card {
+  --card-bg: var(--bg-surface);
+
+  background-color: var(--card-bg);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+
+  &--interactive {
+    transition:
+      border-color var(--duration-fast),
+      background-color var(--duration-fast);
+
+    &:where(:hover, :focus-within, :has(:popover-open)) {
+      background-color: var(--bg-panel);
+      border-color: var(--color-primary-border);
+    }
+  }
+
+  &--active {
+    background-color: color-mix(in srgb, var(--color-primary) 7%, var(--card-bg));
+    border-color: var(--color-primary);
+  }
+
+  &:is(:disabled, [aria-disabled='true']) {
+    background-color: var(--card-bg);
+    border-color: transparent;
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}

@@ -1,0 +1,73 @@
+.base-spark-loading {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+
+  &__svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  &__star {
+    transform-box: view-box;
+    transform-origin: 0 0;
+    animation: base-spark-loading-orbit var(--base-spark-loading-duration) linear infinite;
+
+    &--first {
+      transform: translate(20px, 35px) scale(1.04);
+    }
+
+    &--second {
+      transform: translate(41px, 14px) scale(0.47);
+      animation-delay: calc(var(--base-spark-loading-duration) / -2);
+    }
+  }
+
+  &__highlight {
+    stop-color: color-mix(in srgb, currentColor 77%, var(--color-white));
+  }
+}
+
+@keyframes base-spark-loading-orbit {
+  0%,
+  100% {
+    transform: translate(20px, 35px) scale(1.04);
+  }
+
+  13% {
+    transform: translate(24px, 38px) scale(0.96);
+  }
+
+  25% {
+    transform: translate(30px, 37px) scale(0.84);
+  }
+
+  38% {
+    transform: translate(38px, 30px) scale(0.65);
+  }
+
+  50% {
+    transform: translate(41px, 14px) scale(0.47);
+  }
+
+  63% {
+    transform: translate(35px, 12px) scale(0.53);
+  }
+
+  75% {
+    transform: translate(27px, 14px) scale(0.69);
+  }
+
+  88% {
+    transform: translate(19px, 24px) scale(0.89);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .base-spark-loading__star {
+    animation: none;
+  }
+}

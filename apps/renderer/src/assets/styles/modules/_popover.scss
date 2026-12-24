@@ -1,0 +1,31 @@
+/* 卡片更多操作弹层复用统一定位与交互样式。 */
+@mixin menu {
+  position: fixed;
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-block;
+  justify-self: end;
+  inset: auto;
+  margin: 4px 0;
+  padding: 4px;
+  width: 150px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-primary);
+
+  button {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-md);
+
+    &:hover,
+    &:focus-visible {
+      background: var(--bg-hover);
+    }
+  }
+}

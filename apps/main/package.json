@@ -19,5 +19,37 @@
     "tsc-alias": "catalog:",
     "typescript": "catalog:"
   },
-  "productName": "FoleyStage"
+  "productName": "FoleyStage",
+  "build": {
+    "appId": "com.foleystage.app",
+    "productName": "FoleyStage",
+    "icon": "../../assets/foleystage.png",
+    "win": {
+      "icon": "../../assets/foleystage.ico"
+    },
+    "mac": {
+      "icon": "../../assets/foleystage.png"
+    },
+    "linux": {
+      "icon": "../../assets/foleystage.png"
+    },
+    "extraResources": [
+      {
+        "from": "../../packages/preload/dist",
+        "to": "preload"
+      },
+      {
+        "from": "../renderer/dist",
+        "to": "renderer"
+      },
+      {
+        "from": "../../assets/foleystage.png",
+        "to": "assets/foleystage.png"
+      },
+      {
+        "from": "../../assets/foleystage.ico",
+        "to": "assets/foleystage.ico"
+      }
+    ]
+  }
 }

@@ -70,6 +70,9 @@ export const getBaseConfig = (mode: RendererEnvMode): RsbuildConfig => {
     plugins: [pluginVue(), pluginSass()],
     tools: {
       rspack: {
+        module: {
+          rules: [{ test: /\.frag$/, resourceQuery: /^\?raw$/, type: 'asset/source' }],
+        },
         plugins: [
           AutoImport({
             imports: ['vue', 'pinia', 'vue-router', { 'vue-router': ['createRouter', 'createMemoryHistory'] }],
@@ -91,6 +94,7 @@ export const getBaseConfig = (mode: RendererEnvMode): RsbuildConfig => {
     html: {
       template: resolve(process.cwd(), './index.html'),
       title: 'FoleyStage',
+      favicon: resolve(process.cwd(), './public/favicon.ico'),
       meta: {
         'Content-Security-Policy': {
           'http-equiv': 'Content-Security-Policy',

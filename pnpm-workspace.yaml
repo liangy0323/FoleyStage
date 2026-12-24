@@ -10,6 +10,7 @@ catalog:
   '@commitlint/cli': 21.0.2
   '@commitlint/config-conventional': 21.0.2
   '@eslint/js': 10.0.1
+  '@lucide/vue': ^1.88.0
   '@rsbuild/core': 2.3.3
   '@rsbuild/plugin-sass': 2.0.1
   '@rsbuild/plugin-vue': 2.0.1
