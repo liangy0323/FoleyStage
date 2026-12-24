@@ -12,7 +12,8 @@
 | ---------------------------------- | -------------------- | ------------ | ------------------------------------------ |
 | `D:\github-project\FoleyStage`     | **正式客户端仓库**   | **唯一可写** | 所有正式代码、测试、文档与回执只写在此仓库 |
 | `D:\github-project\foleystage-prd` | 产品需求与高保真原型 | **严格只读** | 严禁修改、格式化或提交此仓库内任何文件     |
-| `D:\docs\FoleyStage`               | 历史完整客户端备份   | **严格只读** | 仅查阅历史踩坑文档，禁止搬回历史业务架构   |
+
+> **唯一参考边界**：只允许以上两个仓库作为开发依据，不要再去翻阅任何历史旧版仓库或历史文档，以免被旧架构带偏。
 
 > **回家同步提醒（给作者）**：当前办公电脑 `D:\github-project\FoleyStage` 工作区包含 S7.1、S7.2 和 S7.3 的全部**未提交修改**（基于 `HEAD = 0c7610c`），未做 `git commit / push`。回家前请先确认已通过补丁、临时私有分支或完整工作区同步到家里电脑，开工前先运行 `git status --short` 对照本文第六节文件清单。  
 > 另外，本机之前截取的原型对比图保存在本机临时 Artifact 目录（不在 Git 仓库中），家里电脑可在步骤三直接临时启动只读原型复抓或对照。
@@ -42,8 +43,6 @@
    正式仓库当前真实表结构与 SQLite 触发器约束（对照参考 `D:\github-project\foleystage-prd\docs\schema.sql` 与 `database.md`）。
 7. **`D:\github-project\foleystage-prd\docs\design.md`**  
    桌面端视觉主题、布局与组件规范。
-8. **`D:\docs\FoleyStage\docs\core-principles.md`**  
-   历史客户端踩坑原则（存在且只读），避免重复踩坑。
 
 ### 3. 高保真原型页面源码（视觉与交互 1:1 对齐依据，只读）
 
@@ -313,7 +312,7 @@ pnpm exec eslint packages/shared/src/types/modules/episodes.ts packages/shared/s
 回家打开 `D:\github-project\FoleyStage` 后，可以直接把下面整段发给 AI 助手：
 
 ```text
-请先完整阅读以下交接与核心设计文档（本地路径与文档中完全一致，foleystage-prd 和 D:\docs\FoleyStage 严格只读，只允许修改 D:\github-project\FoleyStage）：
+请先完整阅读以下交接与核心设计文档（本地路径与文档中完全一致；只以 FoleyStage 与 foleystage-prd 两个仓库为准，foleystage-prd 严格只读，只允许修改 D:\github-project\FoleyStage）：
 
 1. D:\github-project\FoleyStage\docs\handover-s7.3.md
 2. D:\github-project\foleystage-prd\docs\prd.md
@@ -322,7 +321,6 @@ pnpm exec eslint packages/shared/src/types/modules/episodes.ts packages/shared/s
 5. D:\github-project\foleystage-prd\docs\technical-design.md
 6. D:\github-project\foleystage-prd\docs\acceptance.md
 7. D:\github-project\FoleyStage\apps\main\database\schema.sql
-8. D:\docs\FoleyStage\docs\core-principles.md
 
 先检查 git status 核对工作区改动是否与交接文档一致，严禁 git commit/push/reset/clean，严禁未经授权发起真实付费模型或语音调用。
 
