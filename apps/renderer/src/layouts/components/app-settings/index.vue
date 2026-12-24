@@ -93,9 +93,25 @@
                   :invalid="isGlobalProxyInvalidNotice"
                   aria-label="全局代理地址"
                   placeholder="http://127.0.0.1:7897"
-                  @change="handleCommitGlobalProxy"
+                  :disabled="savingProxy"
                   @keydown.enter.prevent="handleCommitGlobalProxy"
                 />
+                <base-button
+                  v-if="proxyDirty"
+                  size="sm"
+                  variant="ghost"
+                  :disabled="savingProxy"
+                  @click="proxyDraft = globalProxyUrl"
+                  >取消</base-button
+                >
+                <base-button
+                  size="sm"
+                  variant="primary"
+                  :loading="savingProxy"
+                  :disabled="!proxyDirty"
+                  @click="handleCommitGlobalProxy"
+                  >保存</base-button
+                >
               </settings-row>
             </section>
 
@@ -152,7 +168,7 @@
           <template v-else-if="settingsTab === 'storage'">
             <section class="settings-section">
               <h2>本地工作目录</h2>
-              <settings-row label="根目录" description="修改仅影响后续新建工程目录，不自动迁移已有磁盘文件">
+              <settings-row label="根目录" description="修改仅影响后续新增文件，不自动迁移已有磁盘文件">
                 <base-input
                   v-model="workRootDraft"
                   class="settings-section__input"
@@ -176,19 +192,20 @@
               <h2>缓存管理</h2>
               <settings-row
                 label="临时音频缓存"
-                :description="cacheError || '清理试听与中间切片，保留工程原稿、参考干声、已入库素材与成片'"
+                :description="cacheError || '清理可重新下载的内置试听，保留工程原稿、参考干声、已入库素材与成片'"
               >
                 <span class="settings-section__muted u-tabular">
-                  {{ formattedCacheSize }}{{ lastCacheClearedAt ? ` · ${lastCacheClearedAt}清理` : '' }}
+                  {{ cacheRevision ? formattedCacheSize : '大小未知'
+                  }}{{ lastCacheClearedAt ? ` · ${lastCacheClearedAt}清理` : '' }}
                 </span>
                 <base-button
                   size="sm"
                   variant="secondary"
                   :loading="isClearingCache"
-                  :disabled="cacheBytes === 0"
-                  @click="handleClearCache"
+                  :disabled="!!cacheRevision && cacheBytes === 0"
+                  @click="cacheRevision ? handleClearCache() : refreshLocal()"
                 >
-                  {{ cacheBytes === 0 ? '已清理' : '清理缓存' }}
+                  {{ !cacheRevision ? '重新检测' : cacheBytes === 0 ? '已清理' : '清理缓存' }}
                 </base-button>
               </settings-row>
             </section>
@@ -220,7 +237,7 @@
             </settings-row>
 
             <settings-row label="运行环境" :description="`${readyCheckCount} / ${startupChecks.length} 项已就绪`">
-              <base-button size="sm" variant="secondary" @click="openStartupCheck">
+              <base-button size="sm" variant="secondary" @click="runStartupCheck">
                 <base-icon icon="ShieldCheck" :size="15" aria-hidden="true" />
                 运行环境检测
               </base-button>
@@ -273,6 +290,7 @@ const {
   exportConfig,
   cacheBytes,
   lastCacheClearedAt,
+  cacheRevision,
   isClearingCache,
   cacheError,
   startupChecks,
@@ -291,6 +309,7 @@ const {
   resetWorkspaceRoot,
   updateExportConfig,
   clearAudioCache,
+  refreshLocal,
   checkForUpdates,
   resetUpdateCheck,
   openStartupCheck,
@@ -367,6 +386,8 @@ const loudnessOptions: readonly SegmentedOption<LoudnessTarget>[] = [
 const isAddingModel = ref(false);
 const isBrowsingPresets = ref(false);
 const proxyDraft = ref(globalProxyUrl.value);
+const savingProxy = ref(false);
+const proxyDirty = computed(() => proxyDraft.value.trim() !== globalProxyUrl.value);
 const workRootDraft = ref(workspaceRoot.value);
 const tabRefs = useTemplateRef<HTMLButtonElement[]>('tabRefs');
 const triggerElement = typeof document !== 'undefined' ? document.activeElement : null;
@@ -383,14 +404,14 @@ const hasServiceUsingGlobalProxy = computed<boolean>(
 const isGlobalProxyInvalidNotice = computed<boolean>(() => {
   const trimmed = proxyDraft.value.trim();
   if (trimmed.length > 0 && !isValidHttpUrl(trimmed)) return true;
-  return hasServiceUsingGlobalProxy.value && !isGlobalProxyValid.value;
+  return hasServiceUsingGlobalProxy.value && !trimmed;
 });
 
 const globalProxyDescription = computed<string>(() => {
   if (isGlobalProxyInvalidNotice.value) {
     return '请填写有效的 HTTP 或 HTTPS 代理地址（如 http://127.0.0.1:7897）';
   }
-  return '仅对已选择「全局代理」的服务生效，按回车或失焦保存';
+  return '仅对已选择「全局代理」的服务生效，点击保存或按回车生效';
 });
 
 const workspaceSubDirs = computed(() => {
@@ -398,6 +419,7 @@ const workspaceSubDirs = computed(() => {
   return [
     { name: 'projects', label: '有声剧工程', purpose: '保存有声剧工程及原稿', path: `${root}\\projects` },
     { name: 'voices', label: '音色干声', purpose: '保存音色参考干声', path: `${root}\\voices` },
+    { name: 'imports', label: '本地素材', purpose: '保存导入素材副本', path: root + '\\imports' },
     { name: 'cache', label: '临时缓存', purpose: '试听和制作过程中的临时音频', path: `${root}\\cache` },
   ];
 });
@@ -407,7 +429,7 @@ const aboutVersionSummary = computed<string>(() => {
   if (info?.electronVersion) {
     return `当前版本 v${appVersion.value} · Electron ${info.electronVersion}`;
   }
-  return `当前版本 v${appVersion.value}（浏览器预览）`;
+  return '暂未读取到桌面应用版本';
 });
 
 const proxyLabel = (mode: ProxyMode): string => proxyModeOptions.find((option) => option.value === mode)?.label ?? mode;
@@ -445,13 +467,15 @@ const handleRetryLoadSettings = (): void => {
 
 const handleCommitGlobalProxy = async (): Promise<void> => {
   const nextUrl = proxyDraft.value.trim();
-  if (nextUrl === globalProxyUrl.value) return;
+  if (savingProxy.value || !proxyDirty.value) return;
+  savingProxy.value = true;
   try {
     await updateGlobalProxy(nextUrl);
     proxyDraft.value = globalProxyUrl.value;
   } catch (error) {
-    proxyDraft.value = globalProxyUrl.value;
     toast.error(error instanceof Error ? error.message : '全局代理保存失败');
+  } finally {
+    savingProxy.value = false;
   }
 };
 
@@ -504,20 +528,26 @@ const handleLrcSubtitleToggle = async (enabled: boolean): Promise<void> => {
 };
 
 const handleClearCache = async (): Promise<void> => {
+  const revision = cacheRevision.value;
   const confirmed = await confirmDialog({
     title: '清理临时音频缓存',
-    message: `预计释放 ${formattedCacheSize.value} 的临时试听音频与中间切片。工程、剧本原稿、参考干声、已入库素材和成片将完整保留。`,
+    message: `预计释放 ${formattedCacheSize.value} 的内置试听缓存。工程、剧本原稿、参考干声、已入库素材和成片将完整保留。`,
     type: 'warning',
     confirmText: '确认清理',
   });
   if (!confirmed) return;
 
   try {
-    const freed = await clearAudioCache();
-    toast.success(`已模拟清理 ${formatStorageSize(freed)} 临时缓存（未触碰真实文件）`);
+    const freed = await clearAudioCache(revision);
+    toast.success(`已清理 ${formatStorageSize(freed)} 临时缓存`);
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '缓存清理失败，请重试');
   }
+};
+
+const runStartupCheck = async (): Promise<void> => {
+  await refreshLocal();
+  openStartupCheck();
 };
 
 const handleCheckUpdates = (): void => {
@@ -539,6 +569,8 @@ watch(workspaceRoot, (next) => {
 watch(
   settingsTab,
   () => {
+    proxyDraft.value = globalProxyUrl.value;
+    if (settingsTab.value === 'storage' || settingsTab.value === 'about') void refreshLocal();
     isBrowsingPresets.value = false;
     resetUpdateCheck();
     focusActiveTab();
@@ -547,7 +579,9 @@ watch(
 );
 
 onMounted(() => {
-  void ensureLoaded();
+  if (loadStatus.value === 'ready' && (settingsTab.value === 'storage' || settingsTab.value === 'about'))
+    void refreshLocal();
+  else void ensureLoaded();
   void loadAppRuntimeInfo();
   focusActiveTab();
 });

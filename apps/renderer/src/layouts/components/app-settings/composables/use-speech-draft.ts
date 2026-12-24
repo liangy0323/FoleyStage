@@ -27,7 +27,7 @@ export const useSpeechDraft = (): SpeechDraftController => {
   const testMessage = ref('');
   let testRequestSeq = 0;
 
-  const isReadOnly = computed<boolean>(() => isQwenReady.value && !isEditing.value);
+  const isReadOnly = computed<boolean>(() => speech.value.hasKey && !!speech.value.workspaceId && !isEditing.value);
 
   const isDirty = computed<boolean>(() => {
     const saved = speech.value;

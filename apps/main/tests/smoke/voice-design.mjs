@@ -1,4 +1,5 @@
 /** 构建四个包后用 Node 执行本文件。默认四次启动验证音色，--sfx 单独验证音效。--official-sample 只允许读取官方公开样音，生成始终隔离。 */
+import { checkStudio } from './studio-settings.mjs';
 import { checkLibrary, seedLibrary } from './library-management.mjs';
 import { checkSoundEffects } from './sound-effects.mjs';
 import assert from 'node:assert/strict';
@@ -16,11 +17,13 @@ const file = fileURLToPath(import.meta.url);
 if (!process.versions.electron) {
   const root = mkdtempSync(path.join(tmpdir(), 'foleystage-design-'));
   try {
-    const phases = process.argv.includes('--library')
-      ? ['library', 'library-restart']
-      : process.argv.includes('--sfx')
-        ? ['sfx-setup', 'sfx-create', 'sfx-restart']
-        : ['setup', 'create', 'clone', 'restart'];
+    const phases = process.argv.includes('--settings')
+      ? ['studio', 'studio-narrow', 'studio-restart']
+      : process.argv.includes('--library')
+        ? ['library', 'library-restart']
+        : process.argv.includes('--sfx')
+          ? ['sfx-setup', 'sfx-create', 'sfx-restart']
+          : ['setup', 'create', 'clone', 'restart'];
     for (const phase of phases) {
       const env = {
         ...process.env,
@@ -44,6 +47,7 @@ if (!process.versions.electron) {
   const { app, BrowserWindow, dialog } = require('electron');
   const root = process.env.FOLEY_DESIGN_ROOT;
   const phase = process.env.FOLEY_DESIGN_PHASE;
+  const studio = phase.startsWith('studio');
   const managing = phase.startsWith('library');
   const sfx = phase.startsWith('sfx-');
   const restart = phase === 'restart';
@@ -56,7 +60,21 @@ if (!process.versions.electron) {
     .whenReady()
     .then(async () => {
       const dist = path.resolve(path.dirname(file), '../../../renderer/dist');
+      let chatCalls = 0;
       const server = createServer((req, res) => {
+        if (studio && req.method === 'POST' && req.url === '/v1/chat/completions') {
+          chatCalls++;
+          req.resume();
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            'data: ' +
+              JSON.stringify({
+                choices: [{ index: 0, delta: { role: 'assistant', content: '测试音色' }, finish_reason: null }],
+              }) +
+              '\n\n'
+          );
+          return;
+        }
         const pathname = new URL(req.url, 'http://localhost').pathname;
         const target = path.resolve(dist, pathname === '/' ? 'index.html' : pathname.slice(1));
         if (!target.startsWith(dist + path.sep)) {
@@ -222,6 +240,7 @@ if (!process.versions.electron) {
         return sample;
       };
       require('../../dist/ipc/index.js').registerIpcHandlers();
+      getDatabase().prepare('UPDATE preferences SET work_root=?').run(root);
       if (phase === 'setup' || phase === 'sfx-setup') {
         getDatabase().exec('UPDATE preferences SET skip_startup_check=1');
       }
@@ -250,8 +269,30 @@ if (!process.versions.electron) {
           "CREATE TEMP TRIGGER simulate_sfx_failure BEFORE INSERT ON library_items WHEN NEW.name='保存失败' BEGIN SELECT RAISE(ABORT,'test'); END"
         );
       if (phase === 'library') await seedLibrary(getDatabase(), bytes);
+      if (studio) {
+        delete process.env.FOLEYSTAGE_UPDATE_URL;
+        win.setContentSize(...(phase !== 'studio-restart' ? [1366, 768] : [1920, 1080]));
+        if (phase === 'studio') {
+          const id = 'db38b2d5-7b90-4ed5-b457-a99bb403c6a3';
+          getDatabase()
+            .prepare(
+              "INSERT INTO voices(id,kind,name,model,remote_id,version,created_at) VALUES(?,'builtin','系统','test','builtin','1',1)"
+            )
+            .run(id);
+          await require('../../dist/core/local-maintenance.js').cachePreview(root, id, bytes);
+          getDatabase().exec(`WITH RECURSIVE counts(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counts WHERE n<2000)
+            INSERT INTO library_items(id,kind,source,name,group_name,keywords,loop,duration_ms,file_name,format,size_label)
+            SELECT 'studio-'||n,CASE n%2 WHEN 0 THEN 'bgm' ELSE 'sfx' END,'builtin','测试'||n,'环境','[]',0,1000,'test.ogg','ogg','1 KB' FROM counts`);
+        } else if (phase === 'studio-narrow') {
+          const add = getDatabase().prepare('INSERT INTO works(id,title,created_at,updated_at) VALUES(?,?,?,?)');
+          for (let n = 1; n <= 3; n++) add.run('demo' + n, '长标题'.repeat(35) + n, n, n);
+          getDatabase().exec(
+            "INSERT INTO episodes(work_id,id,number,title,updated_at) VALUES('demo3','ep',1,'试音',3); INSERT INTO activity VALUES('demo3','ep',date('now','localtime'),'script')"
+          );
+        }
+      }
       await win.loadURL(DEV_RENDERER_URL);
-      const check = async (mode, checkEffects, checkLibraries) => {
+      const check = async (mode, checkEffects, checkLibraries, checkSettings) => {
         const reopen = mode === 'restart';
         const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const find = (selector, text = '') =>
@@ -287,6 +328,7 @@ if (!process.versions.electron) {
         await wait(() => find('.entry-card', '音色设计'), '首页');
         await wait(() => document.body.innerText.includes('我的音色'), '工作台统计');
         if (window.__FOLEYSTAGE_DEV__) throw Error('正式端出现演示入口');
+        if (mode.startsWith('studio')) return checkSettings(mode, { click, wait, find, input, delay });
         if (mode.startsWith('library'))
           return checkLibraries(mode, {
             wait,
@@ -522,10 +564,16 @@ if (!process.versions.electron) {
           checkSoundEffects.toString() +
           ',' +
           checkLibrary.toString() +
+          ',' +
+          checkStudio.toString() +
           ')',
         true
       );
-      if (managing) {
+      if (studio) {
+        assert.deepEqual([posts, downloads], [0, 0]);
+        assert.equal(chatCalls, phase === 'studio' ? 1 : 0);
+        console.log('S6', phase, value);
+      } else if (managing) {
         assert.deepEqual([posts, downloads], [0, 0]);
         console.log('S5', phase, value);
       } else if (sfx) {

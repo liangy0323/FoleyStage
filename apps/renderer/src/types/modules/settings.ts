@@ -1,6 +1,7 @@
 import type { ComputedRef, Ref } from 'vue';
 import type {
   AppRuntimeInfo,
+  LocalInspection,
   ChatModelSettings,
   ConnectionCheck,
   ModelFields,
@@ -294,31 +295,6 @@ export interface UpdateCheckResult {
 }
 
 /**
- * 清理缓存执行结果
- */
-export interface ClearCacheResult {
-  /**
-   * 本次释放的字节数
-   */
-  freedBytes: number;
-
-  /**
-   * 清理完成后剩余的缓存字节数
-   */
-  remainingBytes: number;
-
-  /**
-   * 清理完成时间文案
-   */
-  clearedAtLabel: string;
-
-  /**
-   * 结果说明文案
-   */
-  message: string;
-}
-
-/**
  * 设置页外部能力适配接口：桌面端默认直连 S2 window.electronAPI.settings，测试环境可注入内存模拟适配器
  */
 export interface SettingsService {
@@ -343,12 +319,13 @@ export interface SettingsService {
   getAppRuntimeInfo: () => Promise<AppRuntimeInfo | null>;
 
   /**
-   * 执行缓存模拟清理（非本阶段范围，不触碰真实磁盘文件）
+   * 读取工作目录、受管缓存与音频能力，清理前核对用户确认时的缓存版本
    */
-  clearAudioCache: (currentBytes: number) => Promise<ClearCacheResult>;
+  inspectLocal: () => Promise<LocalInspection & { audioReady: boolean }>;
+  clearAudioCache: (revision: string) => Promise<number>;
 
   /**
-   * 执行更新检查模拟（非本阶段范围，不访问发布服务）
+   * 只检查版本信息，不下载或安装更新
    */
   checkForUpdates: (currentVersion: string) => Promise<UpdateCheckResult>;
 }

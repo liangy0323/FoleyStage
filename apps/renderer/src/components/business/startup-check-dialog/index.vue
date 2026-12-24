@@ -11,13 +11,13 @@
             {{
               isAllEnvironmentReady
                 ? `全部 ${startupChecks.length} 项运行环境与服务配置已就绪`
-                : `已就绪 ${readyCheckCount} / ${startupChecks.length} 项 · 还有 ${missingCheckCount} 项云端服务待配置`
+                : `已就绪 ${readyCheckCount} / ${startupChecks.length} 项 · 还有 ${missingCheckCount} 项需要处理`
             }}
           </strong>
           <p>
             {{
               isAllEnvironmentReady
-                ? '当前会话配置已齐备，本阶段不发起云端请求或产生费用。'
+                ? '已检查本地环境与已保存的配置，未请求云端服务。'
                 : '可先跳过本次检测；未配置云端服务时仍可查看本地作品、编辑已有剧本和浏览素材。'
             }}
           </p>
@@ -64,7 +64,7 @@
 
         <div class="startup-check__actions">
           <base-button v-if="!isAllEnvironmentReady" size="sm" variant="secondary" @click="handleDismiss">
-            暂缓跳过
+            跳过并不再提醒
           </base-button>
           <base-button
             v-if="!isAllEnvironmentReady"

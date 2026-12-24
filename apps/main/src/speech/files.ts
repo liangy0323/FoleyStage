@@ -185,7 +185,10 @@ export const readMedia = async (
   const file =
     id.startsWith('builtin:') && relative.startsWith('builtin/')
       ? await locate(builtinRoot, relative.slice('builtin/'.length))
-      : await locate(root, relative);
+      : await locate(
+          String(db.prepare('SELECT work_root FROM asset_roots WHERE asset_id=?').get(id)?.work_root ?? root),
+          relative
+        );
   const info = await stat(file);
   if (!info.isFile() || info.size > mediaLimit(kind, relative)) throw new SpeechError('音频文件不可用。');
   const data = await readFile(file);

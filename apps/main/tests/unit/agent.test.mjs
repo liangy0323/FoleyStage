@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { MODEL_PRESETS } from '@foleystage/shared';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -207,29 +208,8 @@ async function run(input, signal = new AbortController().signal) {
 }
 test('不同模型请求并发直连和两路隔离代理，代理关闭后不走直连', async (t) => {
   const { baseUrl, bodies } = await server(t, (res) => reply(res));
-  const target = new URL(baseUrl);
   const tunnels = [0, 0];
-  const proxies = await Promise.all(
-    tunnels.map(async (_, index) => {
-      const proxy = createServer();
-      proxy.on('connect', (req, client, head) => {
-        assert.equal(req.url, target.host);
-        tunnels[index]++;
-        const upstream = connect(Number(target.port), '127.0.0.1', () => {
-          client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-          if (head.length) upstream.write(head);
-          client.pipe(upstream).pipe(client);
-        });
-        client.on('close', () => upstream.destroy());
-        client.on('error', () => upstream.destroy());
-        upstream.on('error', () => client.destroy());
-      });
-      proxy.listen(0, '127.0.0.1');
-      await once(proxy, 'listening');
-      t.after(() => proxy.close());
-      return proxy;
-    })
-  );
+  const proxies = await Promise.all(tunnels.map((_, index) => localProxy(t, baseUrl, () => tunnels[index]++)));
   const urls = proxies.map((p) => 'http://127.0.0.1:' + p.address().port);
   const runs = await Promise.all([null, ...urls].map((proxyUrl) => run(task({ baseUrl, proxyUrl }))));
   assert.deepEqual(
@@ -389,4 +369,49 @@ test('连续读取同一资料立即停止，取消和超时均不补发', async
   setTimeout(() => controller.abort(), 100);
   assert.equal((await run(task({ baseUrl }), controller.signal)).at(-1).code, 'STOP');
   assert.equal(bodies.length, 4);
+});
+
+async function localProxy(t, baseUrl, onConnect) {
+  const target = new URL(baseUrl);
+  const proxy = createServer();
+  proxy.on('connect', (req, client, head) => {
+    assert.equal(req.url, target.host);
+    onConnect();
+    const upstream = connect(Number(target.port), '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    });
+    client.on('close', () => upstream.destroy());
+    client.on('error', () => upstream.destroy());
+    upstream.on('error', () => client.destroy());
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => proxy.close());
+
+  return proxy;
+}
+
+test('逐个预设经过本地代理发送讨论工具声明，响应前停止，未知用量不写零', async (t) => {
+  let cancel;
+  let connections = 0;
+  const { baseUrl, bodies } = await server(t, () => cancel.abort());
+  const proxy = await localProxy(t, baseUrl, () => connections++);
+  const proxyUrl = 'http://127.0.0.1:' + proxy.address().port;
+  for (const [provider, [, model]] of Object.entries(MODEL_PRESETS)) {
+    cancel = new AbortController();
+    const before = bodies.length;
+    const events = await run(
+      task({ provider, model: model || 'custom', baseUrl, proxyUrl, effort: null }),
+      cancel.signal
+    );
+    assert.equal(events.at(-1).code, 'STOP', provider + JSON.stringify(events));
+    assert.equal(bodies.length, before + 1);
+    assert.equal(connections, bodies.length);
+    assert.match(JSON.stringify(bodies.at(-1).body.tools), /readWork/, provider);
+    const failed = events.find((e) => e.type === 'receipt');
+    assert.ok(failed.failed);
+    assert.equal(failed.receipt.total, null);
+  }
 });

@@ -11,7 +11,7 @@ import type {
   ThinkingEffort,
 } from '@foleystage/shared';
 
-import { DEFAULT_WORKSPACE_ROOT, FALLBACK_APP_VERSION } from '@/constants';
+import { DEFAULT_WORKSPACE_ROOT } from '@/constants';
 import { createDefaultSettingsSnapshot, getSettingsService } from '@/services';
 import type {
   AddLlmModelInput,
@@ -28,8 +28,6 @@ import type {
 import { isValidHttpUrl } from '@/utils';
 
 import { useAppStore } from './app';
-
-const INITIAL_CACHE_BYTES = 184_320_000;
 
 const PRESET_PROVIDERS = Object.keys(MODEL_PRESETS) as ModelProvider[];
 
@@ -56,7 +54,11 @@ export const useSettingsStore = defineStore('settings', () => {
   const modelTestStates = reactive<Record<string, ModelConnectionState>>({});
   const modelTestTokens = new Map<string, number>();
 
-  const cacheBytes = ref(INITIAL_CACHE_BYTES);
+  const cacheBytes = ref(0);
+  const cacheRevision = ref('');
+  const workspaceReady = ref(false);
+  const audioReady = ref(false);
+  let inspectionSeq = 0;
   const lastCacheClearedAt = ref('');
   const isClearingCache = ref(false);
   const cacheError = ref('');
@@ -89,7 +91,11 @@ export const useSettingsStore = defineStore('settings', () => {
       isMutating.value = true;
       try {
         const next = await getSettingsService().applySettings(change);
+        const previousRoot = snapshot.value.workRoot;
         commitSnapshot(next);
+        if (previousRoot !== next.workRoot) await refreshLocal();
+        if (change.type === 'globalProxy')
+          for (const model of next.models) if (model.proxyMode === 'global') clearModelTestState(model.id);
         return next;
       } finally {
         isMutating.value = false;
@@ -132,7 +138,9 @@ export const useSettingsStore = defineStore('settings', () => {
   const isLlmReady = computed<boolean>(() => {
     const current = activeModel.value;
     if (!current || !current.baseUrl.trim() || !current.model.trim()) return false;
-    return current.provider === 'ollama' || current.hasKey;
+    return (
+      (current.provider === 'ollama' || current.hasKey) && (current.proxyMode !== 'global' || isGlobalProxyValid.value)
+    );
   });
 
   /**
@@ -147,7 +155,12 @@ export const useSettingsStore = defineStore('settings', () => {
   );
 
   const speech = computed<SettingsSnapshot['speech']>(() => snapshot.value.speech);
-  const isQwenReady = computed<boolean>(() => speech.value.workspaceId.trim().length > 0 && speech.value.hasKey);
+  const isQwenReady = computed<boolean>(
+    () =>
+      speech.value.workspaceId.trim().length > 0 &&
+      speech.value.hasKey &&
+      (speech.value.proxyMode !== 'global' || isGlobalProxyValid.value)
+  );
 
   const globalProxyUrl = computed<string>(() => snapshot.value.globalProxyUrl);
   const isGlobalProxyValid = computed<boolean>(() => isValidHttpUrl(globalProxyUrl.value));
@@ -158,7 +171,7 @@ export const useSettingsStore = defineStore('settings', () => {
     exportLrcSubtitle: snapshot.value.withLrc,
   }));
 
-  const appVersion = computed<string>(() => appRuntimeInfo.value?.version || FALLBACK_APP_VERSION);
+  const appVersion = computed<string>(() => appRuntimeInfo.value?.version || '');
 
   const startupChecks = computed<StartupCheckItem[]>(() => {
     const root = snapshot.value.workRoot || DEFAULT_WORKSPACE_ROOT;
@@ -169,20 +182,20 @@ export const useSettingsStore = defineStore('settings', () => {
       {
         id: 'workspace',
         title: '本地工作根目录',
-        status: root.trim().length > 0 ? 'ready' : 'missing',
-        statusLabel: root.trim().length > 0 ? '已配置' : '未设置',
-        detail: `${root}（含 projects / voices / cache）`,
-        hint: '修改根目录仅作用于后续新建工程，不会自动迁移已有文件。',
+        status: workspaceReady.value ? 'ready' : 'missing',
+        statusLabel: workspaceReady.value ? '可读写' : '不可读写',
+        detail: `${root}（含 projects / voices / imports / cache）`,
+        hint: '修改根目录仅影响后续新增文件，不会自动迁移已有文件。',
         targetTab: 'storage',
         actionLabel: '查看目录',
       },
       {
         id: 'audio',
-        title: '本地音频与导出引擎',
-        status: 'ready',
-        statusLabel: '已就绪（演示）',
-        detail: 'WAV / MP3 320k / FLAC / 分轨导出与 .lrc 时间轴字幕默认配置就绪',
-        hint: '导出引擎链路将在音频模块接入后连通真实混音与封装。',
+        title: '本地音频处理',
+        status: audioReady.value ? 'ready' : 'missing',
+        statusLabel: audioReady.value ? '已就绪' : '不可用',
+        detail: '检测 WAV 播放支持和本机离线音频渲染。',
+        hint: '此项不包含扬声器和成片导出测试。',
         targetTab: 'export',
       },
       {
@@ -194,7 +207,7 @@ export const useSettingsStore = defineStore('settings', () => {
           isLlmReady.value && llm
             ? `${llm.label} · ${llm.model}（${proxyHint}）`
             : llm
-              ? `当前默认 ${llm.label} 尚未保存 API Key`
+              ? `当前默认 ${llm.label} 的密钥、型号或代理配置不完整`
               : '尚未添加或启用聊天模型',
         hint: '未配置云端服务时仍可浏览本地作品、音色与素材，设置页可随时补填。',
         targetTab: 'models',
@@ -207,7 +220,7 @@ export const useSettingsStore = defineStore('settings', () => {
         statusLabel: isQwenReady.value ? '已配置' : '待配置',
         detail: isQwenReady.value
           ? `阿里云百炼北京 · 业务空间 ${speech.value.workspaceId}`
-          : '尚未保存阿里云百炼北京地域的业务空间 ID 与密钥',
+          : '请检查百炼北京业务空间 ID、密钥与代理配置',
         hint: '密钥经桌面安全存储加密保存，连接检测仅在手动点击后触发。',
         targetTab: 'speech',
         actionLabel: '去配置语音',
@@ -234,6 +247,28 @@ export const useSettingsStore = defineStore('settings', () => {
     delete modelTestStates[id];
   };
 
+  const refreshLocal = async (): Promise<void> => {
+    const seq = ++inspectionSeq;
+    try {
+      const result = await getSettingsService().inspectLocal();
+      if (seq !== inspectionSeq || result.workRoot !== snapshot.value.workRoot) return;
+      workspaceReady.value = result.workspaceReady;
+      audioReady.value = result.audioReady;
+      cacheBytes.value = result.cacheBytes ?? 0;
+      cacheRevision.value = result.cacheRevision;
+      lastCacheClearedAt.value = result.cacheClearedAt ? new Date(result.cacheClearedAt).toLocaleString() : '';
+      cacheError.value = result.cacheBytes === null ? '无法读取缓存，请检查工作目录及权限。' : '';
+    } catch {
+      if (seq !== inspectionSeq) return;
+      workspaceReady.value = false;
+      audioReady.value = false;
+      cacheBytes.value = 0;
+      cacheRevision.value = '';
+      lastCacheClearedAt.value = '';
+      cacheError.value = '读取本地环境失败，请重试。';
+    }
+  };
+
   const loadSettings = async (): Promise<boolean> => {
     const seq = ++readSeq;
     const baseCommit = commitSeq;
@@ -243,6 +278,7 @@ export const useSettingsStore = defineStore('settings', () => {
       const next = await getSettingsService().readSettings();
       if (seq !== readSeq || baseCommit !== commitSeq) return true;
       commitSnapshot(next);
+      await refreshLocal();
       return true;
     } catch (error) {
       if (seq !== readSeq || baseCommit !== commitSeq) return false;
@@ -261,7 +297,7 @@ export const useSettingsStore = defineStore('settings', () => {
     if (isAppInfoLoaded.value) return;
     const info = await getSettingsService().getAppRuntimeInfo();
     appRuntimeInfo.value = info;
-    isAppInfoLoaded.value = true;
+    isAppInfoLoaded.value = Boolean(info);
   };
 
   const addModel = async (provider: ModelProvider, input: AddLlmModelInput): Promise<string> => {
@@ -378,16 +414,16 @@ export const useSettingsStore = defineStore('settings', () => {
   const resetWorkspaceRoot = async (): Promise<SettingsSnapshot> =>
     updatePreferences({ workRoot: DEFAULT_WORKSPACE_ROOT });
 
-  const clearAudioCache = async (): Promise<number> => {
+  const clearAudioCache = async (revision = cacheRevision.value): Promise<number> => {
     if (isClearingCache.value || cacheBytes.value === 0) return 0;
     isClearingCache.value = true;
     cacheError.value = '';
     try {
-      const result = await getSettingsService().clearAudioCache(cacheBytes.value);
-      cacheBytes.value = result.remainingBytes;
-      lastCacheClearedAt.value = result.clearedAtLabel;
-      return result.freedBytes;
+      const freed = await getSettingsService().clearAudioCache(revision);
+      await refreshLocal();
+      return freed;
     } catch (error) {
+      await refreshLocal();
       cacheError.value = error instanceof Error && error.message ? error.message : '缓存清理失败，请重试';
       throw error;
     } finally {
@@ -400,7 +436,7 @@ export const useSettingsStore = defineStore('settings', () => {
     const seq = ++updateCheckSeq;
     updateStatus.value = 'checking';
     updateLatestVersion.value = '';
-    updateMessage.value = '正在检查更新（模拟）…';
+    updateMessage.value = '正在检查更新…';
 
     try {
       const result = await getSettingsService().checkForUpdates(appVersion.value);
@@ -432,7 +468,10 @@ export const useSettingsStore = defineStore('settings', () => {
     if (remember) {
       startupDismissed.value = true;
       if (loadStatus.value === 'ready' && !snapshot.value.skipStartupCheck) {
-        void updatePreferences({ skipStartupCheck: true }).catch(() => undefined);
+        void updatePreferences({ skipStartupCheck: true }).catch(() => {
+          startupDismissed.value = snapshot.value.skipStartupCheck;
+          loadError.value = '未能保存跳过选择，下次启动将重新检测。';
+        });
       }
     }
   };
@@ -455,7 +494,11 @@ export const useSettingsStore = defineStore('settings', () => {
     loadStatus.value = 'idle';
     loadError.value = '';
     isMutating.value = false;
-    cacheBytes.value = INITIAL_CACHE_BYTES;
+    inspectionSeq++;
+    cacheRevision.value = '';
+    workspaceReady.value = false;
+    audioReady.value = false;
+    cacheBytes.value = 0;
     lastCacheClearedAt.value = '';
     isClearingCache.value = false;
     cacheError.value = '';
@@ -523,6 +566,8 @@ export const useSettingsStore = defineStore('settings', () => {
     updateWorkspaceRoot,
     resetWorkspaceRoot,
     clearAudioCache,
+    cacheRevision,
+    refreshLocal,
     checkForUpdates,
     resetUpdateCheck,
     openStartupCheck,

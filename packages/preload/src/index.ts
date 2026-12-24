@@ -62,6 +62,9 @@ const bridge: IpcBridge = {
     },
   },
   settings: {
+    inspectLocal: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_INSPECT_LOCAL),
+    clearCache: (revision) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_CLEAR_CACHE, revision),
+    checkUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_CHECK_UPDATES),
     read: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_READ),
     apply: (change) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_APPLY, change),
     test: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_TEST, input),

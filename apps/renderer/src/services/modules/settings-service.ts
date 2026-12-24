@@ -10,8 +10,8 @@ import type {
 } from '@foleystage/shared';
 
 import { DEFAULT_WORKSPACE_ROOT } from '@/constants';
-import type { ClearCacheResult, ConnectionTestResult, SettingsService, UpdateCheckResult } from '@/types';
-import { formatStorageSize, isValidHttpUrl, normalizeWorkspaceRoot } from '@/utils';
+import type { ConnectionTestResult, SettingsService, UpdateCheckResult } from '@/types';
+import { isValidHttpUrl, normalizeWorkspaceRoot } from '@/utils';
 
 const PRESET_IDS = Object.keys(MODEL_PRESETS) as ModelProvider[];
 
@@ -131,15 +131,20 @@ const normalizeBeijingWorkspaceId = (input: string): string => {
   return matched;
 };
 
-const createSimulatedLocalMaintenance = (options?: {
-  delayMs?: number;
-  updateOutcome?: 'current' | 'available' | 'error';
-  availableVersion?: string;
-  failClearCacheOnce?: boolean;
-}): Pick<SettingsService, 'getAppRuntimeInfo' | 'clearAudioCache' | 'checkForUpdates'> => {
+const createSimulatedLocalMaintenance = (
+  workRoot: () => string,
+  options?: {
+    delayMs?: number;
+    updateOutcome?: 'current' | 'available' | 'error';
+    availableVersion?: string;
+    failClearCacheOnce?: boolean;
+  }
+): Pick<SettingsService, 'getAppRuntimeInfo' | 'inspectLocal' | 'clearAudioCache' | 'checkForUpdates'> => {
   const delayMs = options?.delayMs ?? 180;
   let updateOutcome = options?.updateOutcome ?? 'current';
   const availableVersion = options?.availableVersion ?? '0.2.0';
+  let demoCacheBytes = 184_320_000;
+  let demoClearedAt: number | null = null;
   let failClearCacheOnce = options?.failClearCacheOnce ?? false;
 
   return {
@@ -154,19 +159,26 @@ const createSimulatedLocalMaintenance = (options?: {
       }
     },
 
-    async clearAudioCache(currentBytes: number): Promise<ClearCacheResult> {
+    async inspectLocal() {
+      return {
+        workRoot: workRoot(),
+        workspaceReady: true,
+        audioReady: true,
+        cacheBytes: demoCacheBytes,
+        cacheClearedAt: demoClearedAt,
+        cacheRevision: 'demo',
+      };
+    },
+    async clearAudioCache() {
       await wait(Math.min(delayMs, 160));
       if (failClearCacheOnce) {
         failClearCacheOnce = false;
-        throw new Error('模拟清理失败：部分临时文件被占用（未触碰真实文件，可重试）');
+        throw new Error('模拟清理失败');
       }
-      const freedBytes = Math.max(0, currentBytes);
-      return {
-        freedBytes,
-        remainingBytes: 0,
-        clearedAtLabel: '刚刚',
-        message: `已模拟清理 ${formatStorageSize(freedBytes)} 临时缓存（演示模式，未操作本地文件）`,
-      };
+      const freed = demoCacheBytes;
+      demoCacheBytes = 0;
+      demoClearedAt = Date.now();
+      return freed;
     },
 
     async checkForUpdates(currentVersion: string): Promise<UpdateCheckResult> {
@@ -197,12 +209,7 @@ const createSimulatedLocalMaintenance = (options?: {
  * 正式桌面端设置服务适配器：所有读写与检测直连 S2 window.electronAPI.settings，
  * 桥接不可用或主进程拒绝时如实抛错，绝不回落到虚假成功。
  */
-export const createElectronSettingsService = (options?: {
-  updateOutcome?: 'current' | 'available' | 'error';
-  availableVersion?: string;
-}): SettingsService => {
-  const maintenance = createSimulatedLocalMaintenance(options);
-
+export const createElectronSettingsService = (): SettingsService => {
   const requireSettingsBridge = (): NonNullable<Window['electronAPI']>['settings'] => {
     if (typeof window === 'undefined' || !window.electronAPI?.settings) {
       throw new Error('桌面设置服务暂不可用，请确认在桌面端运行后重试。');
@@ -240,7 +247,34 @@ export const createElectronSettingsService = (options?: {
       }
     },
 
-    ...maintenance,
+    async getAppRuntimeInfo() {
+      return window.electronAPI?.app.getInfo().catch(() => null) ?? null;
+    },
+    async inspectLocal() {
+      const inspection = await requireSettingsBridge().inspectLocal();
+      let audioReady = false;
+      try {
+        const context = new OfflineAudioContext(1, 128, 24000);
+        const source = context.createOscillator();
+        source.connect(context.destination);
+        source.start();
+        const rendered = await context.startRendering();
+        audioReady = rendered.getChannelData(0).some((n) => n !== 0) && !!new Audio().canPlayType('audio/wav');
+      } catch {
+        // 检测失败只影响本地音频项，不影响保存的服务配置。
+      }
+      return { ...inspection, audioReady };
+    },
+    async clearAudioCache(revision) {
+      try {
+        return await requireSettingsBridge().clearCache(revision);
+      } catch (error) {
+        throw new Error(extractSettingsErrorMessage(error, '缓存清理失败，请重试。'), { cause: error });
+      }
+    },
+    async checkForUpdates() {
+      return requireSettingsBridge().checkUpdates();
+    },
   };
 };
 
@@ -259,7 +293,7 @@ export const createDemoSettingsService = (options?: {
   failClearCacheOnce?: boolean;
 }): SettingsService => {
   const delayMs = options?.delayMs ?? 0;
-  const maintenance = createSimulatedLocalMaintenance(options);
+  const maintenance = createSimulatedLocalMaintenance(() => state.workRoot, options);
   let state: SettingsSnapshot = options?.initialSnapshot
     ? cloneSettingsSnapshot(options.initialSnapshot)
     : createDefaultSettingsSnapshot();

@@ -1,3 +1,4 @@
+import { readPreview, cachePreview } from '@/core/local-maintenance';
 import { z } from 'zod';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SpeechInput, SpeechPlan, SpeechJob } from '@foleystage/shared';
@@ -335,12 +336,16 @@ export class SpeechService {
     if (!row) throw new SpeechError('音色已移除。');
     if (row.sample_asset_id) return readAudio(this.db, root, String(row.sample_asset_id));
     if (row.kind !== 'builtin') throw new SpeechError('未找到本地样音。');
+    try {
+      const cached = await readPreview(root, target.voiceId);
+      waveInfo(cached);
+      return cached;
+    } catch {
+      // 缓存缺失或损坏时只下载官方试听，不合成。
+    }
     const data = await this.client.download(sampleUrl(target.voiceId), this.proxy(), AbortSignal.timeout(12000));
     waveInfo(data);
-    const asset = await storeAudio(this.db, root, 'voices/' + target.voiceId, data);
-    this.db
-      .prepare("UPDATE voices SET sample_asset_id=? WHERE id=? AND kind='builtin' AND sample_asset_id IS NULL")
-      .run(asset, target.voiceId);
+    await cachePreview(root, target.voiceId, data).catch(() => undefined);
     return data;
   }
   /** 只读取已完成的本地音效，下载不触发恢复、重新生成或入库。 */

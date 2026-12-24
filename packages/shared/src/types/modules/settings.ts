@@ -102,7 +102,24 @@ export type ConnectionCheck = { type: 'model'; id: string } | { type: 'speech'; 
 /**
  * 设置接口不返回解密值、上游响应正文或代理凭据。
  */
+export interface LocalInspection {
+  workRoot: string;
+  workspaceReady: boolean;
+  cacheBytes: number | null;
+  cacheClearedAt: number | null;
+  cacheRevision: string;
+}
+
+export interface ReleaseCheck {
+  status: 'error' | 'available' | 'current';
+  latestVersion?: string;
+  message: string;
+}
+
 export interface SettingsAPI {
+  inspectLocal: () => Promise<LocalInspection>;
+  clearCache: (revision: string) => Promise<number>;
+  checkUpdates: () => Promise<ReleaseCheck>;
   read: () => Promise<SettingsSnapshot>;
   apply: (change: SettingsChange) => Promise<SettingsSnapshot>;
   test: (input: ConnectionCheck) => Promise<{ ok: boolean; message: string }>;

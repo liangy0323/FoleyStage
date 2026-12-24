@@ -10,3 +10,9 @@ CREATE TABLE IF NOT EXISTS model_efforts (
   model TEXT NOT NULL,
   effort TEXT NOT NULL CHECK(effort IN ('off','on','low','medium','high','xhigh','max'))
 ) STRICT;
+
+-- 仅在工作根目录变更时固定既有资产的来源，不移动文件。
+CREATE TABLE IF NOT EXISTS asset_roots (
+  asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+  work_root TEXT NOT NULL
+) STRICT;

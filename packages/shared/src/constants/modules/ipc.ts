@@ -31,6 +31,9 @@ export const IPC_CHANNELS = {
   AGENT_PENDING: 'agent:pending',
   SETTINGS_READ: 'settings:read',
   SETTINGS_APPLY: 'settings:apply',
+  SETTINGS_INSPECT_LOCAL: 'settings:inspect-local',
+  SETTINGS_CLEAR_CACHE: 'settings:clear-cache',
+  SETTINGS_CHECK_UPDATES: 'settings:check-updates',
   SETTINGS_TEST: 'settings:test',
 
   /**

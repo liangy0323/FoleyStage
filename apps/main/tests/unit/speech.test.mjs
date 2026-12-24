@@ -117,8 +117,15 @@ test('首次内置目录独立可用，样音按需下载并缓存，不走付�
   assert.equal(downloads.length, 0);
   const voiceId = voices[0].id;
   assert.deepEqual(await service.sample({ voiceId }), wav(4));
-  assert.deepEqual(await restart().service.sample({ voiceId }), wav(4));
+  const reopened = restart();
+  assert.deepEqual(await reopened.service.sample({ voiceId }), wav(4));
   assert.equal(downloads.length, 1);
+  const { inspectLocal, clearCache } = require('../../dist/core/local-maintenance.js');
+  const { cacheRevision, cacheBytes } = await inspectLocal(reopened.db);
+  assert.equal(cacheBytes, wav(4).length);
+  assert.equal(await clearCache(reopened.db, cacheRevision), cacheBytes);
+  assert.deepEqual(await reopened.service.sample({ voiceId }), wav(4));
+  assert.equal(downloads.length, 2);
   assert.equal(posts.length, 0);
   assert.match(downloads[0].url, /^https:\/\/g-adoc\.alcasset\.com\//);
 });

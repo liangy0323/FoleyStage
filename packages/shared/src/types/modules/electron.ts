@@ -57,6 +57,9 @@ export type IpcChannel =
   | FileChannel
   | 'settings:read'
   | 'settings:apply'
+  | 'settings:inspect-local'
+  | 'settings:clear-cache'
+  | 'settings:check-updates'
   | 'settings:test';
 
 /**

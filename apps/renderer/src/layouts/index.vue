@@ -48,6 +48,10 @@ const settingsStore = useSettingsStore();
 const { shouldPromptOnStartup, loadError } = storeToRefs(settingsStore);
 const { openStartupCheck, loadAppRuntimeInfo, ensureLoaded } = settingsStore;
 
+watch(loadError, (message) => {
+  if (message && settingsStore.loadStatus === 'ready') toast.error(message);
+});
+
 onMounted(async () => {
   void workbenchStore.ensureLoaded();
   void loadAppRuntimeInfo();

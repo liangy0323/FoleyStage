@@ -220,7 +220,7 @@ it('千问只在显式保存时生效，拒绝数字 ID、非北京域名和无�
 });
 
 it('全局、独立、直连按次解析，保存顺序不反转，应用偏好重开保留', async (t) => {
-  const { service, restart } = setup(t);
+  const { service, restart, root } = setup(t);
   const id = (await service.apply(add('A', { apiKey: 'demo', proxyMode: 'global' }))).activeModelId;
   const url = 'http://127.0.0.1:8899';
   const global = (url) => service.apply({ type: 'globalProxy', url });
@@ -237,13 +237,13 @@ it('全局、独立、直连按次解析，保存顺序不反转，应用偏好�
   await service.apply({ type: 'updateModel', id, fields: direct });
   assert.equal((await service.chatConnection()).proxyUrl, null);
   const patch = {
-    workRoot: 'D:\\Audio',
+    workRoot: path.join(root, 'Audio'),
     exportFormat: 'flac',
     loudnessTarget: null,
     withLrc: false,
     skipStartupCheck: true,
   };
-  await service.apply({ type: 'preferences', patch: { ...patch, workRoot: patch.workRoot + '\\' } });
+  await service.apply({ type: 'preferences', patch: { ...patch, workRoot: patch.workRoot + path.sep } });
   const saved = restart().read();
   for (const [k, v] of Object.entries(patch)) assert.equal(saved[k], v);
 });
@@ -326,4 +326,81 @@ it('并发检测仅给指定服务走代理，全局与独立代理互不串线�
   await new Promise((resolve) => global.close(resolve));
   assert.equal((await probe({ type: 'model', id: models[1].id })).ok, false);
   assert.equal(calls, 3);
+});
+
+it('根目录切换与重启保留旧音频、头像和去重引用，非法路径不覆盖原值', async (t) => {
+  const { service, restart, root } = setup(t);
+  const { storeAudio, storeAvatar, readMedia } = require('../../dist/speech/files.js');
+  const set = (workRoot) => service.apply({ type: 'preferences', patch: { workRoot } });
+  const a = path.join(root, 'a'),
+    b = path.join(root, 'b');
+  await set(a);
+  const dry = await storeAudio(getDatabase(), a, 'voices/dry', Buffer.from('source'));
+  const image = await storeAvatar(getDatabase(), a, Buffer.from('avatar'));
+  await set(b);
+  const imported = await storeAudio(getDatabase(), b, 'imports/audio', Buffer.from('file'));
+  assert.equal(await storeAudio(getDatabase(), b, 'imports/audio', Buffer.from('source')), dry);
+  await assert.rejects(set(path.join(root, 'foleystage.sqlite', 'bad')), /不可读写/);
+  assert.equal(service.read().workRoot, b);
+  const c = path.join(root, 'c');
+  await set(c);
+  assert.equal(restart().read().workRoot, c);
+  for (const [id, kind, data] of [
+    [dry, 'audio', 'source'],
+    [image, 'image', 'avatar'],
+    [imported, 'audio', 'file'],
+  ])
+    assert.equal((await readMedia(getDatabase(), c, id, kind)).toString(), data);
+});
+
+it('仅清理当前根目录内已确认的内置样音，拒绝过期清单、目录链接，保留其他文件和时间', async (t) => {
+  const { service, restart, root } = setup(t);
+  const { cachePreview, inspectLocal, clearCache } = require('../../dist/core/local-maintenance.js');
+  const { mkdirSync, writeFileSync, symlinkSync } = require('node:fs');
+  const workRoot = path.join(root, 'workspace');
+  await service.apply({ type: 'preferences', patch: { workRoot } });
+  const db = getDatabase();
+  const id = 'db38b2d5-7b90-4ed5-b457-a99bb403c6a3';
+  db.prepare(
+    "INSERT INTO voices(id,kind,name,model,remote_id,version,created_at) VALUES(?,'builtin','系统','test','builtin','1',1)"
+  ).run(id);
+  const initial = await inspectLocal(db);
+  assert.equal(initial.cacheBytes, 0);
+  await cachePreview(workRoot, id, Buffer.from('preview'));
+  const keep = path.join(workRoot, 'cache', 'foleystage', 'user.wav');
+  writeFileSync(keep, 'safe');
+  await assert.rejects(clearCache(db, initial.cacheRevision), /缓存已变化/);
+  const current = await inspectLocal(db);
+  assert.equal(current.cacheBytes, 7);
+  const result = await clearCache(db, current.cacheRevision);
+  assert.equal(result, 7);
+  assert.equal((await inspectLocal(db)).cacheBytes, 0);
+  assert.equal(readFileSync(keep, 'utf8'), 'safe');
+  const reopened = restart();
+  assert.ok((await inspectLocal(getDatabase())).cacheClearedAt > 0);
+  const other = path.join(root, 'other');
+  mkdirSync(other);
+  symlinkSync(workRoot, path.join(other, 'cache'), 'junction');
+  await assert.rejects(reopened.apply({ type: 'preferences', patch: { workRoot: other } }), /不可读写/);
+});
+
+it('更新源未配不联网，拒绝非 HTTPS 和无效响应，失败后可重试，稳定版本按数字比较', async () => {
+  const { checkUpdates } = require('../../dist/core/local-maintenance.js');
+  let count = 0;
+  const request = async (_url, options) => {
+    count++;
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal);
+    if (count === 1) throw Error('offline');
+    if (count === 2) return new Response('X'.repeat(16385));
+    return Response.json({ version: count === 3 ? 'invalid' : '1.10.0' });
+  };
+  assert.match((await checkUpdates('1.0.0', '', request)).message, /未配置更新源/);
+  assert.equal((await checkUpdates('1.0.0', 'http://invalid', request)).status, 'error');
+  assert.equal(count, 0);
+  const check = (v) => checkUpdates(v, 'https://example.test/version.json', request);
+  for (let i = 0; i < 3; i++) assert.equal((await check('1.9.0')).status, 'error');
+  assert.equal((await check('1.9.0')).status, 'available');
+  assert.equal((await check('1.10.0')).status, 'current');
+  assert.equal((await check('2.0.0')).status, 'current');
 });

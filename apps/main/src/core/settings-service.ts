@@ -13,6 +13,7 @@ import type {
   ThinkingEffort,
 } from '@foleystage/shared';
 import type { ChatConnection, SecretCodec, SpeechConnection } from '@/types';
+import { verifyWorkspace } from './local-maintenance';
 import { transaction } from './database';
 import {
   SettingsError,
@@ -135,6 +136,10 @@ export class SettingsService {
   apply(raw: unknown): Promise<SettingsSnapshot> {
     const task = this.pending.then(async () => {
       const change = parseChange(raw);
+      if (change.type === 'preferences' && change.patch.workRoot !== undefined) {
+        const nextRoot = normalizeWorkRoot(change.patch.workRoot);
+        if (nextRoot !== this.preferences().work_root) await verifyWorkspace(nextRoot);
+      }
       const key =
         change.type === 'saveSpeech'
           ? change.draft.apiKey
@@ -218,6 +223,12 @@ export class SettingsService {
         return;
       case 'preferences': {
         const p = { ...state, ...change.patch };
+        if (normalizeWorkRoot(p.workRoot) !== state.workRoot) {
+          db.prepare(
+            "INSERT OR IGNORE INTO asset_roots SELECT id,? FROM assets WHERE relative_path NOT LIKE 'builtin/%'"
+          ).run(state.workRoot);
+          db.exec('UPDATE preferences SET cache_cleared_at=NULL WHERE id=1');
+        }
         db.prepare(
           `UPDATE preferences SET work_root=?,export_format=?,loudness_target=?,with_lrc=?,skip_startup_check=? WHERE id=1`
         ).run(
