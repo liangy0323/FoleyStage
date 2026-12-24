@@ -131,6 +131,12 @@
   --shadow-page-footer: 0 -6px 16px -6px rgb(0 0 0 / 48%);
   --shadow-popover: 0 24px 56px -16px rgb(0 0 0 / 82%), 0 4px 12px -2px rgb(0 0 0 / 48%);
 
+  /* 播控硬件质感圆键 */
+  --transport-bg: linear-gradient(180deg, #343434 0%, #282828 100%);
+  --transport-border: rgb(255 255 255 / 14%);
+  --transport-fg: #ffffff;
+  --transport-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 3px 10px -4px rgb(0 0 0 / 68%);
+
   /* 语义状态色 */
   --color-success: #34d399;
   --color-success-soft: rgb(52 211 153 / 13%);
@@ -153,8 +159,11 @@
   --bg-entry: #5b5e6d1a;
   --text-entry: #cacace;
   --border-entry: rgb(255 255 255 / 56%);
+  --color-drama: #65dfce;
+  --bg-drama: rgb(45 212 191 / 10%);
   --color-novel: #b3c3ff;
   --bg-novel: rgb(138 162 255 / 14%);
+  --bg-ambient: rgb(96 165 250 / 8%);
   --bg-review: rgb(251 191 36 / 5%);
   --bg-current-line: rgb(45 212 191 / 6%);
 
@@ -173,6 +182,9 @@
   --bg-player-scrim: rgb(0 0 0 / 44%);
   --bg-player-scrim-hover: rgb(0 0 0 / 28%);
   --bg-player-progress: rgb(255 255 255 / 12%);
+  --cover-caption-gradient: linear-gradient(180deg, transparent 38%, rgb(0 0 0 / 66%));
+  --bg-cover-tag: rgb(8 13 23 / 55%);
+  --bg-cover-hover: rgb(0 0 0 / 35%);
   --border-disc-center: rgb(45 212 191 / 45%);
   --disc-ring: rgb(255 255 255 / 7%);
   --disc-line: rgb(255 255 255 / 6%);
@@ -191,6 +203,7 @@
   --heatmap-4: var(--color-primary);
 
   /* 局部内描边与导航指示器 */
+  --shadow-cover: inset 0 0 0 1px rgb(255 255 255 / 12%);
   --shadow-cell: inset 0 0 0 1px rgb(255 255 255 / 3%);
   --shadow-button-text: 0 1px 1px rgb(0 0 0 / 16%);
   --color-white: #ffffff;

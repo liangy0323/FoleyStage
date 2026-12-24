@@ -56,8 +56,8 @@ export const commandSchema = z.discriminatedUnion('type', [
       apiKey: z.string(),
       proxyUrl: z.url().nullable(),
     }),
-    kind: z.enum(['discussion', 'voice_prompt']),
-    context: z.string().max(64000),
+    kind: z.enum(['discussion', 'voice_prompt', 'cast', 'prepare']),
+    context: z.string().max(128000),
     budget: z.strictObject({
       steps: count.min(1).max(12),
       tools: count.max(16),
@@ -86,10 +86,10 @@ export const receiptSchema = z.strictObject({
 export const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('begin'), phase: z.enum(['model', 'summary']) }),
   z.strictObject({ type: z.literal('thinking') }),
-  z.strictObject({ type: z.literal('delta'), text: z.string().max(32768) }),
+  z.strictObject({ type: z.literal('delta'), text: z.string().max(131072) }),
   z.strictObject({ type: z.literal('read'), seq: count, input: readSchema }),
   z.strictObject({ type: z.literal('receipt'), receipt: receiptSchema, failed: z.boolean() }),
-  z.strictObject({ type: z.literal('complete'), text: z.string().trim().min(1).max(32768) }),
+  z.strictObject({ type: z.literal('complete'), text: z.string().trim().min(1).max(131072) }),
   z.strictObject({
     type: z.literal('error'),
     code: z.enum(['TIMEOUT', 'STOP', 'BUDGET', 'NETWORK', 'INVALID_OUTPUT', 'REPEATED_TOOL', 'AUTH', 'LIMIT']),

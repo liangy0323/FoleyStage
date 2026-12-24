@@ -1,0 +1,120 @@
+.work-space {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+
+  &__state {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-md);
+  }
+
+  &__empty {
+    flex: 1;
+  }
+
+  &__empty-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  &__bar {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  &__search {
+    margin-left: auto;
+    width: min(220px, 28%);
+  }
+
+  &__filter {
+    width: 112px;
+  }
+
+  &__panel {
+    display: grid;
+    gap: 12px;
+  }
+
+  &__episodes {
+    display: grid;
+    gap: 8px;
+  }
+
+  &__episode {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    border-radius: var(--radius-xl);
+    padding: 18px 22px;
+    width: 100%;
+    text-align: left;
+
+    b {
+      font-size: 14px;
+      min-width: 68px;
+      color: var(--text-secondary);
+    }
+
+    div {
+      min-width: 0;
+      flex: 1;
+    }
+
+    strong {
+      font-size: var(--font-size-lg);
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    p {
+      margin-top: 4px;
+      color: var(--text-secondary);
+      font-size: 13px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    small {
+      color: var(--text-secondary);
+      font-size: 13px;
+      white-space: nowrap;
+
+      &.is-ready {
+        color: var(--color-primary);
+      }
+    }
+
+    &:hover {
+      color: var(--color-primary);
+    }
+  }
+
+  &__action {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+    color: var(--text-primary);
+    font-size: 13px;
+    border-radius: 20px;
+    background: var(--bg-active);
+    padding: 8px 14px;
+    flex-shrink: 0;
+  }
+
+  &__episode:hover &__action {
+    color: var(--color-primary);
+  }
+}

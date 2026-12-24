@@ -1,0 +1,387 @@
+import { toast, useCoverImage } from '@/composables';
+import { extractWorkErrorMessage } from '@/services';
+import { useWorkbenchStore } from '@/stores';
+import type {
+  DraftCastCharacter,
+  ParsedManuscript,
+  WorkCreateController,
+  WorkCreateEntry,
+  WorkDefaultMode,
+  WorkDetail,
+} from '@/types';
+import {
+  COVER_PRESETS,
+  detectWorkDefaultMode,
+  encodeSquareCoverPng,
+  extractSuggestedWorkTitle,
+  readManuscript,
+  suggestedEpisodeTitle,
+} from '@/utils';
+
+const createOperationId = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `op-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+};
+
+/**
+ * 新建有声剧与作品内「新增单集」统一组合逻辑：
+ * - 新建作品：支持空作品创建、单集制作（可选先选角色与音色或直接制作）及整本范围本地识别；
+ * - 新增单集（带 dramaId）：在已有作品下创建下一集，首集走可选角色与音色，续集直接沿用既有阵容。
+ */
+export const useWorkCreate = (): WorkCreateController => {
+  const route = useRoute();
+  const router = useRouter();
+  const workbenchStore = useWorkbenchStore();
+  const { loadCover, isCoverLoading, cancelCover } = useCoverImage();
+
+  const existingWork = ref<WorkDetail | null>(null);
+  const isLoadingWork = ref(false);
+  const reviewingCast = ref(false);
+
+  const dramaId = computed<string>(() => (typeof route.params.dramaId === 'string' ? route.params.dramaId.trim() : ''));
+  const entry = computed<WorkCreateEntry>(() => {
+    if (dramaId.value) return '';
+    if (route.query.scope === 'book') return '整本导入';
+    if (route.query.scope === 'single') return '单集制作';
+    return '';
+  });
+
+  const title = ref('');
+  const episodeTitle = ref('');
+  const author = ref('');
+  const synopsis = ref('');
+  const raw = ref('');
+  const fileName = ref('');
+  const suggestedTitle = ref('');
+  const mode = ref<WorkDefaultMode>('adapt');
+  const split = ref(false);
+  const editingSplit = ref(false);
+  const editingMode = ref(false);
+
+  const cover = ref('');
+  const defaultCover = COVER_PRESETS[0].src;
+  const isReadingFile = ref(false);
+  const isSubmitting = ref(false);
+  const errorMessage = ref('');
+  let pendingOperationId = '';
+  let workLoadSeq = 0;
+
+  const hasText = computed<boolean>(() => raw.value.trim().length > 0);
+  const parsed = computed<ParsedManuscript>(() => readManuscript(raw.value));
+  const single = computed<boolean>(() => (existingWork.value ? hasText.value : hasText.value && !split.value));
+
+  const canCreateEmpty = computed<boolean>(
+    () =>
+      !existingWork.value &&
+      !hasText.value &&
+      !isReadingFile.value &&
+      !isSubmitting.value &&
+      !isCoverLoading.value &&
+      title.value.trim().length > 0
+  );
+
+  const canSubmitSingle = computed<boolean>(() => {
+    if (isReadingFile.value || isSubmitting.value || isCoverLoading.value || isLoadingWork.value) return false;
+    if (!hasText.value) return false;
+    if (existingWork.value) return true;
+    return single.value && title.value.trim().length > 0;
+  });
+
+  const revokeLocalBlob = (): void => {
+    if (cover.value.startsWith('blob:')) {
+      URL.revokeObjectURL(cover.value);
+    }
+  };
+
+  watch(
+    dramaId,
+    async (id) => {
+      const seq = ++workLoadSeq;
+      reviewingCast.value = false;
+      errorMessage.value = '';
+      pendingOperationId = '';
+      if (!id) {
+        existingWork.value = null;
+        isLoadingWork.value = false;
+        return;
+      }
+      isLoadingWork.value = true;
+      try {
+        const detail = await workbenchStore.getWorkDetail(id);
+        if (seq !== workLoadSeq) return;
+        existingWork.value = detail;
+        if (detail) {
+          mode.value = detail.defaultMode;
+        }
+      } catch (error) {
+        if (seq !== workLoadSeq) return;
+        existingWork.value = null;
+        errorMessage.value = extractWorkErrorMessage(error, '读取作品信息失败，请返回重试。');
+      } finally {
+        if (seq === workLoadSeq) isLoadingWork.value = false;
+      }
+    },
+    { immediate: true }
+  );
+
+  watch([title, episodeTitle, author, synopsis, cover, mode, raw], () => {
+    pendingOperationId = '';
+    if (errorMessage.value) errorMessage.value = '';
+  });
+
+  watch(entry, (nextEntry) => {
+    if (existingWork.value || !hasText.value || editingSplit.value) return;
+    split.value = nextEntry ? nextEntry === '整本导入' : parsed.value.parts.length > 1;
+  });
+
+  const handleText = (text: string, name = ''): void => {
+    raw.value = text;
+    if (name || !text.trim()) {
+      fileName.value = name;
+    }
+    if (!text.trim()) {
+      if (!existingWork.value && title.value === suggestedTitle.value) title.value = '';
+      suggestedTitle.value = '';
+      editingSplit.value = false;
+      split.value = false;
+      editingMode.value = false;
+      mode.value = existingWork.value?.defaultMode ?? 'adapt';
+      return;
+    }
+    if (!editingMode.value) {
+      mode.value = detectWorkDefaultMode(text);
+    }
+    if (existingWork.value) {
+      if (!title.value.trim()) {
+        const firstHeading = parsed.value.parts[0]?.title;
+        if (firstHeading && firstHeading !== '未命名') {
+          title.value = suggestedEpisodeTitle(firstHeading);
+        }
+      }
+      return;
+    }
+    if (!editingSplit.value) {
+      split.value = entry.value ? entry.value === '整本导入' : parsed.value.parts.length > 1;
+    }
+    if (!title.value.trim() || title.value === suggestedTitle.value) {
+      const autoTitle = extractSuggestedWorkTitle(text, fileName.value);
+      title.value = autoTitle;
+      suggestedTitle.value = autoTitle;
+    }
+  };
+
+  const handleScopeChange = (scope: 'single' | 'book'): void => {
+    split.value = scope === 'book';
+    editingSplit.value = true;
+  };
+
+  const handleModeChange = (nextMode: WorkDefaultMode): void => {
+    mode.value = nextMode;
+    editingMode.value = true;
+  };
+
+  const handleFile = async (picked?: File): Promise<void> => {
+    if (!picked || isReadingFile.value || isSubmitting.value) return;
+    if (!/\.(txt|md|markdown)$/i.test(picked.name)) {
+      toast.info('请选择 TXT 或 Markdown 文件');
+      return;
+    }
+
+    isReadingFile.value = true;
+    try {
+      const bytes = await picked.arrayBuffer();
+      const body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (!body.trim()) {
+        throw new Error('empty');
+      }
+      handleText(body, picked.name);
+    } catch {
+      toast.error('没有读到正文，请使用 UTF-8 编码的 TXT 或 Markdown 文件');
+    } finally {
+      isReadingFile.value = false;
+    }
+  };
+
+  const handleCover = (url = ''): void => {
+    cancelCover();
+    revokeLocalBlob();
+    cover.value = url;
+  };
+
+  const handleUploadCover = async (image: File): Promise<void> => {
+    const blobUrl = await loadCover(image);
+    if (!blobUrl) return;
+    handleCover(blobUrl);
+  };
+
+  const handleCancel = (): void => {
+    if (isSubmitting.value) return;
+    if (reviewingCast.value) {
+      reviewingCast.value = false;
+      return;
+    }
+    if (existingWork.value) {
+      void router.push({ name: 'drama-detail', params: { dramaId: existingWork.value.id } });
+    } else {
+      void router.push({ name: 'dramas' });
+    }
+  };
+
+  const handleCreateEmpty = async (): Promise<void> => {
+    if (!canCreateEmpty.value) return;
+    const trimmedTitle = title.value.trim();
+    if (!trimmedTitle) {
+      errorMessage.value = '请填写作品名称。';
+      return;
+    }
+
+    isSubmitting.value = true;
+    errorMessage.value = '';
+    try {
+      const coverBytes = cover.value ? await encodeSquareCoverPng(cover.value) : null;
+      if (!pendingOperationId) {
+        pendingOperationId = createOperationId();
+      }
+      const created = await workbenchStore.createWork({
+        operationId: pendingOperationId,
+        title: trimmedTitle,
+        author: author.value.trim(),
+        synopsis: synopsis.value.trim(),
+        defaultMode: mode.value,
+        cover: coverBytes,
+      });
+      pendingOperationId = '';
+      revokeLocalBlob();
+      cover.value = '';
+      toast.success(`已创建《${created.title}》`);
+      await router.replace({ name: 'drama-detail', params: { dramaId: created.id } });
+    } catch (error) {
+      errorMessage.value = extractWorkErrorMessage(error, '创建作品失败，请检查作品信息与工作目录后重试。');
+    } finally {
+      isSubmitting.value = false;
+    }
+  };
+
+  const handleOpenCastReview = (): void => {
+    if (!canSubmitSingle.value) return;
+    reviewingCast.value = true;
+  };
+
+  const handleCreateSingleEpisode = async (cast?: DraftCastCharacter[]): Promise<void> => {
+    if (!canSubmitSingle.value) return;
+
+    isSubmitting.value = true;
+    errorMessage.value = '';
+    try {
+      if (!pendingOperationId) {
+        pendingOperationId = createOperationId();
+      }
+
+      if (existingWork.value) {
+        const created = await workbenchStore.createSingleEpisode({
+          operationId: pendingOperationId,
+          workId: existingWork.value.id,
+          episodeTitle: title.value.trim(),
+          mode: mode.value,
+          manuscriptText: raw.value,
+          fileName: fileName.value,
+          cast: cast?.length ? cast : undefined,
+        });
+        pendingOperationId = '';
+        reviewingCast.value = false;
+        await router.replace({
+          name: 'episode',
+          params: { dramaId: created.workId, episodeId: created.episodeId },
+        });
+        return;
+      }
+
+      const trimmedWorkTitle = title.value.trim();
+      if (!trimmedWorkTitle) {
+        errorMessage.value = '请填写作品名称。';
+        return;
+      }
+      const coverBytes = cover.value ? await encodeSquareCoverPng(cover.value) : null;
+      const defaultEpTitle =
+        episodeTitle.value.trim() ||
+        (parsed.value.parts[0]?.title && parsed.value.parts[0].title !== '未命名'
+          ? suggestedEpisodeTitle(parsed.value.parts[0].title)
+          : trimmedWorkTitle);
+
+      const created = await workbenchStore.createSingleEpisode({
+        operationId: pendingOperationId,
+        work: {
+          title: trimmedWorkTitle,
+          author: author.value.trim(),
+          synopsis: synopsis.value.trim(),
+          defaultMode: mode.value,
+          cover: coverBytes,
+        },
+        episodeTitle: defaultEpTitle,
+        mode: mode.value,
+        manuscriptText: raw.value,
+        fileName: fileName.value,
+        cast: cast?.length ? cast : undefined,
+      });
+
+      pendingOperationId = '';
+      reviewingCast.value = false;
+      revokeLocalBlob();
+      cover.value = '';
+      await router.replace({
+        name: 'episode',
+        params: { dramaId: created.workId, episodeId: created.episodeId },
+      });
+    } catch (error) {
+      errorMessage.value = extractWorkErrorMessage(error, '保存单集原稿失败，请检查内容与工作目录后重试。');
+      toast.error(errorMessage.value);
+    } finally {
+      isSubmitting.value = false;
+    }
+  };
+
+  if (getCurrentInstance()) {
+    onBeforeUnmount(() => {
+      cancelCover();
+      revokeLocalBlob();
+    });
+  }
+
+  return {
+    existingWork,
+    isLoadingWork,
+    reviewingCast,
+    entry,
+    title,
+    episodeTitle,
+    author,
+    synopsis,
+    raw,
+    fileName,
+    mode,
+    split,
+    parsed,
+    hasText,
+    single,
+    cover,
+    defaultCover,
+    isCoverLoading,
+    isReadingFile,
+    isSubmitting,
+    canCreateEmpty,
+    canSubmitSingle,
+    errorMessage,
+    handleText,
+    handleScopeChange,
+    handleModeChange,
+    handleFile,
+    handleCover,
+    handleUploadCover,
+    handleCancel,
+    handleCreateEmpty,
+    handleOpenCastReview,
+    handleCreateSingleEpisode,
+  };
+};

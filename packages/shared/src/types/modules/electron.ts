@@ -24,6 +24,33 @@ export type AppChannel = 'app:get-info';
 export type FileChannel = 'file:pick-open' | 'file:pick-directory' | 'file:pick-save' | 'file:reveal-in-folder';
 
 /**
+ * 作品列表、创建、编辑、永久删除及作品内角色与音色绑定 IPC 通道。
+ */
+export type WorksChannel =
+  | 'works:list'
+  | 'works:get'
+  | 'works:create'
+  | 'works:update'
+  | 'works:delete'
+  | 'works:save-character'
+  | 'works:bind-character-voice'
+  | 'works:delete-character';
+
+/**
+ * 单集创建、选角提取、五步准备与导演台核对 IPC 通道。
+ */
+export type EpisodesChannel =
+  | 'episodes:create-single'
+  | 'episodes:get'
+  | 'episodes:extract-cast'
+  | 'episodes:prepare'
+  | 'episodes:stop-prepare'
+  | 'episodes:prepare-progress'
+  | 'episodes:update-line'
+  | 'episodes:batch-assign'
+  | 'episodes:precheck-generate';
+
+/**
  * 主进程与安全桥接层约定的全部通道。
  */
 export type IpcChannel =
@@ -38,6 +65,8 @@ export type IpcChannel =
   | 'library:stats'
   | 'library:works'
   | 'library:activity'
+  | WorksChannel
+  | EpisodesChannel
   | 'speech:builtins'
   | 'speech:plan'
   | 'speech:confirm'
@@ -328,6 +357,10 @@ export interface IpcBridge {
   agent: import('./agent').AgentAPI;
   /** 千问语音使用单独的授权与回执通道。 */
   library: import('./library').LibraryAPI;
+  /** 作品列表、空作品创建、编辑与永久删除。 */
+  works: import('./works').WorksAPI;
+  /** 单集创建、五步准备与导演台剧本核对。 */
+  episodes: import('./episodes').EpisodesAPI;
   speech: import('./speech').SpeechAPI;
   /**
    * 本机模型、语音和应用偏好。

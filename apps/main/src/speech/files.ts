@@ -169,7 +169,15 @@ const locate = async (root: string, relative: string, create = false) => {
   return within(base, path.join(dir, path.basename(relative)));
 };
 const mediaLimit = (kind: 'image' | 'audio', relative: string) =>
-  kind === 'image' ? 256 * 1024 : (relative.startsWith('imports/') ? 128 : 32) * 1024 * 1024;
+  kind === 'image'
+    ? (relative.startsWith('projects/covers/') || relative.startsWith('projects/avatars/') ? 512 : 256) * 1024
+    : (relative.startsWith('imports/') ? 128 : 32) * 1024 * 1024;
+
+const assetRootOf = (db: DatabaseSync, id: string, fallback: string): string => {
+  const hasTable = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='asset_roots'").get();
+  if (!hasTable) return fallback;
+  return String(db.prepare('SELECT work_root FROM asset_roots WHERE asset_id=?').get(id)?.work_root ?? fallback);
+};
 
 export const readAudio = (db: DatabaseSync, root: string, id: string): Promise<Buffer> =>
   readMedia(db, root, id, 'audio');
@@ -185,10 +193,7 @@ export const readMedia = async (
   const file =
     id.startsWith('builtin:') && relative.startsWith('builtin/')
       ? await locate(builtinRoot, relative.slice('builtin/'.length))
-      : await locate(
-          String(db.prepare('SELECT work_root FROM asset_roots WHERE asset_id=?').get(id)?.work_root ?? root),
-          relative
-        );
+      : await locate(assetRootOf(db, id, root), relative);
   const info = await stat(file);
   if (!info.isFile() || info.size > mediaLimit(kind, relative)) throw new SpeechError('音频文件不可用。');
   const data = await readFile(file);
@@ -207,6 +212,40 @@ export const storeAudio = async (
 
 export const storeAvatar = (db: DatabaseSync, root: string, data: Buffer): Promise<string> =>
   storeMedia(db, root, 'voices/avatars', data, 'png', 'image');
+
+/**
+ * 将作品封面原子落盘至受管目录并按内容摘要去重登记到 assets(kind='image')。
+ */
+export const storeCover = (
+  db: DatabaseSync,
+  root: string,
+  data: Buffer,
+  ext: 'png' | 'jpg' | 'webp'
+): Promise<string> => storeMedia(db, root, 'projects/covers', data, ext, 'image');
+
+/**
+ * 将角色自定义头像原子落盘至受管目录并按内容摘要去重登记到 assets(kind='image')。
+ */
+export const storeCharacterAvatar = (
+  db: DatabaseSync,
+  root: string,
+  data: Buffer,
+  ext: 'png' | 'jpg' | 'webp'
+): Promise<string> => storeMedia(db, root, 'projects/avatars', data, ext, 'image');
+
+/**
+ * 在校验目标文件位于受管工作目录内部后安全删除孤立资产文件，文件已不存在时忽略。
+ */
+export const unlinkManagedFile = async (root: string, relative: string): Promise<void> => {
+  try {
+    const file = await locate(root, relative, false);
+    await unlink(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return;
+    throw error;
+  }
+};
 
 const storeMedia = async (
   db: DatabaseSync,

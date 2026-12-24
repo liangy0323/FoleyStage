@@ -1,5 +1,6 @@
 export * from './modules/assets';
 export * from './modules/audio-recorder';
+export * from './modules/episodes';
 export * from './modules/render';
 export * from './modules/router';
 export * from './modules/settings';
@@ -7,3 +8,4 @@ export * from './modules/ui';
 export * from './modules/ui-composables';
 export * from './modules/voice';
 export * from './modules/workbench';
+export * from './modules/works';

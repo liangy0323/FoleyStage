@@ -9,7 +9,7 @@ import { handleRendererRequest } from '../renderer';
 /**
  * 绑定到发起请求的工作台顶层文档。刷新、关闭或退出时撤销这份文档的所有执行权限。
  */
-export const registerAgentHandlers = (settings: SettingsService): void => {
+export const registerAgentHandlers = (settings: SettingsService): { stopByWork: (workId: string) => void } => {
   const sessions = new Map<BrowserWindow, AgentService>();
   const session = (win: BrowserWindow) => {
     const existing = sessions.get(win);
@@ -67,4 +67,12 @@ export const registerAgentHandlers = (settings: SettingsService): void => {
   app.on('before-quit', () => {
     for (const agent of sessions.values()) agent.dispose();
   });
+
+  return {
+    stopByWork(workId: string): void {
+      for (const agent of sessions.values()) {
+        agent.stopByWork(workId);
+      }
+    },
+  };
 };

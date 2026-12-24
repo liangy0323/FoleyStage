@@ -1,12 +1,22 @@
-import { getWorkbenchService } from '@/services';
+import { getEpisodesService, getWorkbenchService, getWorksService } from '@/services';
 import type {
+  BindCharacterVoiceInput,
+  CreateSingleEpisodeInput,
+  CreateSingleEpisodeResult,
+  CreateWorkInput,
   CreationActivityEvent,
+  DeleteCharacterInput,
+  SaveCharacterInput,
   StudioStatsSnapshot,
+  UpdateWorkInput,
   WorkbenchDramaSummary,
   WorkbenchEpisodeSummary,
   WorkbenchSectionState,
+  WorkDetail,
 } from '@/types';
 import { aggregateDailyActivity, buildRecentEpisodes, recentWorks } from '@/utils';
+
+import { useVoiceLibraryStore } from './voice-library';
 
 const createSectionState = (): WorkbenchSectionState => ({
   status: 'idle',
@@ -127,6 +137,71 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     };
   };
 
+  const syncVoiceBindingsIfLoaded = async (): Promise<void> => {
+    const voiceStore = useVoiceLibraryStore();
+    if (voiceStore.ready) {
+      await voiceStore.loadCatalog();
+    }
+  };
+
+  /**
+   * 写入类操作成功后统一刷新共享作品列表与统计（删除同步刷新创作足迹），
+   * 确保工作台、侧栏、有声剧列表与作品空间始终读取同一份真实持久化状态。
+   */
+  const syncAfterWorkMutation = async (includeActivity = false, syncVoices = false): Promise<void> => {
+    const tasks: Promise<void>[] = [loadWorks(), loadStats()];
+    if (includeActivity) tasks.push(loadActivity());
+    if (syncVoices) tasks.push(syncVoiceBindingsIfLoaded());
+    await Promise.all(tasks);
+  };
+
+  const getWorkDetail = async (id: string): Promise<WorkDetail | null> => getWorksService().get(id);
+
+  const createWork = async (input: CreateWorkInput): Promise<WorkDetail> => {
+    const created = await getWorksService().create(input);
+    await syncAfterWorkMutation(false, false);
+    return created;
+  };
+
+  const updateWork = async (input: UpdateWorkInput): Promise<WorkDetail> => {
+    const updated = await getWorksService().update(input);
+    await syncAfterWorkMutation(false, true);
+    return updated;
+  };
+
+  const deleteWork = async (id: string): Promise<void> => {
+    await getWorksService().delete(id);
+    await syncAfterWorkMutation(true, true);
+  };
+
+  const saveCharacter = async (input: SaveCharacterInput): Promise<WorkDetail> => {
+    const updated = await getWorksService().saveCharacter(input);
+    await syncAfterWorkMutation(false, true);
+    return updated;
+  };
+
+  const bindCharacterVoice = async (input: BindCharacterVoiceInput): Promise<WorkDetail> => {
+    const updated = await getWorksService().bindCharacterVoice(input);
+    await syncAfterWorkMutation(false, true);
+    return updated;
+  };
+
+  const deleteCharacter = async (input: DeleteCharacterInput): Promise<WorkDetail> => {
+    const updated = await getWorksService().deleteCharacter(input);
+    await syncAfterWorkMutation(false, true);
+    return updated;
+  };
+
+  const createSingleEpisode = async (input: CreateSingleEpisodeInput): Promise<CreateSingleEpisodeResult> => {
+    const created = await getEpisodesService().createSingle(input);
+    await syncAfterWorkMutation(false, true);
+    return created;
+  };
+
+  const syncAfterEpisodeChange = async (includeActivity = true, syncVoices = false): Promise<void> => {
+    await syncAfterWorkMutation(includeActivity, syncVoices);
+  };
+
   const resetWorkbench = (): void => {
     worksRequestSeq += 1;
     statsRequestSeq += 1;
@@ -161,6 +236,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     ensureLoaded,
     findDramaById,
     findEpisodeById,
+    getWorkDetail,
+    createWork,
+    updateWork,
+    deleteWork,
+    saveCharacter,
+    bindCharacterVoice,
+    deleteCharacter,
+    createSingleEpisode,
+    syncAfterEpisodeChange,
     syncVoiceCount,
     syncAssetCounts,
     resetWorkbench,

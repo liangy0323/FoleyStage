@@ -36,6 +36,37 @@ const bridge: IpcBridge = {
     works: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_WORKS),
     activity: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ACTIVITY),
   },
+  works: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.WORKS_LIST),
+    get: (id) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_GET, id),
+    create: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_CREATE, input),
+    update: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_UPDATE, input),
+    delete: (id) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_DELETE, id),
+    saveCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_SAVE_CHARACTER, input),
+    bindCharacterVoice: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_BIND_CHARACTER_VOICE, input),
+    deleteCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_DELETE_CHARACTER, input),
+  },
+  episodes: {
+    createSingle: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CREATE_SINGLE, input),
+    get: (workId, episodeId) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_GET, workId, episodeId),
+    extractCast: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_EXTRACT_CAST, input),
+    prepare: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PREPARE, input),
+    stopPrepare: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_STOP_PREPARE, input),
+    onPrepareProgress: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        progress: import('@foleystage/shared').EpisodePrepareProgress
+      ) => listener(progress);
+      ipcRenderer.on(IPC_CHANNELS.EPISODES_PREPARE_PROGRESS, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.EPISODES_PREPARE_PROGRESS, handler);
+      };
+    },
+    updateLine: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_UPDATE_LINE, input),
+    batchAssignSpeaker: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_BATCH_ASSIGN, input),
+    precheckGenerate: (workId, episodeId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PRECHECK_GENERATE, workId, episodeId),
+  },
   speech: {
     builtins: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_BUILTINS, ...args),
     plan: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_PLAN, ...args),

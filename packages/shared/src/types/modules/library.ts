@@ -68,22 +68,6 @@ export interface LibraryAPI {
   }>;
   assets: () => Promise<LibraryItem[]>;
   stats: () => Promise<{ dramaCount: number; voiceCount: number; sfxCount: number; bgmCount: number }>;
-  works: () => Promise<
-    {
-      id: string;
-      title: string;
-      createdAtMs: number;
-      updatedAtMs: number;
-      lastEditedEpisodeId?: string;
-      episodes: {
-        id: string;
-        title: string;
-        index: number;
-        editedAtMs?: number;
-        planned: boolean;
-        durationText: string;
-      }[];
-    }[]
-  >;
+  works: () => Promise<import('./works').WorkSummary[]>;
   activity: () => Promise<{ dateKey: string; dramaId: string; episodeId: string; kind: 'writing' | 'producing' }[]>;
 }

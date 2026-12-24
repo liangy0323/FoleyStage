@@ -1,0 +1,28 @@
+@use '../../../assets/styles/modules/drama' as drama;
+
+.drama-actions {
+  position: relative;
+  z-index: 1;
+
+  &__more {
+    transform: rotate(90deg);
+  }
+
+  &__menu {
+    @include drama.menu;
+  }
+
+  &__delete {
+    color: var(--color-danger);
+  }
+
+  &__rename {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  &__error {
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+  }
+}

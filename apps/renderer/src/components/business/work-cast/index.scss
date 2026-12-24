@@ -1,0 +1,57 @@
+.work-cast {
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-md);
+
+    p {
+      flex: 1;
+    }
+  }
+
+  &__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(292px, 100%), 1fr));
+    gap: 14px;
+    margin-top: 18px;
+  }
+
+  &__avatar {
+    width: 46px;
+  }
+
+  &__form {
+    display: grid;
+    gap: 18px;
+
+    label {
+      display: grid;
+      gap: 8px;
+    }
+  }
+
+  &__error {
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+  }
+
+  &__footer {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: 10px;
+  }
+
+  &__footer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  &__delete {
+    color: var(--color-danger);
+  }
+}

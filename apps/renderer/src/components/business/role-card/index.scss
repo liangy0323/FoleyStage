@@ -1,0 +1,147 @@
+.role-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px;
+
+  &__head,
+  &__profile,
+  &__name,
+  &__voice {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  &__profile {
+    flex: 1;
+    gap: 14px;
+    text-align: left;
+    border-radius: var(--radius-lg);
+  }
+
+  &__cover {
+    --poster-radius: var(--radius-lg);
+    width: var(--role-cover-size, 56px);
+    flex: none;
+  }
+
+  &__body {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  &__name {
+    gap: 8px;
+
+    strong {
+      font-size: var(--font-size-lg);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    small {
+      flex: none;
+      font-size: var(--font-size-xs);
+      line-height: 1.4;
+      padding: 1px 6px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border-radius: var(--radius-tag);
+    }
+  }
+
+  &__pencil {
+    flex: none;
+    color: var(--text-muted);
+  }
+
+  &__profile:is(:hover, :focus-visible) &__pencil {
+    color: var(--color-primary);
+  }
+
+  &__description,
+  &__source span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-md);
+    line-height: 1.6;
+    color: var(--text-secondary);
+  }
+
+  &__check {
+    display: grid;
+    place-items: center;
+    align-self: flex-start;
+    padding: 8px;
+    margin: -6px -6px 0 4px;
+    cursor: pointer;
+  }
+
+  &__source {
+    padding-left: 12px;
+    margin: 0;
+    border-left: 2px solid var(--color-primary-border);
+  }
+
+  &__tools {
+    margin-top: auto;
+    display: flex;
+    gap: 10px;
+  }
+
+  &__voice {
+    flex: 1;
+    justify-content: center;
+    border-radius: var(--radius-md);
+    gap: 9px;
+    padding: 10px 12px;
+    color: var(--text-secondary);
+    background: var(--bg-field);
+    font-size: var(--font-size-md);
+    transition:
+      color var(--duration-fast),
+      background-color var(--duration-fast);
+
+    span {
+      flex: 1;
+      text-align: left;
+    }
+
+    &.has-voice {
+      color: var(--color-primary);
+      background: var(--color-primary-soft);
+    }
+
+    &.has-voice + button {
+      flex: none;
+    }
+
+    &:enabled:is(:hover, :focus-visible) {
+      background-color: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+  }
+
+  &__name strong,
+  &__voice span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &.is-muted &__profile,
+  &.is-muted &__source {
+    opacity: 0.55;
+  }
+}

@@ -1,0 +1,119 @@
+.studio-progress {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px;
+  background: var(--bg-editor);
+
+  &__body {
+    width: min(400px, 100%);
+    min-width: 0;
+    text-align: center;
+  }
+
+  &__ball {
+    position: relative;
+    width: clamp(120px, 28vh, 260px);
+    aspect-ratio: 1;
+    margin: 0 auto;
+  }
+
+  h2 {
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  p {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    margin: 6px 0 24px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-md);
+  }
+
+  ol {
+    list-style: none;
+    border-top: 1px solid var(--border-default);
+    padding: 14px 4px;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 36px;
+    color: var(--text-muted);
+    font-size: var(--font-size-base);
+
+    &.is-active {
+      color: var(--color-primary);
+      font-weight: 600;
+    }
+
+    &.is-done {
+      color: var(--text-secondary);
+    }
+
+    svg {
+      color: var(--color-primary);
+    }
+  }
+
+  &__pending {
+    width: 12px;
+    height: 12px;
+    margin: 2px;
+    border-radius: 50%;
+    border: 1px solid var(--border-default);
+  }
+
+  &__notice {
+    margin: 6px 0 16px;
+    padding: 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-warning-border);
+    background: var(--color-warning-soft);
+    text-align: left;
+
+    p {
+      margin: 0 0 12px;
+      white-space: normal;
+      overflow: visible;
+      color: var(--text-primary);
+      line-height: 1.6;
+    }
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  &__notice &__actions {
+    justify-content: flex-start;
+    margin-bottom: 0;
+  }
+
+  small {
+    margin-left: auto;
+    font-size: var(--font-size-xs);
+  }
+
+  footer {
+    display: flex;
+    justify-content: space-between;
+    padding: 12px 4px;
+    border-top: 1px solid var(--border-default);
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+  }
+}

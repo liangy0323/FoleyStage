@@ -195,7 +195,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
 
   if (getCurrentInstance()) {
     onMounted(() => {
-      void voiceStore.ensureLoaded();
+      void voiceStore.loadCatalog();
     });
   }
 

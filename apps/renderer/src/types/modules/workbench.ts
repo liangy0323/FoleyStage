@@ -89,6 +89,31 @@ export interface WorkbenchEpisodeSummary {
    * 该集最近一次实际编辑的完整毫秒时间戳
    */
   editedAtMs?: number;
+
+  /**
+   * 当前已发布的剧本版本（未准备完成时为 null）
+   */
+  scriptRev?: number | null;
+
+  /**
+   * 当前已发布的混音版本（未生成混音时为 null）
+   */
+  mixRev?: number | null;
+
+  /**
+   * 单集制作状态：planned 未开始，draft 待配音，ready 已生成，changed 待更新
+   */
+  status?: 'planned' | 'draft' | 'ready' | 'changed';
+
+  /**
+   * 本集原稿字数
+   */
+  charCount?: number;
+
+  /**
+   * 本集原稿开头摘要
+   */
+  excerpt?: string;
 }
 
 /**
@@ -106,9 +131,54 @@ export interface WorkbenchDramaSummary {
   title: string;
 
   /**
+   * 原作者署名（选填）
+   */
+  author?: string;
+
+  /**
+   * 作品简介（选填）
+   */
+  synopsis?: string;
+
+  /**
+   * 作品来源标识
+   */
+  origin?: import('@foleystage/shared').WorkOrigin;
+
+  /**
+   * 默认制作方式
+   */
+  defaultMode?: import('@foleystage/shared').WorkDefaultMode;
+
+  /**
    * 自定义封面地址，缺省时按作品标识映射固定默认封面
    */
   coverUrl?: string;
+
+  /**
+   * 是否已设置自定义封面（用于更多菜单显示恢复默认封面）
+   */
+  hasCustomCover?: boolean;
+
+  /**
+   * 当前故事档案版本号（空作品初始为 0）
+   */
+  bookRev?: number;
+
+  /**
+   * 本剧角色总数（含唯一旁白）
+   */
+  characterCount?: number;
+
+  /**
+   * 本剧有效单集总数
+   */
+  episodeCount?: number;
+
+  /**
+   * 是否存在待确认分集的整本原稿
+   */
+  hasPendingManuscript?: boolean;
 
   /**
    * 作品创建毫秒时间戳

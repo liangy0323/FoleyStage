@@ -10,7 +10,10 @@ import type { AgentTask } from '@/types';
  * 主进程负责生命周期、步骤入库和工具授权。每次执行懒启动独立进程，停止后旧进程无写入权。
  */
 export class AgentService {
-  private jobs = new Map<string, { hash: string; attempt: number; stop: () => void; result: Promise<AgentResult> }>();
+  private jobs = new Map<
+    string,
+    { hash: string; attempt: number; workId?: string; stop: () => void; result: Promise<AgentResult> }
+  >();
   private temporary = new Map<string, { hash: string; result: AgentResult }>();
   constructor(
     private db: DatabaseSync,
@@ -18,13 +21,19 @@ export class AgentService {
     private launch: () => Electron.UtilityProcess
   ) {}
 
-  stop(input: unknown) {
+  stop(input: unknown): boolean {
     const parsed = refSchema.safeParse(input);
     if (!parsed.success) return false;
     const job = this.jobs.get(parsed.data.operationId);
     if (!job || job.attempt !== parsed.data.attempt) return false;
     job.stop();
     return true;
+  }
+
+  stopByWork(workId: string): void {
+    for (const job of this.jobs.values()) {
+      if (job.workId === workId) job.stop();
+    }
   }
 
   dispose() {
@@ -122,7 +131,13 @@ export class AgentService {
       resolve(result);
       progress(state === 'succeeded' ? 'succeeded' : state === 'cancelled' ? 'cancelled' : 'failed');
     };
-    this.jobs.set(id, { hash, result: promise, attempt: ledger.attempt, stop: () => finish('cancelled', 'STOP') });
+    this.jobs.set(id, {
+      hash,
+      result: promise,
+      attempt: ledger.attempt,
+      workId: 'workId' in input ? input.workId : undefined,
+      stop: () => finish('cancelled', 'STOP'),
+    });
     const fail = (code: string) =>
       finish(
         code === 'STALE'

@@ -6,6 +6,7 @@ import type { LibraryAPI, LibraryItem, SavedVoice } from '@foleystage/shared';
 import { readStudioCounts } from './workspace-repository';
 import { readBuiltinCatalog } from './builtin-library';
 import { transaction } from './database';
+import { listWorks } from './works';
 
 export const createLibrary = (db: DatabaseSync): LibraryAPI => ({
   ...libraryManagement(db),
@@ -141,34 +142,6 @@ export const createLibrary = (db: DatabaseSync): LibraryAPI => ({
       }));
   },
   async works() {
-    const episodes = db.prepare(`SELECT e.id,e.title,e.number,e.last_edited_at,m.duration_ms
- FROM episodes e LEFT JOIN mixes m ON m.work_id=e.work_id AND m.episode_id=e.id AND m.rev=e.mix_rev
- WHERE e.archived_at IS NULL AND e.work_id=? ORDER BY e.last_edited_at DESC,e.number`);
-    return db
-      .prepare('SELECT id,title,created_at,updated_at FROM works ORDER BY updated_at DESC,id')
-      .all()
-      .map((w) => {
-        const list = episodes.all(w.id).map((ep) => {
-          const sec = Math.floor(Number(ep.duration_ms) / 1000);
-          return {
-            id: String(ep.id),
-            title: String(ep.title),
-            index: Number(ep.number),
-            planned: ep.last_edited_at === null,
-            editedAtMs: ep.last_edited_at === null ? undefined : Number(ep.last_edited_at),
-            durationText: ep.duration_ms
-              ? [Math.floor(sec / 60), sec % 60].map((n) => String(n).padStart(2, '0')).join(':')
-              : '',
-          };
-        });
-        return {
-          id: String(w.id),
-          title: String(w.title),
-          createdAtMs: Number(w.created_at),
-          updatedAtMs: Number(w.updated_at),
-          episodes: list,
-          lastEditedEpisodeId: list.find((ep) => !ep.planned)?.id,
-        };
-      });
+    return listWorks(db);
   },
 });
