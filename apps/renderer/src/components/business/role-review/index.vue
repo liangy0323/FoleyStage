@@ -159,6 +159,7 @@ import { getEpisodesService } from '@/services';
 import { useAppStore, useSettingsStore, useVoiceLibraryStore } from '@/stores';
 import type {
   DraftCastCharacter,
+  RoleReviewCandidate,
   SegmentedOption,
   VoiceActorOption,
   WorkCharacterSummary,
@@ -166,17 +167,13 @@ import type {
 } from '@/types';
 import { rolePortraits } from '@/utils';
 
-interface ReviewCandidate {
-  role: WorkCharacterSummary;
-  evidence: string;
-  selected: boolean;
-}
-
 interface Props {
   workId?: string;
   title: string;
   mode: WorkDefaultMode;
-  excerpt: string;
+  excerpt?: string;
+  excerpts?: string[];
+  outlineMd?: string;
   existing?: WorkCharacterSummary[];
   scope: string;
   action: string;
@@ -184,17 +181,22 @@ interface Props {
   submitting?: boolean;
 }
 
+interface Emits {
+  back: [];
+  confirm: [cast: DraftCastCharacter[]];
+}
+
 const props = withDefaults(defineProps<Props>(), {
   workId: '',
+  excerpt: '',
+  excerpts: () => [],
+  outlineMd: '',
   existing: () => [],
   retry: false,
   submitting: false,
 });
 
-const emits = defineEmits<{
-  back: [];
-  confirm: [cast: DraftCastCharacter[]];
-}>();
+const emits = defineEmits<Emits>();
 
 const appStore = useAppStore();
 const settingsStore = useSettingsStore();
@@ -217,7 +219,7 @@ const narrator = ref<WorkCharacterSummary>({
   voiceSource: existingNarrator.value?.voiceSource ?? null,
 });
 
-const candidates = ref<ReviewCandidate[]>([]);
+const candidates = ref<RoleReviewCandidate[]>([]);
 const extractStatus = ref<'idle' | 'loading' | 'ready' | 'config' | 'error'>('idle');
 const extractMessage = ref('');
 const edit = ref<WorkCharacterSummary | null>(null);
@@ -254,6 +256,12 @@ const runExtract = async (): Promise<void> => {
   extractMessage.value = '';
   try {
     const activeModel = settingsStore.activeModel;
+    const sampledExcerpts =
+      props.excerpts.length > 0
+        ? props.excerpts.slice(0, 3).map((item) => item.slice(0, 4000))
+        : props.excerpt
+          ? [props.excerpt.slice(0, 4000)]
+          : [];
     const result = await getEpisodesService().extractCast({
       operationId:
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -262,7 +270,9 @@ const runExtract = async (): Promise<void> => {
       workId: props.workId || undefined,
       workTitle: props.title || '未命名作品',
       mode: props.mode,
-      excerpt: props.excerpt.slice(0, 4000),
+      excerpt: sampledExcerpts[0],
+      excerpts: sampledExcerpts,
+      ...(props.outlineMd ? { outlineMd: props.outlineMd } : {}),
       providerId: activeModel?.id,
       model: activeModel?.model,
       effort: activeModel?.effort ?? null,
@@ -283,7 +293,7 @@ const runExtract = async (): Promise<void> => {
       ...props.existing.map((c) => c.name),
       ...candidates.value.map((c) => c.role.name),
     ]);
-    const extracted: ReviewCandidate[] = [];
+    const extracted: RoleReviewCandidate[] = [];
     for (const item of result.candidates) {
       if (existingNames.has(item.name)) continue;
       existingNames.add(item.name);
@@ -401,17 +411,21 @@ const handleBindVoice = (characterId: string, voice: VoiceActorOption): void => 
 };
 
 const handleConfirm = (): void => {
-  const draftCast: DraftCastCharacter[] = selectedRoles.value.map((role) => ({
-    id: role.id.startsWith('draft-') ? undefined : role.id,
-    name: role.name,
-    roleType: role.roleType,
-    storyProfile: role.storyProfile,
-    aliases: role.aliases,
-    gender: role.gender,
-    ageBand: role.ageBand,
-    voiceId: role.voiceId,
-    evidence: candidates.value.find((item) => item.role.id === role.id)?.evidence || undefined,
-  }));
+  const draftCast: DraftCastCharacter[] = selectedRoles.value.map((role) => {
+    const evidence = candidates.value.find((item) => item.role.id === role.id)?.evidence?.trim();
+    const aliases = Array.from(role.aliases ?? [], (alias) => String(alias).trim()).filter(Boolean);
+    return {
+      ...(role.id.startsWith('draft-') ? {} : { id: role.id }),
+      name: role.name,
+      roleType: role.roleType,
+      storyProfile: role.storyProfile,
+      ...(aliases.length ? { aliases } : {}),
+      gender: role.gender ?? null,
+      ageBand: role.ageBand ?? null,
+      voiceId: role.voiceId ?? null,
+      ...(evidence ? { evidence } : {}),
+    };
+  });
   emits('confirm', draftCast);
 };
 

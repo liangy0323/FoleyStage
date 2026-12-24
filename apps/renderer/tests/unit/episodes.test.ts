@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from '@rstest/core';
 import { createPinia, setActivePinia } from 'pinia';
-import { defineComponent, h, nextTick } from 'vue';
+import { createRenderer, defineComponent, h, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import {
@@ -18,8 +18,8 @@ import type {
   CreateSingleEpisodeResult,
   EpisodesService,
   EpisodeStudioDetail,
-  WorkbenchDramaSummary,
   WorkDetail,
+  WorkSummary,
 } from '@/types';
 import { useEpisodeStudio } from '@/views/episode-studio/composables/use-episode-studio';
 
@@ -36,7 +36,7 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
 
   it('创建单集与补第二集后：作品总数恒为 1，最近创作从「进入作品」切换为指向最新编辑集的「继续制作」', async () => {
     const demoWorks = createDemoWorksService({ initialWorks: [] });
-    const episodesByWork = new Map<string, WorkbenchDramaSummary['episodes']>();
+    const episodesByWork = new Map<string, WorkSummary['episodes']>();
     let seq = 0;
 
     const listWorks = async () => {
@@ -125,6 +125,79 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       },
       async precheckGenerate() {
         return { ok: false, voiceRequests: 0, firstIssueLineId: null, issues: [] };
+      },
+      async directorDiscuss() {
+        return {
+          state: 'failed',
+          code: 'CONFIG',
+          message: '未配置模型',
+          usage: { knownTokens: 0, missing: 0, calls: 0, tools: 0 },
+        };
+      },
+      async directorStop() {
+        return false;
+      },
+      onDirectorProgress() {
+        return () => {};
+      },
+      async directorAccept() {
+        throw new Error('not used');
+      },
+      async directorUndo() {
+        throw new Error('not used');
+      },
+      async saveSoundCue() {
+        throw new Error('not used');
+      },
+      async removeSoundCue() {
+        throw new Error('not used');
+      },
+      async toggleSegmentBreak() {
+        throw new Error('not used');
+      },
+      async updateSegmentSound() {
+        throw new Error('not used');
+      },
+      async planSegmentTrial() {
+        return { ok: false, code: 'CONFIG', message: '未配置', issues: ['未配置'] };
+      },
+      async confirmSegmentTrial() {
+        return { state: 'failed', code: 'CONFIG', message: '未配置', providerRequestId: null };
+      },
+      async cancelTrialQuote() {
+        return false;
+      },
+      async readSegmentAudio() {
+        return new Uint8Array();
+      },
+      async skipPendingCues() {
+        throw new Error('not used');
+      },
+      async planEpisodeProduce() {
+        return { ok: false, code: 'CONFIG', message: '未配置', firstIssueLineId: null, issues: ['未配置'] };
+      },
+      async confirmEpisodeProduce() {
+        return {
+          state: 'failed',
+          code: 'CONFIG',
+          message: '未配置',
+          completedSegments: 0,
+          totalSegments: 0,
+          providerRequestId: null,
+          detail: null,
+        };
+      },
+      async cancelProduceQuote() {
+        return false;
+      },
+      onProduceProgress() {
+        return () => {};
+      },
+      async readMixAudio() {
+        return new Uint8Array();
+      },
+      async exportMix() {
+        throw new Error('not used');
       },
     });
 
@@ -317,10 +390,15 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
           sceneSound: null,
           lockedBefore: false,
           estimatedMs: 9000,
+          recording: null,
         },
       ],
       soundCues: [],
+      directorMessages: [],
       pendingPrepareRun: null,
+      mixes: [],
+      exports: [],
+      canRemixOnly: false,
       ...overrides,
     });
 
@@ -370,6 +448,131 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
           issues: [{ kind: 'delivery', lineId: 'L2', lineIndex: 1, characterId: 'lin', message: '缺指导' }],
         };
       },
+      async directorDiscuss(input) {
+        const now = Date.now();
+        const isPropose = input.request.includes('调整');
+        const targetId = input.selectedLineIds[0] ?? 'L3';
+        return {
+          state: 'succeeded',
+          authorMessage: { id: `m-a-${now}`, speaker: 'author', body: input.request, createdAtMs: now },
+          assistantMessage: {
+            id: `m-d-${now}`,
+            speaker: 'assistant',
+            body: isPropose ? '已给出局部演法提案。' : '这里先讨论周远为什么停顿，不动正式剧本。',
+            createdAtMs: now + 1,
+          },
+          proposal: isPropose
+            ? {
+                id: input.operationId,
+                baseScriptRev: input.baseScriptRev,
+                kind: 'delivery',
+                reason: '收紧追问节奏，避免提前暴露情绪',
+                warning: null,
+                changes: [
+                  {
+                    lineId: targetId,
+                    linePosition: targetId === 'L2' ? 2 : 3,
+                    speakerName: '林夏',
+                    previousDirection: currentDetail.lines.find((l) => l.id === targetId)?.direction ?? null,
+                    direction: '停半拍后低声追问，重音落在“躲”字',
+                    overwritesManual: Boolean(
+                      currentDetail.lines.find((l) => l.id === targetId)?.manualFields.includes('direction')
+                    ),
+                  },
+                ],
+                affectedLineIds: [targetId],
+                rerecordSegmentIds: ['seg-1'],
+                conflicts: [],
+              }
+            : null,
+          usage: { knownTokens: 80, missing: 0, calls: 1, tools: 0 },
+        };
+      },
+      async directorStop() {
+        return true;
+      },
+      onDirectorProgress() {
+        return () => {};
+      },
+      async directorAccept(input) {
+        if (currentDetail.episode.scriptRev !== input.baseScriptRev) {
+          throw new Error('本集剧本已更新，旧提案不能覆盖最新修改');
+        }
+        const prevRev = currentDetail.episode.scriptRev ?? 1;
+        const patchMap = new Map(input.changes.map((c) => [c.lineId, c]));
+        currentDetail = {
+          ...currentDetail,
+          episode: { ...currentDetail.episode, scriptRev: prevRev + 1 },
+          lines: currentDetail.lines.map((line) => {
+            const p = patchMap.get(line.id);
+            return p ? { ...line, direction: p.direction, manualFields: [] } : line;
+          }),
+        };
+        return { detail: structuredClone(currentDetail), previousScriptRev: prevRev };
+      },
+      async directorUndo(input) {
+        currentDetail = {
+          ...currentDetail,
+          episode: { ...currentDetail.episode, scriptRev: input.currentScriptRev + 1 },
+          lines: currentDetail.lines.map((line) =>
+            line.id === 'L3' ? { ...line, direction: '紧接追问，尾音略扬' } : line
+          ),
+        };
+        return structuredClone(currentDetail);
+      },
+      async saveSoundCue() {
+        return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
+      },
+      async removeSoundCue() {
+        return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
+      },
+      async toggleSegmentBreak() {
+        return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
+      },
+      async updateSegmentSound() {
+        return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
+      },
+      async planSegmentTrial() {
+        return { ok: false, code: 'CONFIG', message: '未配置', issues: ['未配置'] };
+      },
+      async confirmSegmentTrial() {
+        return { state: 'failed', code: 'CONFIG', message: '未配置', providerRequestId: null };
+      },
+      async cancelTrialQuote() {
+        return false;
+      },
+      async readSegmentAudio() {
+        return new Uint8Array();
+      },
+      async skipPendingCues() {
+        return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
+      },
+      async planEpisodeProduce() {
+        return { ok: false, code: 'CONFIG', message: '未配置', firstIssueLineId: null, issues: ['未配置'] };
+      },
+      async confirmEpisodeProduce() {
+        return {
+          state: 'failed',
+          code: 'CONFIG',
+          message: '未配置',
+          completedSegments: 0,
+          totalSegments: 0,
+          providerRequestId: null,
+          detail: null,
+        };
+      },
+      async cancelProduceQuote() {
+        return false;
+      },
+      onProduceProgress() {
+        return () => {};
+      },
+      async readMixAudio() {
+        return new Uint8Array();
+      },
+      async exportMix() {
+        throw new Error('not used');
+      },
     };
     setEpisodesService(episodesMock);
     setWorkbenchService({
@@ -401,8 +604,22 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       },
     });
 
-    const { createApp } = await import('vue');
-    const container = document.createElement('div');
+    const createNoopHost = () => ({ children: [] as unknown[], parent: null as unknown });
+    const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+      patchProp: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+      },
+      remove: () => undefined,
+      createElement: () => createNoopHost(),
+      createText: () => createNoopHost(),
+      createComment: () => createNoopHost(),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: (node) => (node.parent as Record<string, unknown> | null) ?? null,
+      nextSibling: () => null,
+    });
+    const container = createNoopHost();
     const app = createApp(Host);
     app.use(createPinia());
     app.use(router);
@@ -416,15 +633,16 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
     expect(studio.current.value).toBe(1); // 自动定位第一处问题句 L2
 
     // 2. 给林夏绑定音色：L3 立即就绪，L2 仍缺演播指导 -> 必须停留在 L2（验收 D3）
-    detailRef.value = {
-      ...detailRef.value,
+    currentDetail = {
+      ...currentDetail,
       work: {
-        ...detailRef.value.work,
-        characters: detailRef.value.work.characters.map((c) =>
+        ...currentDetail.work,
+        characters: currentDetail.work.characters.map((c) =>
           c.id === 'lin' ? { ...c, voiceId: 'v-1', voiceName: '清冷女声', voiceSource: 'design' } : c
         ),
       },
     };
+    detailRef.value = structuredClone(currentDetail);
     await nextTick();
     expect(studio.issues.value).toEqual([1]); // 只剩 L2 缺演播指导
     expect(studio.flags.value[2]).toEqual([]); // L3 变为可配音
@@ -439,6 +657,43 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
     await studio.confirmDelivery('压低声线急促追问，尾音略紧');
     await nextTick();
     expect(studio.issues.value).toEqual([]);
+
+    // 5. S7.4：Shift 连选引用范围 -> 纯讨论不改剧本 -> 提案放弃不改剧本 -> 采纳后支持撤销 -> 手改后旧提案标过期
+    studio.quote(1, false);
+    studio.quote(2, true);
+    expect(studio.quoted.value).toBe(true);
+    expect(studio.range.value).toEqual([1, 2]);
+    const revBeforeDiscuss = studio.episode.value.scriptRev;
+
+    await studio.handleDirectorDiscuss('先讨论为什么停顿', { providerId: 'p1', model: 'm1', effort: null });
+    expect(studio.directorMessages.value.length).toBe(2);
+    expect(studio.directorProposal.value).toBeNull();
+    expect(studio.episode.value.scriptRev).toBe(revBeforeDiscuss);
+
+    studio.quote(2, false);
+    await studio.handleDirectorDiscuss('只调整这一句的接话', { providerId: 'p1', model: 'm1', effort: null });
+    expect(studio.directorProposal.value).not.toBeNull();
+    studio.handleDiscardProposal();
+    expect(studio.directorProposal.value).toBeNull();
+    expect(studio.episode.value.scriptRev).toBe(revBeforeDiscuss);
+
+    await studio.handleDirectorDiscuss('只调整这一句的接话', { providerId: 'p1', model: 'm1', effort: null });
+    expect(studio.directorProposal.value?.changes[0]?.lineId).toBe('L3');
+    await studio.handleAcceptProposal();
+    expect(studio.lines.value[2].direction).toBe('停半拍后低声追问，重音落在“躲”字');
+    expect(studio.canUndoDirector.value).toBe(true);
+
+    await studio.handleUndoDirector();
+    expect(studio.lines.value[2].direction).toBe('紧接追问，尾音略扬');
+    expect(studio.canUndoDirector.value).toBe(false);
+
+    // 生成提案后外部手改脚本版本递增 -> proposalIsStale 为真且拒绝覆盖
+    await studio.handleDirectorDiscuss('只调整这一句的接话', { providerId: 'p1', model: 'm1', effort: null });
+    await studio.confirmDelivery('作者亲自改定的最新演播指导');
+    await nextTick();
+    expect(studio.proposalIsStale.value).toBe(true);
+    await studio.handleAcceptProposal();
+    expect(studio.directorProposal.value).toBeNull();
 
     app.unmount();
   });

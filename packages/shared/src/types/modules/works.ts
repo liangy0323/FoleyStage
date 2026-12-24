@@ -1,6 +1,6 @@
-/**
- * 作品来源标识（当前版本固定为自带原稿 imported）
- */
+import type { AgentUsage } from './agent';
+import type { DraftCastCharacter } from './episodes';
+import type { ThinkingEffort } from './settings';
 export type WorkOrigin = 'imported';
 
 /**
@@ -291,6 +291,11 @@ export interface CreateWorkInput {
    * 可选的封面图片字节（PNG / JPEG / WebP，未传或 null 时使用默认封面）
    */
   cover?: Uint8Array | null;
+
+  /**
+   * 联网查书已确认采用的首版故事档案 Markdown（可选）
+   */
+  outlineMd?: string;
 }
 
 /**
@@ -409,46 +414,249 @@ export interface DeleteCharacterInput {
 }
 
 /**
+ * 整本原稿的分集目录条目（严格对应 reading_plan 表）
+ */
+export interface BookPlanPart {
+  startOffset: number;
+  endOffset: number;
+  title: string;
+  excluded: boolean;
+  episodeId: string | null;
+}
+
+/**
+ * 整本原稿记录及其分集目录
+ */
+export interface WorkBookManuscript {
+  id: string;
+  workId: string;
+  kind: 'prose' | 'script' | 'mixed';
+  title: string;
+  fileName: string;
+  body: string;
+  pendingReview: boolean;
+  createdAtMs: number;
+  parts: BookPlanPart[];
+}
+
+/**
+ * 整本导入提交载荷（支持暂时跳过、仅做首段、确认全量预建）
+ */
+export interface ImportBookInput {
+  operationId?: string;
+  workId?: string;
+  work?: {
+    title: string;
+    author?: string;
+    synopsis?: string;
+    defaultMode?: WorkDefaultMode;
+    cover?: Uint8Array | null;
+    outlineMd?: string;
+  };
+  mode: WorkDefaultMode;
+  manuscriptText: string;
+  fileName?: string;
+  action: 'skip' | 'first' | 'confirm';
+  parts: Array<{
+    startOffset: number;
+    endOffset: number;
+    title: string;
+    excluded?: boolean;
+  }>;
+  cast?: DraftCastCharacter[];
+}
+
+/**
+ * 整本导入落库结果
+ */
+export interface ImportBookResult {
+  workId: string;
+  manuscriptId: string;
+  createdEpisodeIds: string[];
+  firstEpisodeId: string | null;
+  pendingReview: boolean;
+}
+
+/**
+ * 从作品空间恢复并确认待处理整本分集目录的入参
+ */
+export interface ConfirmBookPlanInput {
+  operationId?: string;
+  workId: string;
+  manuscriptId: string;
+  parts: Array<{
+    startOffset: number;
+    endOffset: number;
+    title: string;
+    excluded?: boolean;
+    episodeId?: string | null;
+  }>;
+  cast?: DraftCastCharacter[];
+}
+
+/**
+ * 确认待处理分集目录结果
+ */
+export interface ConfirmBookPlanResult {
+  work: WorkDetail;
+  createdEpisodeIds: string[];
+}
+
+/**
+ * 在作品空间「原稿目录」更新未使用分集切分的入参
+ */
+export interface UpdateReadingPlanInput {
+  workId: string;
+  manuscriptId: string;
+  parts: Array<{
+    startOffset: number;
+    endOffset: number;
+    title: string;
+    excluded?: boolean;
+    episodeId?: string | null;
+  }>;
+}
+
+/**
+ * 从原稿目录点击某分集创建或打开单集的入参
+ */
+export interface CreateEpisodeFromPlanInput {
+  operationId?: string;
+  workId: string;
+  manuscriptId: string;
+  startOffset: number;
+}
+
+/**
+ * 从原稿目录创建或打开单集的结果
+ */
+export interface CreateEpisodeFromPlanResult {
+  workId: string;
+  episodeId: string;
+  episodeNumber: number;
+  title: string;
+  alreadyExisted: boolean;
+}
+
+/**
+ * 批量增量保存已确认角色阵容的入参（角色管理从原稿提取后使用）
+ */
+export interface ApplyCastInput {
+  workId: string;
+  cast: DraftCastCharacter[];
+}
+
+/**
+ * 联网查书入参（严格仅传书名与作者，绝不上传原稿正文）
+ */
+export interface ResearchBookInput {
+  operationId: string;
+  title: string;
+  author: string;
+  providerId?: string;
+  model?: string;
+  effort?: ThinkingEffort | null;
+}
+
+/**
+ * 联网查书结果（无可靠公开资料时 found=false 且不编造剧情）
+ */
+export type ResearchBookResult =
+  | {
+      ok: true;
+      found: boolean;
+      summary: string;
+      outlineMd: string;
+      sourceNote: string;
+      usage: AgentUsage;
+    }
+  | {
+      ok: false;
+      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'VALIDATION';
+      message: string;
+    };
+
+/**
+ * 故事档案 AI 编剧对话消息（对应 conversation scope='story'）
+ */
+export interface WorkStoryMessage {
+  id: string;
+  speaker: 'author' | 'assistant';
+  body: string;
+  createdAtMs: number;
+}
+
+/**
+ * 与 AI 编剧围绕故事档案发起讨论的入参
+ */
+export interface StoryDiscussInput {
+  operationId: string;
+  workId: string;
+  baseBookRev: number;
+  request: string;
+  /** 可选当前未采纳草稿（支持多轮连续推敲草稿，放弃时不落正式版） */
+  currentDraftMd?: string | null;
+  providerId?: string;
+  model?: string;
+  effort?: ThinkingEffort | null;
+}
+
+/**
+ * 停止当前故事档案 AI 编剧对话
+ */
+export interface StoryStopInput {
+  workId: string;
+  operationId?: string;
+}
+
+/**
+ * AI 编剧讨论返回结果（未采纳绝不修改 works.outline_md）
+ */
+export type StoryDiscussResult =
+  | {
+      state: 'succeeded';
+      authorMessage: WorkStoryMessage;
+      assistantMessage: WorkStoryMessage;
+      draftOutlineMd: string | null;
+      usage: AgentUsage;
+    }
+  | {
+      state: 'cancelled' | 'failed' | 'stale';
+      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'STALE';
+      message: string;
+      usage: AgentUsage;
+    };
+
+/**
+ * 采纳 AI 编剧大纲调整入参（乐观锁校验 baseBookRev）
+ */
+export interface StoryAcceptInput {
+  workId: string;
+  baseBookRev: number;
+  outlineMd: string;
+}
+
+/**
  * 作品管理桥接接口（主进程与预加载统一契约）
  */
 export interface WorksAPI {
-  /**
-   * 读取全部本地已保存作品摘要（按 updated_at DESC, id ASC 排序）
-   */
   list: () => Promise<WorkSummary[]>;
-
-  /**
-   * 按作品 ID 读取作品空间完整资料（只读查询，绝不更新 updated_at）
-   */
   get: (id: string) => Promise<WorkDetail | null>;
-
-  /**
-   * 在单个数据库事务内创建空作品与本剧独立旁白，并返回完整作品详情
-   */
   create: (input: CreateWorkInput) => Promise<WorkDetail>;
-
-  /**
-   * 更新作品名称、作者、简介或封面；无实质变化时不刷新编辑时间
-   */
   update: (input: UpdateWorkInput) => Promise<WorkDetail>;
-
-  /**
-   * 按作品 ID 永久删除作品及其附属数据，不影响同名其他作品与全局资源
-   */
   delete: (id: string) => Promise<void>;
-
-  /**
-   * 新增或更新本剧角色（含旁白称呼、风格与别称），返回最新作品详情
-   */
   saveCharacter: (input: SaveCharacterInput) => Promise<WorkDetail>;
-
-  /**
-   * 为本剧角色绑定或解除全局音色引用（自动校验未归档），返回最新作品详情
-   */
   bindCharacterVoice: (input: BindCharacterVoiceInput) => Promise<WorkDetail>;
-
-  /**
-   * 删除本剧未被引用的非旁白角色，返回最新作品详情
-   */
   deleteCharacter: (input: DeleteCharacterInput) => Promise<WorkDetail>;
+  applyCast: (input: ApplyCastInput) => Promise<WorkDetail>;
+  importBook: (input: ImportBookInput) => Promise<ImportBookResult>;
+  getManuscripts: (workId: string) => Promise<WorkBookManuscript[]>;
+  confirmBookPlan: (input: ConfirmBookPlanInput) => Promise<ConfirmBookPlanResult>;
+  updateReadingPlan: (input: UpdateReadingPlanInput) => Promise<WorkBookManuscript>;
+  createEpisodeFromPlan: (input: CreateEpisodeFromPlanInput) => Promise<CreateEpisodeFromPlanResult>;
+  researchBook: (input: ResearchBookInput) => Promise<ResearchBookResult>;
+  storyHistory: (workId: string) => Promise<WorkStoryMessage[]>;
+  storyDiscuss: (input: StoryDiscussInput) => Promise<StoryDiscussResult>;
+  storyStop: (input: StoryStopInput) => Promise<boolean>;
+  storyAccept: (input: StoryAcceptInput) => Promise<WorkDetail>;
 }

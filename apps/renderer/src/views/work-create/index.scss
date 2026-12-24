@@ -19,12 +19,6 @@
     min-width: 0;
   }
 
-  &__single {
-    textarea {
-      min-height: 44vh;
-    }
-  }
-
   &__loading {
     flex: 1;
     display: flex;
@@ -172,6 +166,12 @@
 
   footer {
     padding: 4px 0 18px;
+  }
+
+  &__single {
+    textarea {
+      min-height: 44vh;
+    }
   }
 
   @container wizard (max-width: 800px) {

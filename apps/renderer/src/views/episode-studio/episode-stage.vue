@@ -1,6 +1,19 @@
 <template>
   <studio-progress
-    v-if="prepareState"
+    v-if="produceProgress"
+    :mode="produceProgress.mode"
+    :title="headerTitle"
+    :note="produceProgressNote"
+    :step-index="produceProgress.stepIndex"
+    status="running"
+    :done-segments="produceProgress.doneSegments"
+    :total-segments="produceProgress.totalSegments"
+    :message="produceProgress.message"
+  />
+
+  <studio-progress
+    v-else-if="prepareState"
+    mode="prepare"
     :title="headerTitle"
     :note="`原稿 ${episode.charCount.toLocaleString()} 字`"
     :step-index="prepareState.stepIndex"
@@ -23,15 +36,22 @@
             <base-icon icon="Users" :size="15" aria-hidden="true" />角色管理
           </base-button>
           <base-button
-            variant="primary"
+            :variant="episode.status === 'ready' ? 'secondary' : 'primary'"
             size="sm"
             :loading="isCheckingGenerate"
-            :disabled="isMutating"
+            :disabled="isMutating || episode.status === 'ready'"
             @click="handleGeneratePrecheck"
           >
-            <base-icon v-if="!isCheckingGenerate" icon="AudioLines" :size="15" aria-hidden="true" />生成配音
+            <base-icon v-if="!isCheckingGenerate" icon="AudioLines" :size="15" aria-hidden="true" />
+            {{ generateButtonLabel }}
           </base-button>
-          <base-button size="sm" variant="secondary" disabled title="完成整集混音后可导出成片">
+          <base-button
+            size="sm"
+            :variant="episode.status === 'ready' ? 'primary' : 'secondary'"
+            :disabled="isMutating || episode.status !== 'ready' || episode.mixRev === null"
+            :title="episode.status === 'ready' ? '导出当前完整成片' : '完成当前剧本整集混音后可导出成片'"
+            @click="dialog = 'export'"
+          >
             <base-icon icon="Download" :size="14" aria-hidden="true" />导出成片
           </base-button>
         </template>
@@ -98,6 +118,9 @@
               :class="{
                 'is-current':
                   current >= i && current <= i + segmentHeads.get(i)!.lineIds.length - 1,
+                'is-playing':
+                  Boolean(segmentHeads.get(i)!.recording) &&
+                  player.isTrackPlaying(`segment-trial-${segmentHeads.get(i)!.recording!.requestId}`),
               }"
             >
               <base-icon icon="AudioLines" :size="15" aria-hidden="true" />
@@ -111,15 +134,78 @@
                 }}
                 · 约 {{ segmentHeads.get(i)!.durationSec }} 秒
               </small>
+              <span
+                v-if="
+                  segmentHeads.get(i)!.recording &&
+                  player.isTrackPlaying(`segment-trial-${segmentHeads.get(i)!.recording!.requestId}`)
+                "
+                class="episode-stage__now"
+              >
+                播放中
+              </span>
+              <div class="episode-stage__slot">
+                <base-button
+                  v-if="segmentHeads.get(i)!.recording"
+                  variant="ghost"
+                  size="xs"
+                  :aria-label="`回听第 ${segmentHeads.get(i)!.number} 段`"
+                  @click="handlePlaySegmentTrial(segmentHeads.get(i)!)"
+                >
+                  <base-icon
+                    :icon="
+                      player.isTrackPlaying(`segment-trial-${segmentHeads.get(i)!.recording!.requestId}`)
+                        ? 'Pause'
+                        : 'Play'
+                    "
+                    :size="14"
+                    aria-hidden="true"
+                  />
+                  <span class="episode-stage__expand">
+                    {{
+                      player.isTrackPlaying(`segment-trial-${segmentHeads.get(i)!.recording!.requestId}`)
+                        ? '暂停回听'
+                        : '回听本段'
+                    }}
+                  </span>
+                </base-button>
+                <base-button
+                  v-else
+                  class="episode-stage__try"
+                  size="xs"
+                  variant="ghost"
+                  @click="openSegmentTrial(segmentHeads.get(i)!)"
+                >
+                  试制本段
+                </base-button>
+              </div>
+              <base-button
+                variant="icon"
+                size="xs"
+                :popovertarget="`${segmentMenuPrefix}-${i}`"
+                :aria-label="`第 ${segmentHeads.get(i)!.number} 段更多操作`"
+              >
+                <base-icon icon="Ellipsis" :size="16" aria-hidden="true" />
+              </base-button>
+              <div :id="`${segmentMenuPrefix}-${i}`" popover="auto" class="episode-stage__menu" @click="closeSegmentMenu">
+                <button type="button" @click="openSegmentTrial(segmentHeads.get(i)!, Boolean(segmentHeads.get(i)!.recording))">
+                  <base-icon icon="Mic" :size="14" aria-hidden="true" />
+                  {{ segmentHeads.get(i)!.recording ? '返录本段' : '试制本段' }}
+                </button>
+                <button type="button" @click="openSceneSoundDialog(segmentHeads.get(i)!)">
+                  <base-icon icon="AudioLines" :size="14" aria-hidden="true" />场景声音
+                </button>
+              </div>
             </div>
 
-            <div
+            <button
               v-if="segmentHeads.has(i) && segmentHeads.get(i)!.sceneSound"
+              type="button"
               class="episode-stage__soundscape"
+              @click="openSceneSoundDialog(segmentHeads.get(i)!)"
             >
               <base-icon icon="AudioLines" :size="14" aria-hidden="true" />
               随段合成 · {{ segmentHeads.get(i)!.sceneSound }}
-            </div>
+            </button>
 
             <article
               :data-line="i"
@@ -137,14 +223,15 @@
                   v-if="cue.kind === 'bgm'"
                   type="button"
                   class="episode-stage__music"
-                  :disabled="!cue.libraryItemId"
-                  @click="handlePreviewCue(cue)"
+                  @click="openMixEditor('bgm', i, cue)"
                 >
                   <base-icon icon="Music" :size="14" aria-hidden="true" />
-                  {{ cue.libraryItemName || cue.label }}
+                  {{ cue.libraryItemName || cue.label }} · {{ cue.fadeInMs > 0 ? '淡入' : '开始' }} ·
+                  {{ formatCueLevel(cue) }}
                   <span></span>
-                  第 {{ i + 1 }}–{{ cueEndIndex(cue) + 1 }} 句
+                  第 {{ i + 1 }}–{{ cueEndIndex(cue) + 1 }} 句 · {{ cue.fadeOutMs > 0 ? '淡出' : '停止' }}
                   {{ cue.decision === 'matched' ? '' : ' · 待匹配' }}
+                  <base-icon icon="ChevronRight" :size="13" aria-hidden="true" />
                 </button>
               </template>
 
@@ -265,11 +352,17 @@
                         aria-hidden="true"
                       />
                     </button>
-                    <span class="episode-stage__sound-label">
+                    <button
+                      type="button"
+                      class="episode-stage__sound-edit"
+                      @click="openMixEditor('sfx', i, cue)"
+                    >
                       <base-icon v-if="!cue.libraryItemId" icon="AudioWaveform" :size="13" aria-hidden="true" />
-                      {{ cue.libraryItemName || cue.label }} · {{ formatCueTiming(cue) }}
+                      {{ cue.libraryItemName || cue.label }} · {{ formatCueTiming(cue)
+                      }}{{ formatCueLevel(cue) !== '标准' ? ` · ${formatCueLevel(cue)}` : '' }}
                       <em v-if="cue.decision !== 'matched'">待匹配</em>
-                    </span>
+                      <base-icon icon="ChevronDown" :size="12" aria-hidden="true" />
+                    </button>
                   </div>
                 </template>
               </div>
@@ -292,16 +385,73 @@
 
         <div v-if="quoted" class="episode-stage__tools" role="toolbar" aria-label="选中台词操作">
           <strong>{{ rangeLabel }}</strong>
+          <base-button size="xs" variant="ghost" :disabled="isMutating" @click="openMixEditor('sfx')">
+            <base-icon icon="AudioWaveform" :size="14" aria-hidden="true" />添加音效
+            <span v-if="range[0] !== range[1]"> · 第 {{ range[0] + 1 }} 句</span>
+          </base-button>
+          <base-button size="xs" variant="ghost" :disabled="isMutating" @click="openMixEditor('bgm')">
+            <base-icon icon="Music" :size="13" aria-hidden="true" />添加配乐
+          </base-button>
+          <base-button
+            v-if="canToggleBreak"
+            size="xs"
+            variant="ghost"
+            :disabled="isMutating"
+            @click="handleToggleSegmentBreak"
+          >
+            {{ isCurrentLineManualBreak ? '取消拆段' : '从此句拆段' }}
+          </base-button>
           <base-button size="xs" variant="ghost" @click="clearSelection">
             <base-icon icon="X" :size="13" aria-hidden="true" />清除
           </base-button>
         </div>
 
         <div class="episode-stage__player">
-          <base-button variant="icon" disabled aria-label="播放配音">
-            <base-icon icon="Play" :size="16" aria-hidden="true" />
+          <base-button
+            variant="icon"
+            :disabled="!selectedMix || mixAudioLoading"
+            :aria-label="mixAudioPlaying ? '暂停整集播放' : '播放整集配音'"
+            @click="handleToggleMixPlay"
+          >
+            <base-loading v-if="mixAudioLoading" :size="15" color="currentColor" />
+            <base-icon v-else :icon="mixAudioPlaying ? 'Pause' : 'Play'" :size="16" aria-hidden="true" />
           </base-button>
-          <span class="u-tabular">尚未生成配音</span>
+
+          <span class="u-tabular">
+            <template v-if="selectedMix">
+              {{ formatAudioDuration(mixAudioElapsedSec) }} / {{ formatAudioDuration(mixAudioDurationSec) }}
+            </template>
+            <template v-else>尚未生成配音</template>
+          </span>
+
+          <input
+            v-if="selectedMix"
+            class="episode-stage__slider"
+            type="range"
+            aria-label="整集播放进度"
+            :min="0"
+            :max="mixAudioDurationSec"
+            :step="1"
+            :value="mixAudioElapsedSec"
+            @input="handleSeekMix(Number(($event.target as HTMLInputElement).value))"
+          />
+
+          <span
+            v-if="selectedMix && (episode.status === 'changed' || !selectedMix.isCurrent)"
+            class="episode-stage__player-note"
+          >
+            {{ !selectedMix.isCurrent ? `版本 ${selectedMix.rev} · 历史回听` : '剧本已更新，旧录音可回听' }}
+          </span>
+
+          <base-button
+            v-if="mixes.length"
+            variant="ghost"
+            size="xs"
+            class="episode-stage__history-btn"
+            @click="dialog = 'history'"
+          >
+            <base-icon icon="History" :size="14" aria-hidden="true" />版本 {{ selectedMix?.rev ?? mixes[0].rev }}
+          </base-button>
         </div>
       </section>
 
@@ -311,8 +461,8 @@
           <strong>AI 导演</strong>
         </div>
 
-        <div class="episode-stage__chat">
-          <div class="episode-stage__intro">
+        <div ref="chat" class="episode-stage__chat">
+          <div v-if="!directorMessages.length && !directorBusy" class="episode-stage__intro">
             <template v-if="detail.context?.intro || currentSceneNotes.length">
               <strong><base-icon icon="AudioLines" :size="16" aria-hidden="true" />导演构思</strong>
               <p v-if="detail.context?.intro">{{ detail.context.intro }}</p>
@@ -322,19 +472,88 @@
             <strong v-else>想听到怎样的表演？</strong>
             <small>点台词引用一句，按住 Shift 连选。未选时讨论整集。</small>
           </div>
+
+          <div
+            v-for="msg in directorMessages"
+            :key="msg.id"
+            class="episode-stage__message"
+            :class="`episode-stage__message--${msg.speaker}`"
+          >
+            <p v-if="msg.speaker === 'author'">{{ msg.body }}</p>
+            <div v-else class="episode-stage__reply">{{ msg.body }}</div>
+          </div>
+
+          <div v-if="directorBusy" class="episode-stage__thinking" role="status">
+            <base-loading :size="14" />
+            <span>{{ directorPhase === 'streaming' ? 'AI 导演正在整理演法回复…' : 'AI 导演正在思考…' }}</span>
+          </div>
+
+          <div v-if="directorProposal" class="episode-stage__proposal" role="region" aria-label="演法调整提案">
+            <strong>{{ proposalRangeLabel }} · 演播指导</strong>
+
+            <p v-if="proposalIsStale" class="episode-stage__warning">
+              剧本在你查看期间已发生修改，此提案已过期，不能覆盖最新内容。
+            </p>
+
+            <p v-if="proposalManualChanges.length" class="episode-stage__warning">
+              将覆盖手改指导
+              <span v-for="item in proposalManualChanges" :key="item.lineId">
+                · 第 {{ item.linePosition }} 句「{{ item.previousDirection }}」
+              </span>
+            </p>
+
+            <p class="episode-stage__proposal-reason">{{ directorProposal.reason }}</p>
+
+            <ul class="episode-stage__proposal-list">
+              <li v-for="item in directorProposal.changes" :key="item.lineId">
+                <span>第 {{ item.linePosition }} 句 · {{ item.speakerName }}</span>
+                <p>{{ item.direction }}</p>
+              </li>
+            </ul>
+
+            <p v-if="directorProposal.warning" class="episode-stage__warning">{{ directorProposal.warning }}</p>
+            <p v-for="(conflict, idx) in directorProposal.conflicts" :key="idx" class="episode-stage__warning">
+              {{ conflict }}
+            </p>
+
+            <p class="episode-stage__proposal-impact">{{ proposalImpactLabel }}</p>
+
+            <div class="episode-stage__proposal-actions">
+              <base-button variant="ghost" size="xs" :disabled="isMutating" @click="handleDiscardProposal">
+                放弃
+              </base-button>
+              <base-button
+                v-if="!proposalIsStale"
+                variant="primary"
+                size="xs"
+                :loading="isMutating"
+                @click="handleAcceptProposal"
+              >
+                采纳调整
+              </base-button>
+            </div>
+          </div>
         </div>
 
         <div class="episode-stage__composer">
           <div class="episode-stage__row">
-            <base-button v-if="quoted" size="xs" variant="ghost" @click="clearSelection">讨论整集</base-button>
+            <base-button v-if="quoted" size="xs" variant="ghost" :disabled="directorBusy" @click="clearSelection">
+              讨论整集
+            </base-button>
             <span v-else></span>
+            <base-button v-if="canUndoDirector" size="xs" variant="ghost" @click="handleUndoDirector">
+              撤销
+            </base-button>
           </div>
           <ai-prompt-bar
             v-model="directorDraft"
             class="episode-stage__input"
             label="与 AI 导演讨论表演"
             placeholder="说说你想调整的地方…"
-            disabled
+            :busy="directorBusy"
+            :disabled="isMutating"
+            @send="handleDirectorDiscuss"
+            @stop="handleDirectorStop"
           >
             <template #context>{{ quoted ? `引用${rangeLabel}` : '讨论整集' }}</template>
           </ai-prompt-bar>
@@ -342,12 +561,70 @@
       </aside>
     </div>
 
+    <mix-dialog
+      v-if="mixEditor"
+      :lines="lines"
+      :existing-cues="detail.soundCues"
+      :kind="mixEditor.kind"
+      :start-index="mixEditor.startIndex"
+      :end-index="mixEditor.endIndex"
+      :cue="mixEditor.cue"
+      :busy="isMutating"
+      @close="closeMixEditor"
+      @save="handleSaveMixCue"
+      @remove="handleRemoveMixCue"
+    />
+
+    <trial-dialog
+      v-if="trialState"
+      :state="trialState"
+      @cancel="handleCancelTrial"
+      @confirm="handleConfirmTrial"
+      @refresh="handleRefreshTrialPlan"
+      @play-reused="handlePlayReusedTrial"
+      @open-settings="handleOpenSpeechSettings"
+      @open-cast="handleOpenCastFromTrial"
+    />
+
+    <produce-dialog
+      v-if="produceState"
+      :state="produceState"
+      @cancel="handleCancelProduce"
+      @confirm="handleConfirmProduce"
+      @refresh="handleRefreshProducePlan"
+      @skip-pending="handleSkipPendingCuesInProduce"
+      @open-settings="handleOpenSpeechSettingsFromProduce"
+      @open-cast="handleOpenCastFromProduce"
+    />
+
+    <export-dialog
+      v-if="dialog === 'export' && episode.mixRev !== null"
+      :work-id="work.id"
+      :episode-id="episode.id"
+      :work-title="work.title"
+      :episode-index="episode.index"
+      :episode-title="episode.title"
+      :mix-rev="episode.mixRev"
+      :duration-ms="selectedMix?.durationMs ?? 1000"
+      :history="detail.exports ?? []"
+      @close="dialog = ''"
+      @exported="handleExportCompleted"
+    />
+
     <voice-dialogs ref="voicesDialog" :work-id="work.id" :title="work.title" @bind="handleBindVoice" />
 
     <base-dialog
-      :model-value="Boolean(dialog)"
-      :title="dialog === 'source' ? '原稿对照' : '批量确认说话人'"
-      :width="dialog === 'source' ? 760 : 470"
+      :model-value="Boolean(dialog) && dialog !== 'export'"
+      :title="
+        dialog === 'source'
+          ? '原稿对照'
+          : dialog === 'scene'
+            ? '场景声音'
+            : dialog === 'history'
+              ? '录音版本'
+              : '批量确认说话人'
+      "
+      :width="dialog === 'source' ? 760 : 490"
       align-center
       @update:model-value="!$event && (dialog = '')"
     >
@@ -362,6 +639,38 @@
             <p>{{ formattedScriptText }}</p>
           </div>
         </div>
+
+        <template v-else-if="dialog === 'history'">
+          <p>选择任一历史混音版本即可在底部播放器直接回听，解绑音色后旧版成片仍完整保留。</p>
+          <div class="episode-stage__history-list">
+            <base-button
+              v-for="item in mixes"
+              :key="item.rev"
+              :variant="selectedMix?.rev === item.rev ? 'primary' : 'secondary'"
+              size="sm"
+              @click="handleSelectMixVersion(item.rev)"
+            >
+              回听版本 {{ item.rev }} · {{ formatAudioDuration(Math.max(1, Math.round(item.durationMs / 1000)))
+              }}{{ item.isCurrent ? ' · 最新' : '' }}
+            </base-button>
+          </div>
+        </template>
+
+        <template v-else-if="dialog === 'scene' && sceneSegment">
+          <strong>
+            第 {{ sceneSegment.number }} 段 · 第 {{ sceneSegment.firstPosition }}–{{ sceneSegment.lastPosition }} 句 ·
+            {{ sceneSegment.names }}
+          </strong>
+          <p>环境音和动作声会随本段人声一起合成。需要单独调整位置或音量时，请改用「添加音效」。</p>
+          <textarea
+            v-model="sceneSoundDraft"
+            class="episode-stage__scene-input"
+            maxlength="500"
+            aria-label="场景声音描述"
+            placeholder="例如：空旷旧宅，远处偶尔有低风声，人物压低声音说话并保留自然室内回响。"
+          />
+          <p v-if="sceneSegment.recording">修改或移除随段场景声音后，本段需要重新试制或返录。</p>
+        </template>
 
         <template v-else-if="dialog === 'batch' && batchRole">
           <strong>将勾选的台词指给{{ batchRole.name }}</strong>
@@ -378,7 +687,15 @@
       </div>
 
       <template #footer>
-        <base-button @click="dialog = ''">{{ dialog === 'source' ? '关闭' : '取消' }}</base-button>
+        <base-button @click="dialog = ''">{{ dialog === 'source' || dialog === 'history' ? '关闭' : '取消' }}</base-button>
+        <base-button
+          v-if="dialog === 'scene'"
+          variant="primary"
+          :loading="isMutating"
+          @click="handleSaveSceneSound"
+        >
+          保存场景声音
+        </base-button>
         <base-button
           v-if="dialog === 'batch'"
           variant="primary"
@@ -401,19 +718,28 @@
 import AiPromptBar from '@/components/business/ai-prompt-bar/index.vue';
 import VoiceDialogs from '@/components/business/role-card/voice-dialogs.vue';
 import WorkCast from '@/components/business/work-cast/index.vue';
+import { useAppStore } from '@/stores';
 import type { EpisodeSoundCue, EpisodeStudioDetail } from '@/types';
-import { formatEpisodeFullTitle, rolePortraits } from '@/utils';
+import { formatAudioDuration, formatEpisodeFullTitle, rolePortraits } from '@/utils';
 
 import { useEpisodeStudio } from './composables/use-episode-studio';
+import ExportDialog from './export-dialog.vue';
 import LineEditors from './line-editors.vue';
+import MixDialog from './mix-dialog.vue';
+import ProduceDialog from './produce-dialog.vue';
 import StudioProgress from './studio-progress.vue';
+import TrialDialog from './trial-dialog.vue';
 
 interface Props {
   detail: EpisodeStudioDetail;
 }
 
+interface Emits {
+  reload: [];
+}
+
 const props = defineProps<Props>();
-const emits = defineEmits<{ reload: [] }>();
+const emits = defineEmits<Emits>();
 
 const detailRef = ref<EpisodeStudioDetail>(props.detail);
 watch(
@@ -428,6 +754,13 @@ const {
   episode,
   lines,
   segments,
+  mixes,
+  canRemixOnly,
+  selectedMix,
+  mixAudioPlaying,
+  mixAudioLoading,
+  mixAudioElapsedSec,
+  mixAudioDurationSec,
   segmentHeads,
   soundSummary,
   cuesByLineIndex,
@@ -448,6 +781,23 @@ const {
   isMutating,
   isCheckingGenerate,
   directorDraft,
+  directorMessages,
+  directorBusy,
+  directorPhase,
+  directorProposal,
+  proposalIsStale,
+  proposalRangeLabel,
+  proposalImpactLabel,
+  proposalManualChanges,
+  canUndoDirector,
+  mixEditor,
+  sceneSegment,
+  sceneSoundDraft,
+  trialState,
+  produceState,
+  produceProgress,
+  canToggleBreak,
+  isCurrentLineManualBreak,
   batch,
   batchRows,
   batchRole,
@@ -468,23 +818,61 @@ const {
   handleCastUpdated,
   handlePreviewCue,
   handleGeneratePrecheck,
+  handleRefreshProducePlan,
+  handleSkipPendingCuesInProduce,
+  handleCancelProduce,
+  handleConfirmProduce,
+  handleToggleMixPlay,
+  handleSeekMix,
+  handleSelectMixVersion,
+  handleExportCompleted,
   handleStopPrepare,
   handleRetryPrepare,
   handleBackToWork,
   handleOpenModelSettings,
+  handleDirectorDiscuss,
+  handleDirectorStop,
+  handleDiscardProposal,
+  handleAcceptProposal,
+  handleUndoDirector,
+  openMixEditor,
+  closeMixEditor,
+  handleSaveMixCue,
+  handleRemoveMixCue,
+  handleToggleSegmentBreak,
+  openSceneSoundDialog,
+  handleSaveSceneSound,
+  openSegmentTrial,
+  handleRefreshTrialPlan,
+  handleCancelTrial,
+  handleConfirmTrial,
+  handlePlaySegmentTrial,
 } = useEpisodeStudio(detailRef, async () => {
   emits('reload');
 });
 
+const appStore = useAppStore();
 const voicesDialog = useTemplateRef<InstanceType<typeof VoiceDialogs>>('voicesDialog');
 const speakerMenu = useId();
 const guideMenu = useId();
+const segmentMenuPrefix = useId();
 
 const portraits = computed(() => rolePortraits(work.value.characters));
 const headerTitle = computed(() => `${work.value.title}  /  ${formatEpisodeFullTitle(episode.value)}`);
 const rangeLabel = computed(
   () => `第 ${range.value[0] + 1}${range.value[0] === range.value[1] ? '' : `–${range.value[1] + 1}`} 句`
 );
+const generateButtonLabel = computed<string>(() => {
+  if (episode.value.status === 'ready') return '已生成';
+  if (canRemixOnly.value) return '更新混音';
+  return '生成配音';
+});
+const produceProgressNote = computed<string>(() => {
+  const prog = produceProgress.value;
+  if (!prog) return '';
+  if (prog.mode === 'remix_only') return `复用全部 ${prog.reusedLines} 句人声 · 本地重混`;
+  return `新录 ${prog.totalLines} 句 · 复用 ${prog.reusedLines} 句`;
+});
 
 let extending = false;
 const beginQuote = (i: number, event: MouseEvent): void => {
@@ -506,6 +894,48 @@ const formatCueTiming = (cue: EpisodeSoundCue): string => {
   if (cue.anchorKind === 'middle') return '句中';
   if (cue.anchorKind === 'end') return '句尾';
   return '句前';
+};
+
+const formatCueLevel = (cue: EpisodeSoundCue): string => {
+  if (cue.kind === 'bgm') {
+    if (cue.gainDb <= -11) return '轻衬';
+    if (cue.gainDb >= -7) return '突出';
+    return '标准';
+  }
+  if (cue.gainDb <= -4) return '轻衬';
+  if (cue.gainDb >= 2) return '突出';
+  return '标准';
+};
+
+const closeSegmentMenu = (event: MouseEvent): void => {
+  const menu = event.currentTarget as HTMLElement | null;
+  menu?.hidePopover?.();
+};
+
+const handlePlayReusedTrial = (): void => {
+  const seg = trialState.value?.segment;
+  void handleCancelTrial();
+  if (seg) void handlePlaySegmentTrial(seg);
+};
+
+const handleOpenSpeechSettings = (): void => {
+  void handleCancelTrial();
+  appStore.openSettings('speech');
+};
+
+const handleOpenCastFromTrial = (): void => {
+  void handleCancelTrial();
+  showCast.value = true;
+};
+
+const handleOpenSpeechSettingsFromProduce = (): void => {
+  void handleCancelProduce();
+  appStore.openSettings('speech');
+};
+
+const handleOpenCastFromProduce = (): void => {
+  void handleCancelProduce();
+  showCast.value = true;
 };
 </script>
 

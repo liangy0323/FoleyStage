@@ -61,13 +61,16 @@ export interface SpeechDraft extends ServiceProxy {
   apiKey?: string;
 }
 
+export type EpisodeExportFormat = 'wav' | 'mp3_320' | 'flac' | 'stems';
+export type EpisodeLoudnessLufs = -16 | -14 | null;
+
 /**
  * 仅作为下次导出、启动及创建工作目录时的默认值。
  */
 export interface StudioPreferences {
   workRoot: string;
-  exportFormat: 'wav' | 'mp3_320' | 'flac' | 'stems';
-  loudnessTarget: -16 | -14 | null;
+  exportFormat: EpisodeExportFormat;
+  loudnessTarget: EpisodeLoudnessLufs;
   withLrc: boolean;
   skipStartupCheck: boolean;
 }

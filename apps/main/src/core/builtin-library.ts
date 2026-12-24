@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import type { BuiltinCatalogEntry } from '@/types';
 
 // 开发包与作者工作目录分开。发行时只读取随应用提供的素材包。
 export const builtinRoot =
@@ -31,12 +32,11 @@ const manifest = z.object({
   sfx: z.array(file.extend({ category: z.string(), object: z.string(), action: z.string() })),
   bgm: z.array(file.extend({ mood: z.string(), sceneHint: z.string() })),
 });
-type Entry = z.infer<typeof manifest>['sfx' | 'bgm'][number];
 
 /** 只从清单中的固定 ID 定位音频。展示文件名不参与路径拼接。 */
-export const readBuiltinCatalog = () => {
+export const readBuiltinCatalog = (): Map<string, BuiltinCatalogEntry> => {
   const source = path.join(builtinRoot, 'manifest.json');
-  const catalog = new Map<string, Entry>();
+  const catalog = new Map<string, BuiltinCatalogEntry>();
   if (!existsSync(source)) return catalog;
   const data = manifest.parse(JSON.parse(readFileSync(source, 'utf8')));
   for (const item of [...data.sfx, ...data.bgm]) {
@@ -50,7 +50,7 @@ export const readBuiltinCatalog = () => {
 };
 
 /** 在启动事务内补齐真实资产。只更新内置记录，保留用户移除标记和已有的内容摘要。 */
-export const registerBuiltins = (db: DatabaseSync, catalog: Map<string, Entry>): void => {
+export const registerBuiltins = (db: DatabaseSync, catalog: Map<string, BuiltinCatalogEntry>): void => {
   const lookup = db.prepare('SELECT id FROM assets WHERE relative_path=?');
   const add = db.prepare("INSERT INTO assets(id,kind,relative_path,sha256) VALUES(?,'audio',?,?)");
   const put = db.prepare(`

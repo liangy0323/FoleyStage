@@ -1,11 +1,26 @@
+import type { SettingsService } from '@/core/settings-service';
+import type { WorkerLike } from './episodes';
+
 /**
- * 作品服务可选依赖（用于删除作品时终止该作品在途的后台 AI 任务）
+ * 作品服务可选依赖（用于删除作品时终止后台任务，以及支持联网查书与故事档案 AI 编剧）
  */
 export interface WorksServiceOptions {
   /**
    * 停止指定作品的所有在途 AI 任务，防止迟到写入或重建已删除作品
    */
   cancelWorkRuns?: (workId: string) => void;
+  /**
+   * 全局模型配置服务（供联网查书与故事档案 AI 编剧使用）
+   */
+  settings?: Pick<SettingsService, 'chatConnection'>;
+  /**
+   * 启动独立执行子进程或测试替身
+   */
+  launchWorker?: () => WorkerLike;
+  /**
+   * 可选封面图片解码校验
+   */
+  verifyImage?: (bytes: Buffer) => void;
 }
 
 /**

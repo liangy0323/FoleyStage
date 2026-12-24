@@ -21,6 +21,7 @@ export const registerIpcHandlers = (): void => {
   registerSpeechHandlers(settings);
   registerLibraryHandlers();
   registerWorksHandlers({
+    settings,
     cancelWorkRuns: (workId) => {
       agent.stopByWork(workId);
       episodes.stopByWork(workId);

@@ -1,11 +1,28 @@
 import type {
+  ApplyCastInput,
   BindCharacterVoiceInput,
+  ConfirmBookPlanInput,
+  ConfirmBookPlanResult,
+  CreateEpisodeFromPlanInput,
+  CreateEpisodeFromPlanResult,
   CreateWorkInput,
   DeleteCharacterInput,
+  DraftCastCharacter,
+  ImportBookInput,
+  ImportBookResult,
+  ResearchBookInput,
+  ResearchBookResult,
   SaveCharacterInput,
+  StoryAcceptInput,
+  StoryDiscussInput,
+  StoryDiscussResult,
+  StoryStopInput,
+  UpdateReadingPlanInput,
   UpdateWorkInput,
+  WorkBookManuscript,
   WorkCharacterSummary,
   WorkDetail,
+  WorkStoryMessage,
   WorkSummary,
 } from '@foleystage/shared';
 
@@ -23,6 +40,21 @@ export const extractWorkErrorMessage = (error: unknown, fallback: string): strin
     .replace(/^(?:WorkError|SpeechError|Error):\s*/i, '')
     .trim();
   return cleaned || fallback;
+};
+
+const sanitizeCastList = (cast?: DraftCastCharacter[]): DraftCastCharacter[] | undefined => {
+  if (!cast?.length) return undefined;
+  return cast.map((role) => ({
+    ...(role.id ? { id: String(role.id) } : {}),
+    name: String(role.name),
+    roleType: role.roleType,
+    storyProfile: String(role.storyProfile ?? ''),
+    ...(role.aliases?.length ? { aliases: Array.from(role.aliases, (item) => String(item)) } : {}),
+    gender: role.gender ?? null,
+    ageBand: role.ageBand ?? null,
+    voiceId: role.voiceId ?? null,
+    ...(role.evidence ? { evidence: String(role.evidence) } : {}),
+  }));
 };
 
 const desktopWorksService: WorksService = {
@@ -80,6 +112,159 @@ const desktopWorksService: WorksService = {
       return await desktopBridge().works.deleteCharacter(input);
     } catch (error) {
       throw new Error(extractWorkErrorMessage(error, '删除角色失败，原角色数据未变动，请重试。'), { cause: error });
+    }
+  },
+  async applyCast(input: ApplyCastInput): Promise<WorkDetail> {
+    try {
+      return await desktopBridge().works.applyCast({
+        workId: String(input.workId),
+        cast: sanitizeCastList(input.cast) ?? [],
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '保存提取角色失败，原角色数据未变动，请重试。'), { cause: error });
+    }
+  },
+  async importBook(input: ImportBookInput): Promise<ImportBookResult> {
+    try {
+      return await desktopBridge().works.importBook({
+        ...(input.operationId ? { operationId: String(input.operationId) } : {}),
+        ...(input.workId ? { workId: String(input.workId) } : {}),
+        ...(input.work
+          ? {
+              work: {
+                title: String(input.work.title),
+                ...(input.work.author !== undefined ? { author: String(input.work.author) } : {}),
+                ...(input.work.synopsis !== undefined ? { synopsis: String(input.work.synopsis) } : {}),
+                ...(input.work.defaultMode ? { defaultMode: input.work.defaultMode } : {}),
+                ...(input.work.cover !== undefined
+                  ? { cover: input.work.cover ? new Uint8Array(input.work.cover) : null }
+                  : {}),
+                ...(input.work.outlineMd ? { outlineMd: String(input.work.outlineMd) } : {}),
+              },
+            }
+          : {}),
+        mode: input.mode,
+        manuscriptText: String(input.manuscriptText),
+        ...(input.fileName !== undefined ? { fileName: String(input.fileName) } : {}),
+        action: input.action,
+        parts: Array.from(input.parts, (p) => ({
+          startOffset: Number(p.startOffset),
+          endOffset: Number(p.endOffset),
+          title: String(p.title),
+          excluded: Boolean(p.excluded),
+        })),
+        ...(input.cast?.length ? { cast: sanitizeCastList(input.cast) } : {}),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '整本导入失败，请检查原稿与分集后重试。'), { cause: error });
+    }
+  },
+  async getManuscripts(workId: string): Promise<WorkBookManuscript[]> {
+    try {
+      return await desktopBridge().works.getManuscripts(String(workId));
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '读取原稿目录失败，请重试。'), { cause: error });
+    }
+  },
+  async confirmBookPlan(input: ConfirmBookPlanInput): Promise<ConfirmBookPlanResult> {
+    try {
+      return await desktopBridge().works.confirmBookPlan({
+        ...(input.operationId ? { operationId: String(input.operationId) } : {}),
+        workId: String(input.workId),
+        manuscriptId: String(input.manuscriptId),
+        parts: Array.from(input.parts, (p) => ({
+          startOffset: Number(p.startOffset),
+          endOffset: Number(p.endOffset),
+          title: String(p.title),
+          excluded: Boolean(p.excluded),
+          ...(p.episodeId !== undefined ? { episodeId: p.episodeId } : {}),
+        })),
+        ...(input.cast?.length ? { cast: sanitizeCastList(input.cast) } : {}),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '确认分集失败，请刷新重试。'), { cause: error });
+    }
+  },
+  async updateReadingPlan(input: UpdateReadingPlanInput): Promise<WorkBookManuscript> {
+    try {
+      return await desktopBridge().works.updateReadingPlan({
+        workId: String(input.workId),
+        manuscriptId: String(input.manuscriptId),
+        parts: Array.from(input.parts, (p) => ({
+          startOffset: Number(p.startOffset),
+          endOffset: Number(p.endOffset),
+          title: String(p.title),
+          excluded: Boolean(p.excluded),
+          ...(p.episodeId !== undefined ? { episodeId: p.episodeId } : {}),
+        })),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '保存分集目录失败，原目录未变动。'), { cause: error });
+    }
+  },
+  async createEpisodeFromPlan(input: CreateEpisodeFromPlanInput): Promise<CreateEpisodeFromPlanResult> {
+    try {
+      return await desktopBridge().works.createEpisodeFromPlan({
+        ...(input.operationId ? { operationId: String(input.operationId) } : {}),
+        workId: String(input.workId),
+        manuscriptId: String(input.manuscriptId),
+        startOffset: Number(input.startOffset),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '创建或打开分集失败，请重试。'), { cause: error });
+    }
+  },
+  async researchBook(input: ResearchBookInput): Promise<ResearchBookResult> {
+    try {
+      return await desktopBridge().works.researchBook({
+        operationId: String(input.operationId),
+        title: String(input.title),
+        author: String(input.author),
+        ...(input.providerId ? { providerId: String(input.providerId) } : {}),
+        ...(input.model ? { model: String(input.model) } : {}),
+        ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '联网搜索作品资料失败，请重试。'), { cause: error });
+    }
+  },
+  async storyHistory(workId: string): Promise<WorkStoryMessage[]> {
+    try {
+      return await desktopBridge().works.storyHistory(String(workId));
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '读取故事档案讨论记录失败。'), { cause: error });
+    }
+  },
+  async storyDiscuss(input: StoryDiscussInput): Promise<StoryDiscussResult> {
+    try {
+      return await desktopBridge().works.storyDiscuss({
+        operationId: String(input.operationId),
+        workId: String(input.workId),
+        baseBookRev: Number(input.baseBookRev),
+        request: String(input.request),
+        ...(input.currentDraftMd !== undefined ? { currentDraftMd: input.currentDraftMd } : {}),
+        ...(input.providerId ? { providerId: String(input.providerId) } : {}),
+        ...(input.model ? { model: String(input.model) } : {}),
+        ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '与 AI 编剧沟通失败，故事档案未变动。'), { cause: error });
+    }
+  },
+  storyStop: (input: StoryStopInput) =>
+    desktopBridge().works.storyStop({
+      workId: String(input.workId),
+      ...(input.operationId ? { operationId: String(input.operationId) } : {}),
+    }),
+  async storyAccept(input: StoryAcceptInput): Promise<WorkDetail> {
+    try {
+      return await desktopBridge().works.storyAccept({
+        workId: String(input.workId),
+        baseBookRev: Number(input.baseBookRev),
+        outlineMd: String(input.outlineMd),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '采纳故事档案调整失败，原档案未变动。'), { cause: error });
     }
   },
 };
@@ -367,6 +552,66 @@ export const createDemoWorksService = (options?: {
         ...work,
         characters: nextCharacters,
         characterCount: nextCharacters.length,
+        updatedAtMs: Math.max(Date.now(), work.updatedAtMs + 1),
+      };
+      store.set(work.id, updated);
+      return cloneWorkDetail(updated);
+    },
+
+    async applyCast(input: ApplyCastInput): Promise<WorkDetail> {
+      const work = store.get(input.workId);
+      if (!work) throw new Error('未找到所属作品。');
+      return cloneWorkDetail(work);
+    },
+
+    async importBook(): Promise<ImportBookResult> {
+      throw new Error('demo service does not implement importBook');
+    },
+
+    async getManuscripts(): Promise<WorkBookManuscript[]> {
+      return [];
+    },
+
+    async confirmBookPlan(): Promise<ConfirmBookPlanResult> {
+      throw new Error('demo service does not implement confirmBookPlan');
+    },
+
+    async updateReadingPlan(): Promise<WorkBookManuscript> {
+      throw new Error('demo service does not implement updateReadingPlan');
+    },
+
+    async createEpisodeFromPlan(): Promise<CreateEpisodeFromPlanResult> {
+      throw new Error('demo service does not implement createEpisodeFromPlan');
+    },
+
+    async researchBook(): Promise<ResearchBookResult> {
+      return { ok: false, code: 'CONFIG', message: '测试服务未配置模型' };
+    },
+
+    async storyHistory(): Promise<WorkStoryMessage[]> {
+      return [];
+    },
+
+    async storyDiscuss(): Promise<StoryDiscussResult> {
+      return {
+        state: 'failed',
+        code: 'CONFIG',
+        message: '测试服务未配置模型',
+        usage: { knownTokens: 0, missing: 0, calls: 0, tools: 0 },
+      };
+    },
+
+    async storyStop(): Promise<boolean> {
+      return false;
+    },
+
+    async storyAccept(input: StoryAcceptInput): Promise<WorkDetail> {
+      const work = store.get(input.workId);
+      if (!work) throw new Error('未找到所属作品。');
+      const updated: WorkDetail = {
+        ...work,
+        outlineMd: input.outlineMd,
+        bookRev: work.bookRev + 1,
         updatedAtMs: Math.max(Date.now(), work.updatedAtMs + 1),
       };
       store.set(work.id, updated);

@@ -1,4 +1,4 @@
-import type { ManuscriptPart, ParsedManuscript, WorkDefaultMode } from '@/types';
+import type { BookPlanPart, ManuscriptPart, ParsedManuscript, WorkDefaultMode } from '@/types';
 
 /**
  * 识别独立章节标题（支持中文数字、阿拉伯数字及 Markdown 标题），完整保留原字符串与换行位置。
@@ -26,6 +26,115 @@ export const readManuscript = (body: string): ParsedManuscript => {
   }
   return { body, parts };
 };
+
+/**
+ * 将解析后的建议分集转换为可勾选编辑的 BookPlanPart 列表。
+ */
+export const toBookPlanParts = (parsed: ParsedManuscript): BookPlanPart[] =>
+  parsed.parts.map((part) => ({
+    startOffset: part.start,
+    endOffset: part.end,
+    title: part.title || '未命名',
+    excluded: false,
+    episodeId: null,
+  }));
+
+/**
+ * 将浏览器 textarea 的 LF 光标偏移还原为保留 CRLF 的原始字符串 UTF-16 偏移，并规避代理对（表情符号）中间切分。
+ */
+export const mapTextareaCursorToRawOffset = (segmentText: string, selectionStart: number): number => {
+  let raw = 0;
+  for (let i = 0; i < selectionStart && raw < segmentText.length; i++) {
+    raw += segmentText.startsWith('\r\n', raw) ? 2 : 1;
+  }
+  // 严禁在 UTF-16 高低代理对（如常见 Emoji）中间切开
+  if (raw > 0 && raw < segmentText.length) {
+    const prevCode = segmentText.charCodeAt(raw - 1);
+    const curCode = segmentText.charCodeAt(raw);
+    if (prevCode >= 0xd800 && prevCode <= 0xdbff && curCode >= 0xdc00 && curCode <= 0xdfff) {
+      raw += 1;
+    }
+  }
+  return raw;
+};
+
+/**
+ * 按原始 UTF-16 偏移将指定分集一分为二（确保两段均含非空内容、不损坏代理对与 CRLF，拼回与原文完全一致）。
+ */
+export const splitBookPlanPart = (
+  body: string,
+  parts: readonly BookPlanPart[],
+  index: number,
+  absoluteSplitOffset: number
+): BookPlanPart[] | null => {
+  const current = parts[index];
+  if (!current || current.episodeId) return null;
+
+  let splitAt = absoluteSplitOffset;
+  if (splitAt > current.startOffset && splitAt < current.endOffset) {
+    const prevCode = body.charCodeAt(splitAt - 1);
+    const curCode = body.charCodeAt(splitAt);
+    if (prevCode >= 0xd800 && prevCode <= 0xdbff && curCode >= 0xdc00 && curCode <= 0xdfff) {
+      splitAt += 1;
+    }
+  }
+
+  if (splitAt <= current.startOffset || splitAt >= current.endOffset) return null;
+  const leftText = body.slice(current.startOffset, splitAt);
+  const rightText = body.slice(splitAt, current.endOffset);
+  if (!leftText.trim() || !rightText.trim()) return null;
+
+  const rightFirstLine = rightText
+    .trim()
+    .split(/\r?\n/)[0]
+    ?.trim()
+    .replace(/^#+\s*/, '')
+    .slice(0, 40);
+  const nextTitle =
+    rightFirstLine && /^第[\s零〇一二三四五六七八九十百千万两\d]+[章节集回卷]/u.test(rightFirstLine)
+      ? rightFirstLine
+      : `${current.title}（续）`;
+
+  const leftPart: BookPlanPart = {
+    ...current,
+    endOffset: splitAt,
+  };
+  const rightPart: BookPlanPart = {
+    startOffset: splitAt,
+    endOffset: current.endOffset,
+    title: nextTitle,
+    excluded: current.excluded,
+    episodeId: null,
+  };
+
+  return [...parts.slice(0, index), leftPart, rightPart, ...parts.slice(index + 1)];
+};
+
+/**
+ * 合并当前分集与紧邻的下一分集（两者均未建集且连续时允许合并，原文字节无损）。
+ */
+export const mergeBookPlanParts = (parts: readonly BookPlanPart[], index: number): BookPlanPart[] | null => {
+  const current = parts[index];
+  const next = parts[index + 1];
+  if (!current || !next || current.episodeId || next.episodeId) return null;
+  if (current.endOffset !== next.startOffset) return null;
+
+  const merged: BookPlanPart = {
+    ...current,
+    endOffset: next.endOffset,
+  };
+  return [...parts.slice(0, index), merged, ...parts.slice(index + 2)];
+};
+
+/**
+ * 整本选角采样规则（S7.9 / B06）：仅从当前已勾选分集中取前 3 集，每集最多截取开头 4,000 字。
+ */
+export const collectBookRoleExcerpts = (body: string, parts: readonly BookPlanPart[]): string[] =>
+  parts
+    .filter((p) => !p.excluded)
+    .slice(0, 3)
+    .map((p) => body.slice(p.startOffset, Math.min(p.endOffset, p.startOffset + 4000)))
+    .filter((text) => text.trim().length > 0);
 
 /**
  * 去除建议集名中重复的“第 N 章/节/集/回/卷”前缀，去除后为空则保留原题。

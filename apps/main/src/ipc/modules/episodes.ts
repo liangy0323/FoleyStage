@@ -2,11 +2,29 @@ import { app, nativeImage, utilityProcess, type BrowserWindow } from 'electron';
 import {
   IPC_CHANNELS,
   type BatchAssignSpeakerInput,
+  type CancelProduceQuoteInput,
+  type CancelTrialQuoteInput,
+  type ConfirmEpisodeProduceInput,
+  type ConfirmSegmentTrialInput,
   type CreateSingleEpisodeInput,
+  type DirectorAcceptInput,
+  type DirectorDiscussInput,
+  type DirectorStopInput,
+  type DirectorUndoInput,
+  type ExportMixInput,
   type ExtractCastInput,
+  type PlanEpisodeProduceInput,
+  type PlanSegmentTrialInput,
   type PrepareEpisodeInput,
+  type ReadMixAudioInput,
+  type ReadSegmentAudioInput,
+  type RemoveSoundCueInput,
+  type SaveSoundCueInput,
+  type SkipPendingCuesInput,
   type StopPrepareInput,
+  type ToggleSegmentBreakInput,
   type UpdateEpisodeLineInput,
+  type UpdateSegmentSoundInput,
 } from '@foleystage/shared';
 import { getDatabase } from '@/core/database';
 import { createEpisodesService } from '@/core/episodes';
@@ -97,6 +115,89 @@ export const registerEpisodesHandlers = (settings: SettingsService): { stopByWor
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_PRECHECK_GENERATE, (_win, workId: string, episodeId: string) =>
     runSafe(() => service.precheckGenerate(workId, episodeId), '生成前复检失败，请重试。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_DIRECTOR_DISCUSS, (win, input: DirectorDiscussInput) => {
+    ensureBound(win);
+    return service.directorDiscuss(input, (progress) => {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.EPISODES_DIRECTOR_PROGRESS, progress);
+      }
+    });
+  });
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_DIRECTOR_STOP, (_win, input: DirectorStopInput) =>
+    service.directorStop(input)
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_DIRECTOR_ACCEPT, (_win, input: DirectorAcceptInput) =>
+    runSafe(() => service.directorAccept(input), '采纳演法调整失败，原剧本未变动。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_DIRECTOR_UNDO, (_win, input: DirectorUndoInput) =>
+    runSafe(() => service.directorUndo(input), '撤销演法调整失败，原剧本未变动。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_SAVE_SOUND_CUE, (_win, input: SaveSoundCueInput) =>
+    runSafe(() => service.saveSoundCue(input), '保存声音安排失败，原剧本未变动。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_REMOVE_SOUND_CUE, (_win, input: RemoveSoundCueInput) =>
+    runSafe(() => service.removeSoundCue(input), '移除声音安排失败，原剧本未变动。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_TOGGLE_SEGMENT_BREAK, (_win, input: ToggleSegmentBreakInput) =>
+    runSafe(() => service.toggleSegmentBreak(input), '调整分段失败，原剧本未变动。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_UPDATE_SEGMENT_SOUND, (_win, input: UpdateSegmentSoundInput) =>
+    runSafe(() => service.updateSegmentSound(input), '保存场景声音失败，原剧本未变动。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_PLAN_SEGMENT_TRIAL, (_win, input: PlanSegmentTrialInput) =>
+    runSafe(() => service.planSegmentTrial(input), '生成试制预览失败，未产生任何云端请求。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_CONFIRM_SEGMENT_TRIAL, (win, input: ConfirmSegmentTrialInput) => {
+    ensureBound(win);
+    return service.confirmSegmentTrial(input);
+  });
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_CANCEL_TRIAL_QUOTE, (_win, input: CancelTrialQuoteInput) =>
+    service.cancelTrialQuote(input)
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_SEGMENT_AUDIO, (_win, input: ReadSegmentAudioInput) =>
+    runSafe(() => service.readSegmentAudio(input), '读取试制音频失败。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_SKIP_PENDING_CUES, (_win, input: SkipPendingCuesInput) =>
+    runSafe(() => service.skipPendingCues(input), '略过待匹配素材失败，原剧本未变动。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_PLAN_PRODUCE, (_win, input: PlanEpisodeProduceInput) =>
+    runSafe(() => service.planEpisodeProduce(input), '生成整集配音预览失败，未产生任何云端请求。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_CONFIRM_PRODUCE, (win, input: ConfirmEpisodeProduceInput) => {
+    ensureBound(win);
+    return service.confirmEpisodeProduce(input, (progress) => {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, progress);
+      }
+    });
+  });
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_CANCEL_PRODUCE_QUOTE, (_win, input: CancelProduceQuoteInput) =>
+    service.cancelProduceQuote(input)
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_MIX_AUDIO, (_win, input: ReadMixAudioInput) =>
+    runSafe(() => service.readMixAudio(input), '读取整集混音音频失败。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_EXPORT_MIX, (_win, input: ExportMixInput) =>
+    runSafe(() => service.exportMix(input), '导出成片失败，请更换目录或检查权限后重试。')
   );
 
   app.on('before-quit', () => {

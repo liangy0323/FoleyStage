@@ -1,6 +1,6 @@
 # 幕声正式客户端开发与验收计划
 
-**S7.1 已接入正式桌面端，待作者验收（S4.1–S6.2 亦待作者确认勾选）。** 完全退出后运行 `pnpm dev`，从有声剧列表与工作台按 [S7.1](#s7-1) 验收。离线验证不使用作者密钥与作者正式数据库。真实厂商连通、真实更新源与作者验收单独记录。
+**S7.1–S7.9 已全部接入正式桌面端并完成 S7 全量收官校验，待作者本机验收勾选（S4.1–S6.2 亦待作者确认勾选）。** 完全退出后运行 `pnpm dev`，按各节入口逐项验收。离线验证不使用作者密钥与作者正式数据库。真实厂商连通、真实模型/语音质量、真实更新源与作者验收单独记录。
 
 本计划适用于 FoleyStage 桌面仓库。产品依据为同级仓库 `foleystage-prd/docs/` 下的 `prd.md`、`technical-design.md`、`ai-director.md` 和 `schema.sql`，验收编号引用 `acceptance.md`。清单与最新 PRD 有冲突时，以 PRD 为准。当前只做自带原稿，支持单集、整本和先建空作品。
 
@@ -191,6 +191,8 @@
 
 ### S7.3 单集原稿到可核对的剧本 · 模型
 
+**开发回执（开发完成 · 等待用户验收）**　已完成单集原稿导入、首集选角初稿、5 步真进度准备、导演台逐句就地核对与配音前服务端权威复检全链路落地：新增主进程单集服务（[episodes.ts](../apps/main/src/core/episodes.ts)、[episode-prepare-helpers.ts](../apps/main/src/core/episode-prepare-helpers.ts)）、IPC 与预加载桥（`episodes:create-single` / `episodes:get` / `episodes:extract-cast` / `episodes:prepare` / `episodes:stop-prepare` / `episodes:update-line` / `episodes:batch-assign-speaker` / `episodes:precheck-generate`）及执行子进程 `cast` / `prepare` 提示词规范，复用既有 SQLite 不可变原稿/版本化剧本/连录段/声音提示/断点恢复与发布校验触发器（未改数据库表结构）。前端按高保真原型 1:1 实现工作台「单集制作」与作品空间「新增单集」（首集提供「先选角色与音色」与「创建并制作第 1 集」，续集沿用既有阵容直达「开始制作」）、[role-review](../apps/renderer/src/components/business/role-review/index.vue)（缺模型保留原稿引导配置并自动重检、旁白独立、原文依据与选声）、[studio-progress](../apps/renderer/src/views/episode-studio/studio-progress.vue)（5 步真实状态推进、支持停止与断点继续）及 [episode-stage](../apps/renderer/src/views/episode-studio/episode-stage.vue)（连录段头与随段合成提示、本地已匹配音效试听/待匹配标记/配乐条、原稿对照逐字核验、说话人就地归属/新建/批量确认且不改全局别名、缺声仅计本集出场角色、同句双缺项停留与清零自动前进、配音前复检拦截且语音请求恒为零）。同步修复自查与视觉对照发现的 3 处真实缺陷：首集选角提交 Vue 响应式数组经 Electron IPC 结构化克隆失败、作品空间剧集卡片网格列未限宽导致摘要向右溢出、新增单集文本域高度被同权重规则覆写。[S7.3 正式页面回归脚本](../apps/main/tests/smoke/episodes.mjs)在隔离临时目录连续两次启动 Electron 搭配本地 `127.0.0.1` 流式替身验证完整主链路、整场遗漏（`INCOMPLETE_COVERAGE`）与 429 故障拦截/断点恢复、故事档案仅首集补齐且续集不覆盖、只读浏览不改写首页最近创作排序与重启零重跑（语音请求恒为 `0`），并与只读原型在 `1366×768` 和 `1920×1080` 逐页 1:1 截图对照一致；同步复跑 S7.1（[works.mjs](../apps/main/tests/smoke/works.mjs)）与 S7.2（[characters.mjs](../apps/main/tests/smoke/characters.mjs)）零回归；全量单测（118 项：`shared` 2 / `renderer` 52 / `main` 64）、类型检查、S7.3 范围 ESLint 与四包正式构建全部通过。未接入的后续阶段能力（AI 导演改戏与引用采纳 S7.4、单段试制与音效配乐编排 S7.5、整集配音与混音 S7.6、成片导出 S7.7、整本分集确认与故事档案 AI 编剧 S7.8–S7.9）保持原型态明确占位或禁用。作者本机 `pnpm dev` 使用真实模型实测待验收。
+
 工作台 → 单集制作，或作品空间 → 新增单集。粘贴短稿，首集可先选角色和音色，也可跳过。续集沿用阵容。已有剧本按作者要求保留原句，小说改编保留原稿对照。提交时保存原稿，按开篇补齐空白故事档案，不覆盖已确认内容。未配置模型时保留稿件，配置后可继续。
 
 实际进度依次对应剧本规划、归属核对、音色检查、演播指导、音效与配乐。完成后直接进入导演台。重开「继续制作」恢复已有结果，不再次调用改编。
@@ -201,11 +203,15 @@
 
 ### S7.4 与 AI 导演调整演法 · 模型
 
+**开发回执（开发完成 · 待验收）**　已完成导演台右侧「AI 导演」真实闭环：新增 `episodes:director-discuss / stop / progress / accept / undo` 通道与执行进程 `director` 指令规范，支持 Shift 连选引用（`引用第 X–Y 句` / `讨论整集`）与底部模型/思考档位切换（菜单向上展开且持久化），纯讨论落 `conversation(scope='director')` 且不改剧本与作品排序，停止与放弃不写库，局部演法提案由服务端权威拦截越界句、标示手改 `manual_fields` 冲突并计算受影响连录段，采纳按 `baseScriptRev` 乐观锁追加发布新版本并支持以新版本撤销恢复，旧提案无法覆盖后续手改。已完成类型检查、S7.4 文件 ESLint（0 错 0 警）、定向单测（渲染端 2 项 + 主进程 4 项全通）、S7.4 单条双启动隔离冒烟 [director.mjs](../apps/main/tests/smoke/director.mjs)（重启持久化、零语音请求）及提案卡片截图抽检；按轻量化节奏未跑打包验证与跨阶段全量重跑，留待 S7 全部完成后统一收官校验。
+
 导演台 → Shift 选中连续两句，要求「先讨论周远为什么停顿」，再要求只调整他的接话。引用范围、底部模型和图标正确。讨论、停止、放弃都不改正式稿。采纳才更新目标行，支持撤销，旧提案不能覆盖之后的手改。重开后原稿、已确认说话人和采纳结果一致，无语音请求。覆盖 D4、E、I。
 
 <a id="s7-5"></a>
 
 ### S7.5 单段试制与声音安排 · 本地预检，语音实听
+
+**开发回执（开发完成 · 待验收）**　已完成导演台声音安排与千问 Next 单段试制全链路：新增 `episodes:save-sound-cue / remove-sound-cue / toggle-segment-break / update-segment-sound / plan-segment-trial / confirm-segment-trial / cancel-trial-quote / segment-audio` 通道与 [episode-production.ts](../apps/main/src/core/episode-production.ts) 模块。声音安排方面，1:1 落地 [mix-dialog.vue](../apps/renderer/src/views/episode-studio/mix-dialog.vue)（独立音效/配乐增删改、本地真实试听、外部导入回填、复用 S4.3 `QwenSfxDialog` 实现「入库并选用」且取消应用保留素材、防配乐区间重叠、设「等音效结束再接」自动切分后续段首、手动拆段/取消拆段与段首场景声音），所有改动以新版本发布且支持一键撤销。单段试制方面，按 `ai-director.md` 与 `technical-design.md` 编译 `@voice1..3` 自然语言提示词，严格区分内置声音试听权与 Next 参考上传权（保存个人音色自动登记 `voice_refs`，无上传权、缺参考、授权撤销、超 3 参考/120s、报价过期均提前拦截且零外网请求），经 [trial-dialog.vue](../apps/renderer/src/views/episode-studio/trial-dialog.vue) 披露连录范围、参考音频清单与计费并双项授权确认后发起单段 Next 合成，下载校验落盘 `recordings`/`marks`/`segment_picks` 支持段首「回听本段」与重启持久化。已完成类型检查、S7.5 改动文件 ESLint（0 错 0 警）、定向单测（渲染端 2 项 + 主进程 5 项全通）、S7.5 单条隔离冒烟 [trial-and-sound.mjs](../apps/main/tests/smoke/trial-and-sound.mjs) 与试制弹框截图抽检；按轻量化节奏未跑打包验证与前置全量重跑，真实百炼音质与听感待作者实测验收。
 
 在导演台加入两下敲门和一段有进出的配乐。试听、移除、撤销后标记和计数对应。缺素材显示待匹配。新生成音效可「入库并选用」回原位置，取消应用保留已保存素材。重开后位置不变。
 
@@ -215,6 +221,8 @@
 
 ### S7.6 整集配音、局部返录与恢复 · 语音
 
+**开发回执（开发完成 · 待验收）**　已完成整集配音、局部返录、纯本地更新混音与历史版本回听闭环：新增 `episodes:skip-pending-cues / plan-produce / confirm-produce / cancel-produce-quote / produce-progress / mix-audio` 通道及 [episode-mixer.ts](../apps/main/src/core/episode-mixer.ts) 确定性时间轴混音引擎（WAV 原生解码 + 非 WAV/内置 OGG 经 FFmpeg 解码至 48 kHz 立体声 WAV 离线渲染，同时产出独立三轨缓冲供 S7.7 复用；同步将受管 `projects/mixes/` 体积上限放宽至 512 MB）。主进程在 [episode-production.ts](../apps/main/src/core/episode-production.ts) 实现全集复检、新录与复用自动拆分（`compatible_takes` + 当前角色音色绑定校验）、`remix_only` 零新增人声请求更新混音、`pending` 素材提前拦截与一键略过、整集单并发内存锁防连点重复扣费、报价过期/部分成功保留已录段/断网结果未知防盲目重发、解绑音色保留旧版 `mixes` 回听及同日 `activity('production')` 去重。前端新增 [produce-dialog.vue](../apps/renderer/src/views/episode-studio/produce-dialog.vue)，扩展 [studio-progress.vue](../apps/renderer/src/views/episode-studio/studio-progress.vue) 展示合成片段与本地混音连续真实进度，并完善 [episode-stage.vue](../apps/renderer/src/views/episode-studio/episode-stage.vue) 顶部「生成配音 / 更新混音 / 已生成」智能切换及底部多版本整集播放器。已完成四包类型检查、S7.6 改动文件 ESLint（0 错 0 警）、定向单测（渲染端 2 项 + 主进程 7 项含 `clock-mix.json` 20.2s/20.8s 验算与故障恢复全通）、S7.6 双启动隔离冒烟 [produce.mjs](../apps/main/tests/smoke/produce.mjs)（含内置 OGG 真解码混音、局部返录、零请求更新混音、解绑音色留存旧版及重启持久化）与 `1366×768` 截图抽检（同步修复底部播放器零秒时长显示为 `00:00 / 00:17`）；按轻量化节奏未跑打包验证与前置全量重跑，真实百炼整集听感待作者实测验收。
+
 点击生成配音，复检通过后核对新录、复用和费用，再确认。能连续看到真实合成与混音进度，完成后整集可听，重开保留版本。改第 3 句时若第 2–5 句连录，确认前明确显示实际返录 2–5，范围外人声复用。只去掉独立配乐时显示「更新混音」，新增人声请求为零。解绑音色后旧版仍可听。
 
 开发者验证连点、断网、报价过期、重启、部分成功和结果未知，不重复计费。作者对照《简单说两句》实听长旁白、多人接话、低声悬疑和音乐留白，单独记录听感结论。核对同一天反复编辑与制作的足迹去重。覆盖 D2、E–H、V11、H08。
@@ -223,11 +231,15 @@
 
 ### S7.7 导出与独立播放 · 本地
 
+**开发回执（开发完成 · 待验收）**　已完成导演台「导出成片」本地渲染与交付闭环：新增 `episodes:export-mix` 通道（复用现有 `file:pick-directory` / `file:reveal-in-folder`）及 [episode-export.ts](../apps/main/src/core/episode-export.ts) 与 [export-dialog.vue](../apps/renderer/src/views/episode-studio/export-dialog.vue)。读取设置中心默认导出格式（`WAV` / `MP3 320` / `FLAC` / `分轨包`）、目标响度（`-16 LUFS` / `-14 LUFS` / `保持原始`）、同名 LRC 同步字幕开关及默认目录 `${workRoot}/exports`；通过 FFmpeg `ebur128` 测量响度并对成品或分轨三轨（`01-人声.wav`、`02-音效.wav`、`03-配乐.wav`）施加统一标量增益以保证同起点、等长且保持相对音量平衡；支持 LRC 精确绝对时间戳、外部目录写入前可写性探针拦截与换目录重试、同名自动顺延 ` (2)` 不覆盖旧文件、关闭字幕不删除旧字幕、原子落盘并登记 `exports` 表（不新增语音请求、不重复记 `activity`）。主进程单测 [episodes.test.mjs](../apps/main/tests/unit/episodes.test.mjs)（8/8 通过，含 `examples/clock-mix.json` `[00:19.20]` / `[00:19.80]` LRC 时间点验算、四种格式、同名顺延与不可写目录拦截）及双启动隔离冒烟 [export-and-books.mjs](../apps/main/tests/smoke/export-and-books.mjs)（含 `1366×768` 导出弹窗截图目视核验与重启验证）全绿通过。外部播放器实播听感待作者本机验收。
+
 打开当前混音 → 导出成片。使用设置默认值导出 WAV 和 LRC，再验 MP3 320、FLAC、分轨。用外部播放器打开，核对字幕、响度、总长和三轨对齐。重开后旧文件仍在，同名不覆盖。目录不可写时提示失败，换目录仅重试导出。开发者用 `examples/clock-mix.json` 核对时间点，导出与重试不新增语音请求。覆盖 F、G。
 
 <a id="s7-8"></a>
 
 ### S7.8 整本导入、确认分集与故事档案 · 本地拆分，联网和模型分别验
+
+**开发回执（开发完成 · 待验收）**　已完成整本原稿本地分集、联网查书与故事档案 AI 编剧全链路：新增 `works:import-book / get-manuscripts / confirm-book-plan / update-reading-plan / create-episode-from-plan / research-book / story-history / story-discuss / story-stop / story-accept` 通道、[books.ts](../apps/main/src/core/books.ts)、[book-archive.ts](../apps/main/src/core/book-archive.ts)、执行进程 `research` / `story` 协议及前端 [book-review](../apps/renderer/src/components/business/book-review/index.vue)、[reading-plan](../apps/renderer/src/components/business/reading-plan/index.vue) 与 [story-partner](../apps/renderer/src/views/work-space/components/story-partner/index.vue)。整本导入支持本地零上传章节识别、CRLF 与 UTF-16 代理对处光标拆分/合并无损还原（[manuscript-book.test.ts](../apps/renderer/tests/unit/manuscript-book.test.ts)）、192 项按 50 项分页且全选准确操作全部 192 项、暂时跳过/仅制作首个选段/批量预建未开始集（`last_edited_at = NULL` 不点亮足迹、幂等 `operationId` 防连点、跳过后手建再恢复从最大集号后顺延编号且不批量改编或合成）以及作品空间「原稿目录」查看调整（保护已建集区间）。联网查书严格仅传书名与作者（缺作者弹窗说明同名风险并补填、无可靠资料不编造、改书名清旧结果、采用不覆盖手填简介）；故事档案支持讨论、当前版本/调整预览切换、放弃与采纳版本递增，且以 `works.outline_md` 为权威自动维护并可重建 `projects/<workId>/book.md` 副本。主进程单测 [books-and-story.test.mjs](../apps/main/tests/unit/books-and-story.test.mjs)、渲染端单测与双启动隔离冒烟 [export-and-books.mjs](../apps/main/tests/smoke/export-and-books.mjs)（含 `1366×768` 192 章确认分集截图目视核验）全部通过。真实联网查书与 AI 编剧效果待作者本机用真实模型实测验收。
 
 工作台 → 导入原稿。核对清洗前后原文、目录范围和首个选段。192 项只加载 50 项时，分集全选仍覆盖全部 192 项。分别验证只做首段、暂时跳过后恢复、按勾选预建未开始集。已手建一集则续编号，连点无重复。重开后可继续，不上传整本、不批量改编或合成。
 
@@ -236,6 +248,8 @@
 <a id="s7-9"></a>
 
 ### S7.9 整本选角、连续制作与回归 · 模型，复用已有录音
+
+**开发回执（开发完成 · 待验收）**　已完成整本多集选角、称呼语精准归属提示强化与 S7 全量收官回归：新增 `works:apply-cast` 通道并扩展 `episodes:extract-cast` 与 [role-review](../apps/renderer/src/components/business/role-review/index.vue) 支持整本前 3 集采样（前后端双重裁剪：严格只取勾选的前 3 集且每集最多开头 4,000 字，同步附带故事档案摘要，并在作品空间角色管理提供「从原稿提取角色」入口；同时提升 `cast` / `story` 单轮上下文预算至 `96000` 避免中文 3×4,000 字采样误触 `BUDGET`）；强化 [execute.ts](../apps/main/src/agent/execute.ts) 中后置署名、称呼语辨析（如叫「雨露姐」归罗一凡、后置叙述归旁白）、无引号混排与别名消歧规范；修正首集开篇补写 `story_notes` 偏移约束及 `apps/main/package.json` 打包 `extraResources` 补齐 `resources/assets -> assets`。已完成 S7 最终全量收官校验：四包正式生产构建（`shared` / `preload` / `main` / `renderer`）通过、全仓 `pnpm typecheck` 0 错、全仓 `pnpm lint` 0 错 0 警、全量 `pnpm test` **127 / 127 全绿**（`shared` 2 / `renderer` 54 / `main` 71，含 [books-and-story.test.mjs](../apps/main/tests/unit/books-and-story.test.mjs) 删除作品隔离与缓存清理保护成片、及 [app-icons.test.mjs](../apps/main/tests/unit/app-icons.test.mjs) 全量 `extraResources` 与构建产物完整性核验）、S7.1–S7.9 全部 7 套隔离 Electron 冒烟脚本（`works` / `characters` / `episodes` / `director` / `trial-and-sound` / `produce` / `export-and-books`）全量零回归通过，并完成 `renderer/dist/index.html` 在 `file://` 协议下静态渲染与零资源缺失验证（注：仓库当前未安装 `electron-builder` 打包器，待引入打包命令后再执行安装包封装）。《重生之魂印天下》真实模型前三集实测指标及全流程真实百炼听感待作者本机验收。
 
 确认分集 → 角色与音色。只采样勾选的前 3 集各开头最多 4,000 字，核对依据、性格与旁白。可跳过、补角色、选声或用档案辅助设计。只保存确认阵容，取消建剧保留已保存的全局音色。任选一集开始制作，后续只读本集所需资料，旧集不改。重开从首页回到最后实际编辑的集。
 

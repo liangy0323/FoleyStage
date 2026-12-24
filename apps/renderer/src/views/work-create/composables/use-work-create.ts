@@ -1,7 +1,8 @@
 import { toast, useCoverImage } from '@/composables';
-import { extractWorkErrorMessage } from '@/services';
+import { extractWorkErrorMessage, getWorksService } from '@/services';
 import { useWorkbenchStore } from '@/stores';
 import type {
+  BookPlanPart,
   DraftCastCharacter,
   ParsedManuscript,
   WorkCreateController,
@@ -16,6 +17,7 @@ import {
   extractSuggestedWorkTitle,
   readManuscript,
   suggestedEpisodeTitle,
+  toBookPlanParts,
 } from '@/utils';
 
 const createOperationId = (): string => {
@@ -27,7 +29,7 @@ const createOperationId = (): string => {
 
 /**
  * 新建有声剧与作品内「新增单集」统一组合逻辑：
- * - 新建作品：支持空作品创建、单集制作（可选先选角色与音色或直接制作）及整本范围本地识别；
+ * - 新建作品：支持空作品创建、联网查书采用首版档案、单集制作及整本导入（确认分集 / 暂时跳过 / 仅做首段 / 角色选声）；
  * - 新增单集（带 dramaId）：在已有作品下创建下一集，首集走可选角色与音色，续集直接沿用既有阵容。
  */
 export const useWorkCreate = (): WorkCreateController => {
@@ -39,6 +41,10 @@ export const useWorkCreate = (): WorkCreateController => {
   const existingWork = ref<WorkDetail | null>(null);
   const isLoadingWork = ref(false);
   const reviewingCast = ref(false);
+  const reviewingBook = ref(false);
+  const bookParts = ref<BookPlanPart[]>([]);
+  const adoptedOutlineMd = ref('');
+  const adoptedForTitle = ref('');
 
   const dramaId = computed<string>(() => (typeof route.params.dramaId === 'string' ? route.params.dramaId.trim() : ''));
   const entry = computed<WorkCreateEntry>(() => {
@@ -89,6 +95,17 @@ export const useWorkCreate = (): WorkCreateController => {
     return single.value && title.value.trim().length > 0;
   });
 
+  const canOpenBookReview = computed<boolean>(
+    () =>
+      !existingWork.value &&
+      hasText.value &&
+      split.value &&
+      !isReadingFile.value &&
+      !isSubmitting.value &&
+      !isCoverLoading.value &&
+      title.value.trim().length > 0
+  );
+
   const revokeLocalBlob = (): void => {
     if (cover.value.startsWith('blob:')) {
       URL.revokeObjectURL(cover.value);
@@ -100,6 +117,8 @@ export const useWorkCreate = (): WorkCreateController => {
     async (id) => {
       const seq = ++workLoadSeq;
       reviewingCast.value = false;
+      reviewingBook.value = false;
+      bookParts.value = [];
       errorMessage.value = '';
       pendingOperationId = '';
       if (!id) {
@@ -126,7 +145,15 @@ export const useWorkCreate = (): WorkCreateController => {
     { immediate: true }
   );
 
-  watch([title, episodeTitle, author, synopsis, cover, mode, raw], () => {
+  // 改书名不沿用旧查书结果（验收 B02）
+  watch(title, (nextTitle) => {
+    if (adoptedForTitle.value && nextTitle.trim() !== adoptedForTitle.value) {
+      adoptedOutlineMd.value = '';
+      adoptedForTitle.value = '';
+    }
+  });
+
+  watch([title, episodeTitle, author, synopsis, cover, mode, raw, adoptedOutlineMd], () => {
     pendingOperationId = '';
     if (errorMessage.value) errorMessage.value = '';
   });
@@ -138,6 +165,7 @@ export const useWorkCreate = (): WorkCreateController => {
 
   const handleText = (text: string, name = ''): void => {
     raw.value = text;
+    bookParts.value = [];
     if (name || !text.trim()) {
       fileName.value = name;
     }
@@ -216,10 +244,23 @@ export const useWorkCreate = (): WorkCreateController => {
     handleCover(blobUrl);
   };
 
+  const handleAdoptResearch = (summary: string, outlineMd: string): void => {
+    // 已有手填简介绝不覆盖（验收 B02）
+    if (!synopsis.value.trim() && summary.trim()) {
+      synopsis.value = summary.trim();
+    }
+    adoptedOutlineMd.value = outlineMd.trim() || summary.trim();
+    adoptedForTitle.value = title.value.trim();
+  };
+
   const handleCancel = (): void => {
     if (isSubmitting.value) return;
     if (reviewingCast.value) {
       reviewingCast.value = false;
+      return;
+    }
+    if (reviewingBook.value) {
+      reviewingBook.value = false;
       return;
     }
     if (existingWork.value) {
@@ -251,6 +292,7 @@ export const useWorkCreate = (): WorkCreateController => {
         synopsis: synopsis.value.trim(),
         defaultMode: mode.value,
         cover: coverBytes,
+        ...(adoptedOutlineMd.value ? { outlineMd: adoptedOutlineMd.value } : {}),
       });
       pendingOperationId = '';
       revokeLocalBlob();
@@ -267,6 +309,81 @@ export const useWorkCreate = (): WorkCreateController => {
   const handleOpenCastReview = (): void => {
     if (!canSubmitSingle.value) return;
     reviewingCast.value = true;
+  };
+
+  const handleOpenBookReview = (): void => {
+    if (!canOpenBookReview.value) return;
+    if (bookParts.value.length === 0) {
+      bookParts.value = toBookPlanParts(parsed.value);
+    }
+    reviewingBook.value = true;
+  };
+
+  const handleImportBook = async (action: 'skip' | 'first' | 'confirm', cast?: DraftCastCharacter[]): Promise<void> => {
+    if (isSubmitting.value || !hasText.value) return;
+    const trimmedWorkTitle = title.value.trim();
+    if (!trimmedWorkTitle) {
+      errorMessage.value = '请填写作品名称。';
+      return;
+    }
+
+    const partsToSubmit = bookParts.value.length > 0 ? bookParts.value : toBookPlanParts(parsed.value);
+    isSubmitting.value = true;
+    errorMessage.value = '';
+    try {
+      const coverBytes = cover.value ? await encodeSquareCoverPng(cover.value) : null;
+      if (!pendingOperationId) {
+        pendingOperationId = createOperationId();
+      }
+      const res = await getWorksService().importBook({
+        operationId: pendingOperationId,
+        work: {
+          title: trimmedWorkTitle,
+          author: author.value.trim(),
+          synopsis: synopsis.value.trim(),
+          defaultMode: mode.value,
+          cover: coverBytes,
+          ...(adoptedOutlineMd.value ? { outlineMd: adoptedOutlineMd.value } : {}),
+        },
+        mode: mode.value,
+        manuscriptText: raw.value,
+        fileName: fileName.value,
+        action,
+        parts: partsToSubmit.map((p) => ({
+          startOffset: p.startOffset,
+          endOffset: p.endOffset,
+          title: p.title,
+          excluded: p.excluded,
+        })),
+        ...(cast?.length ? { cast } : {}),
+      });
+
+      pendingOperationId = '';
+      reviewingBook.value = false;
+      revokeLocalBlob();
+      cover.value = '';
+      await workbenchStore.syncAfterEpisodeChange(true, true);
+
+      if (action === 'first' && res.firstEpisodeId) {
+        await router.replace({
+          name: 'episode',
+          params: { dramaId: res.workId, episodeId: res.firstEpisodeId },
+        });
+        return;
+      }
+
+      toast.success(
+        action === 'skip'
+          ? `已保存《${trimmedWorkTitle}》完整原稿与分集草案，可随时继续确认`
+          : `已创建《${trimmedWorkTitle}》并预建 ${res.createdEpisodeIds.length} 集`
+      );
+      await router.replace({ name: 'drama-detail', params: { dramaId: res.workId } });
+    } catch (error) {
+      errorMessage.value = extractWorkErrorMessage(error, '整本导入失败，请检查分集范围与磁盘权限后重试。');
+      toast.error(errorMessage.value);
+    } finally {
+      isSubmitting.value = false;
+    }
   };
 
   const handleCreateSingleEpisode = async (cast?: DraftCastCharacter[]): Promise<void> => {
@@ -318,6 +435,7 @@ export const useWorkCreate = (): WorkCreateController => {
           synopsis: synopsis.value.trim(),
           defaultMode: mode.value,
           cover: coverBytes,
+          ...(adoptedOutlineMd.value ? { outlineMd: adoptedOutlineMd.value } : {}),
         },
         episodeTitle: defaultEpTitle,
         mode: mode.value,
@@ -353,6 +471,9 @@ export const useWorkCreate = (): WorkCreateController => {
     existingWork,
     isLoadingWork,
     reviewingCast,
+    reviewingBook,
+    bookParts,
+    adoptedOutlineMd,
     entry,
     title,
     episodeTitle,
@@ -372,6 +493,7 @@ export const useWorkCreate = (): WorkCreateController => {
     isSubmitting,
     canCreateEmpty,
     canSubmitSingle,
+    canOpenBookReview,
     errorMessage,
     handleText,
     handleScopeChange,
@@ -383,5 +505,8 @@ export const useWorkCreate = (): WorkCreateController => {
     handleCreateEmpty,
     handleOpenCastReview,
     handleCreateSingleEpisode,
+    handleOpenBookReview,
+    handleImportBook,
+    handleAdoptResearch,
   };
 };

@@ -99,11 +99,13 @@ const props = withDefaults(defineProps<Props>(), {
   hint: undefined,
 });
 
-const emits = defineEmits<{
+interface Emits {
   assign: [characterId: string];
   add: [name: string];
   delivery: [direction: string];
-}>();
+}
+
+const emits = defineEmits<Emits>();
 
 const speaker = useTemplateRef<HTMLElement>('speaker');
 const guide = useTemplateRef<HTMLFormElement>('guide');

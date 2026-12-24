@@ -171,7 +171,7 @@ const locate = async (root: string, relative: string, create = false) => {
 const mediaLimit = (kind: 'image' | 'audio', relative: string) =>
   kind === 'image'
     ? (relative.startsWith('projects/covers/') || relative.startsWith('projects/avatars/') ? 512 : 256) * 1024
-    : (relative.startsWith('imports/') ? 128 : 32) * 1024 * 1024;
+    : (relative.startsWith('projects/mixes/') ? 512 : relative.startsWith('imports/') ? 128 : 32) * 1024 * 1024;
 
 const assetRootOf = (db: DatabaseSync, id: string, fallback: string): string => {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='asset_roots'").get();

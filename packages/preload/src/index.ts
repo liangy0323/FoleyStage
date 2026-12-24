@@ -45,6 +45,17 @@ const bridge: IpcBridge = {
     saveCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_SAVE_CHARACTER, input),
     bindCharacterVoice: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_BIND_CHARACTER_VOICE, input),
     deleteCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_DELETE_CHARACTER, input),
+    applyCast: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_APPLY_CAST, input),
+    importBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_IMPORT_BOOK, input),
+    getManuscripts: (workId) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_GET_MANUSCRIPTS, workId),
+    confirmBookPlan: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_CONFIRM_BOOK_PLAN, input),
+    updateReadingPlan: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_UPDATE_READING_PLAN, input),
+    createEpisodeFromPlan: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_CREATE_EPISODE_FROM_PLAN, input),
+    researchBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_RESEARCH_BOOK, input),
+    storyHistory: (workId) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_STORY_HISTORY, workId),
+    storyDiscuss: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_STORY_DISCUSS, input),
+    storyStop: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_STORY_STOP, input),
+    storyAccept: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_STORY_ACCEPT, input),
   },
   episodes: {
     createSingle: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CREATE_SINGLE, input),
@@ -66,6 +77,44 @@ const bridge: IpcBridge = {
     batchAssignSpeaker: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_BATCH_ASSIGN, input),
     precheckGenerate: (workId, episodeId) =>
       ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PRECHECK_GENERATE, workId, episodeId),
+    directorDiscuss: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_DISCUSS, input),
+    directorStop: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_STOP, input),
+    onDirectorProgress: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        progress: import('@foleystage/shared').DirectorDiscussProgress
+      ) => listener(progress);
+      ipcRenderer.on(IPC_CHANNELS.EPISODES_DIRECTOR_PROGRESS, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.EPISODES_DIRECTOR_PROGRESS, handler);
+      };
+    },
+    directorAccept: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_ACCEPT, input),
+    directorUndo: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_UNDO, input),
+    saveSoundCue: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_SAVE_SOUND_CUE, input),
+    removeSoundCue: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_REMOVE_SOUND_CUE, input),
+    toggleSegmentBreak: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_TOGGLE_SEGMENT_BREAK, input),
+    updateSegmentSound: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_UPDATE_SEGMENT_SOUND, input),
+    planSegmentTrial: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PLAN_SEGMENT_TRIAL, input),
+    confirmSegmentTrial: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CONFIRM_SEGMENT_TRIAL, input),
+    cancelTrialQuote: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CANCEL_TRIAL_QUOTE, input),
+    readSegmentAudio: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_SEGMENT_AUDIO, input),
+    skipPendingCues: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_SKIP_PENDING_CUES, input),
+    planEpisodeProduce: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PLAN_PRODUCE, input),
+    confirmEpisodeProduce: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CONFIRM_PRODUCE, input),
+    cancelProduceQuote: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CANCEL_PRODUCE_QUOTE, input),
+    onProduceProgress: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        progress: import('@foleystage/shared').EpisodeProduceProgress
+      ) => listener(progress);
+      ipcRenderer.on(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, handler);
+      };
+    },
+    readMixAudio: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_MIX_AUDIO, input),
+    exportMix: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_EXPORT_MIX, input),
   },
   speech: {
     builtins: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_BUILTINS, ...args),

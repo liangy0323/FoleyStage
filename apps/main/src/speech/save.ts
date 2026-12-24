@@ -92,6 +92,21 @@ export const saveCandidate = async (ledger: SpeechLedger, raw: unknown): Promise
       clone ? Number(input.normalize) : null,
       clone ? 'generation_jobs/' + parent.id : null
     );
+    // 若个人设计/克隆音色的样音满足千问 Next 参考音频规范（<= 30s 且 <= 10MB），同步登记合法参考干声授权
+    if (duration >= 1 && duration <= 30_000 && sample.length >= 1 && sample.length <= 10 * 1024 * 1024) {
+      db.prepare(
+        `INSERT OR IGNORE INTO voice_refs(id, voice_id, asset_id, duration_ms, bytes, mime, source, rights_ref)
+         VALUES (?, ?, ?, ?, ?, 'audio/wav', ?, ?)`
+      ).run(
+        'ref-' + parent.id,
+        parent.id,
+        job.result_asset_id,
+        duration,
+        sample.length,
+        clone ? 'clone' : 'design',
+        'generation_jobs/' + parent.id
+      );
+    }
     return parent.id;
   });
 };

@@ -1,5 +1,5 @@
 import type { AgentUsage } from './agent';
-import type { ThinkingEffort } from './settings';
+import type { EpisodeExportFormat, EpisodeLoudnessLufs, ThinkingEffort } from './settings';
 import type { WorkCharacterRoleType, WorkDefaultMode, WorkDetail } from './works';
 
 /**
@@ -94,6 +94,7 @@ export interface CreateSingleEpisodeInput {
     synopsis?: string;
     defaultMode?: WorkDefaultMode;
     cover?: Uint8Array | null;
+    outlineMd?: string;
   };
 
   /**
@@ -133,14 +134,19 @@ export interface CreateSingleEpisodeResult {
 }
 
 /**
- * 首集原稿角色初稿提取入参（只截取前 4,000 字）
+ * 角色初稿提取入参（单集取前 4,000 字；整本仅采样勾选的前 3 集各前 4,000 字）
  */
 export interface ExtractCastInput {
   operationId: string;
   workId?: string;
   workTitle: string;
   mode: WorkDefaultMode;
-  excerpt: string;
+  /** 单段摘要（向后兼容单集首集调用） */
+  excerpt?: string;
+  /** 整本前最多 3 集采样摘要（每段截断至 4,000 字） */
+  excerpts?: string[];
+  /** 可选故事档案摘要，辅助旁白风格与角色性格提取 */
+  outlineMd?: string;
   providerId?: string;
   model?: string;
   effort?: ThinkingEffort | null;
@@ -288,6 +294,16 @@ export interface EpisodeLine {
 }
 
 /**
+ * 已落盘且与当前剧本兼容的本段录音摘要（单段试制与后续整集复用共用）
+ */
+export interface SegmentRecordingSummary {
+  requestId: string;
+  assetId: string;
+  durationMs: number;
+  createdAtMs: number;
+}
+
+/**
  * 导演稿的连录段规划
  */
 export interface EpisodeSegment {
@@ -302,6 +318,7 @@ export interface EpisodeSegment {
   sceneSound: string | null;
   lockedBefore: boolean;
   estimatedMs: number | null;
+  recording: SegmentRecordingSummary | null;
 }
 
 /**
@@ -351,6 +368,495 @@ export interface EpisodePrepareRunSummary {
 }
 
 /**
+ * 单集导演台持久化的对话消息（对应 conversation 表 scope = 'director'）
+ */
+export interface EpisodeDirectorMessage {
+  id: string;
+  speaker: 'author' | 'assistant';
+  body: string;
+  createdAtMs: number;
+}
+
+/**
+ * AI 导演提案中针对单句演播指导的改动项
+ */
+export interface DirectorLineChange {
+  lineId: string;
+  linePosition: number;
+  speakerName: string;
+  previousDirection: string | null;
+  direction: string;
+  expression?: string | null;
+  intent?: string | null;
+  gapAfterMs?: number | null;
+  overwritesManual: boolean;
+}
+
+/**
+ * AI 导演针对当前剧本版本生成的局部演法调整提案（未采纳绝不落正式稿）
+ */
+export interface DirectorProposal {
+  id: string;
+  baseScriptRev: number;
+  kind: 'delivery';
+  reason: string;
+  warning: string | null;
+  changes: DirectorLineChange[];
+  affectedLineIds: string[];
+  rerecordSegmentIds: string[];
+  conflicts: string[];
+}
+
+/**
+ * 与 AI 导演发起讨论或演法调整请求的入参
+ */
+export interface DirectorDiscussInput {
+  operationId: string;
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  request: string;
+  /**
+   * 选中的稳定台词 ID 列表；空数组表示讨论整集
+   */
+  selectedLineIds: string[];
+  providerId?: string;
+  model?: string;
+  effort?: ThinkingEffort | null;
+}
+
+/**
+ * 停止当前正在执行的 AI 导演对话
+ */
+export interface DirectorStopInput {
+  workId: string;
+  episodeId: string;
+  operationId?: string;
+}
+
+/**
+ * 主进程实时推送的 AI 导演流式阶段事件
+ */
+export interface DirectorDiscussProgress {
+  operationId: string;
+  workId: string;
+  episodeId: string;
+  phase: 'thinking' | 'streaming';
+}
+
+/**
+ * AI 导演讨论返回结果（只讨论时 proposal 为 null；停止/失败/过期绝不写库）
+ */
+export type DirectorDiscussResult =
+  | {
+      state: 'succeeded';
+      authorMessage: EpisodeDirectorMessage;
+      assistantMessage: EpisodeDirectorMessage;
+      proposal: DirectorProposal | null;
+      usage: AgentUsage;
+    }
+  | {
+      state: 'cancelled' | 'failed' | 'stale';
+      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'STALE';
+      message: string;
+      usage: AgentUsage;
+    };
+
+/**
+ * 采纳 AI 导演演法提案的入参（强制校对 baseScriptRev 防覆盖之后手改）
+ */
+export interface DirectorAcceptInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  proposalId: string;
+  changes: Array<{
+    lineId: string;
+    direction: string;
+    expression?: string | null;
+    intent?: string | null;
+    gapAfterMs?: number | null;
+  }>;
+}
+
+/**
+ * 采纳演法提案结果（返回新版本详情及可供撤销回退的上一版本号）
+ */
+export interface DirectorAcceptResult {
+  detail: EpisodeStudioDetail;
+  previousScriptRev: number;
+}
+
+/**
+ * 撤销演法或声音安排调整入参（服务端以新版本恢复 targetScriptRev 快照，不回写历史）
+ */
+export interface DirectorUndoInput {
+  workId: string;
+  episodeId: string;
+  currentScriptRev: number;
+  targetScriptRev: number;
+}
+
+/**
+ * 剧本单次编辑通用返回（附带上一版本号供一键撤销）
+ */
+export interface EpisodeScriptMutationResult {
+  detail: EpisodeStudioDetail;
+  previousScriptRev: number;
+}
+
+/**
+ * 新增或更新一条独立音效/配乐安排
+ */
+export interface SaveSoundCueInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  /**
+   * 编辑已有安排时传入；新增时省略
+   */
+  cueId?: string;
+  kind: 'sfx' | 'bgm';
+  libraryItemId: string;
+  startLineId: string;
+  endLineId?: string | null;
+  anchorKind: 'start' | 'middle' | 'end';
+  waitBeforeNextLine?: boolean;
+  playMode?: 'once' | 'loop';
+  gainDb: number;
+  fadeInMs: number;
+  fadeOutMs: number;
+}
+
+/**
+ * 移除一条独立音效或配乐安排
+ */
+export interface RemoveSoundCueInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  cueId: string;
+}
+
+/**
+ * 在指定台词前手动拆段或取消手动拆段
+ */
+export interface ToggleSegmentBreakInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  lineId: string;
+}
+
+/**
+ * 更新或清空指定连录段的随段场景声音描述
+ */
+export interface UpdateSegmentSoundInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  segmentId: string;
+  sceneSound: string | null;
+}
+
+/**
+ * 单段试制报价预检入参
+ */
+export interface PlanSegmentTrialInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  segmentId: string;
+  /**
+   * 已有兼容试制录音时，是否明确申请重新录制新候选
+   */
+  forceRerecord?: boolean;
+}
+
+/**
+ * 单段试制预检中待上传的参考音频披露项
+ */
+export interface TrialReferenceDisclosure {
+  slot: number;
+  characterId: string;
+  characterName: string;
+  voiceId: string;
+  voiceName: string;
+  source: 'design' | 'clone' | 'builtin' | 'derived';
+  durationMs: number;
+  bytes: number;
+  rightsRef: string;
+}
+
+/**
+ * 单段试制报价预检结果（未通过直接给出阻塞清单，绝不发起云端请求）
+ */
+export type PlanSegmentTrialResult =
+  | {
+      ok: true;
+      quoteId: string;
+      requestId: string;
+      reused: boolean;
+      reusedRecording: SegmentRecordingSummary | null;
+      segmentId: string;
+      segmentNumber: number;
+      firstPosition: number;
+      lastPosition: number;
+      lineCount: number;
+      sceneSound: string | null;
+      model: string;
+      workspaceId: string;
+      expiresAtMs: number;
+      estimatedMicros: number | null;
+      references: TrialReferenceDisclosure[];
+      compiledPreview: string;
+    }
+  | {
+      ok: false;
+      code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
+      message: string;
+      issues: string[];
+    };
+
+/**
+ * 确认执行单段试制入参（必须双项明确授权：计费授权 + 参考上传授权）
+ */
+export interface ConfirmSegmentTrialInput {
+  workId: string;
+  episodeId: string;
+  quoteId: string;
+  approveCost: boolean;
+  consentToUpload: boolean;
+}
+
+/**
+ * 单段试制执行结果
+ */
+export type ConfirmSegmentTrialResult =
+  | {
+      state: 'ready';
+      detail: EpisodeStudioDetail;
+      recording: SegmentRecordingSummary;
+      providerRequestId: string | null;
+    }
+  | {
+      state: 'failed' | 'unknown' | 'received' | 'expired';
+      code: string;
+      message: string;
+      providerRequestId: string | null;
+    };
+
+/**
+ * 取消尚未发送的试制报价
+ */
+export interface CancelTrialQuoteInput {
+  workId: string;
+  episodeId: string;
+  quoteId: string;
+}
+
+/**
+ * 读取已落盘单段试制音频的入参
+ */
+export interface ReadSegmentAudioInput {
+  workId: string;
+  episodeId: string;
+  requestId: string;
+}
+
+/**
+ * 单集已落盘的历史混音母带摘要（用于底部播放器与版本切换回听，解绑音色后旧版仍可听）
+ */
+export interface EpisodeMixSummary {
+  rev: number;
+  scriptRev: number;
+  durationMs: number;
+  createdAtMs: number;
+  isCurrent: boolean;
+}
+
+/**
+ * 跳过未匹配素材（pending -> skipped）的入参
+ */
+export interface SkipPendingCuesInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+}
+
+/**
+ * 整集配音 / 局部返录 / 更新混音报价预检入参
+ */
+export interface PlanEpisodeProduceInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+}
+
+/**
+ * 整集预检中的单段新录或复用摘要
+ */
+export interface ProduceSegmentPlanItem {
+  segmentId: string;
+  segmentNumber: number;
+  firstPosition: number;
+  lastPosition: number;
+  lineCount: number;
+  sceneSound: string | null;
+  characterNames: string[];
+  reused: boolean;
+  reusedDurationMs: number | null;
+}
+
+/**
+ * 整集配音 / 局部返录 / 更新混音预检结果（零云端请求）
+ */
+export type PlanEpisodeProduceResult =
+  | {
+      ok: true;
+      mode: 'record_and_mix' | 'remix_only';
+      quoteId: string;
+      model: string;
+      workspaceId: string;
+      expiresAtMs: number;
+      estimatedMicros: number | null;
+      recordSegments: ProduceSegmentPlanItem[];
+      reuseSegments: ProduceSegmentPlanItem[];
+      newLineCount: number;
+      reusedLineCount: number;
+      references: TrialReferenceDisclosure[];
+      pendingCueLabels: string[];
+    }
+  | {
+      ok: false;
+      code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
+      message: string;
+      firstIssueLineId: string | null;
+      issues: string[];
+    };
+
+/**
+ * 确认执行整集配音或仅更新混音入参
+ */
+export interface ConfirmEpisodeProduceInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  mode: 'record_and_mix' | 'remix_only';
+  quoteId?: string;
+  approveCost?: boolean;
+  consentToUpload?: boolean;
+}
+
+/**
+ * 主进程实时推送的整集配音与本地混音进度
+ */
+export interface EpisodeProduceProgress {
+  workId: string;
+  episodeId: string;
+  mode: 'record_and_mix' | 'remix_only';
+  step: 'check' | 'record' | 'mix' | 'done';
+  stepIndex: number;
+  doneSegments: number;
+  totalSegments: number;
+  doneLines: number;
+  totalLines: number;
+  message?: string;
+}
+
+/**
+ * 整集配音 / 局部返录 / 更新混音执行结果（支持部分成功保留已录段）
+ */
+export type ConfirmEpisodeProduceResult =
+  | {
+      state: 'ready';
+      detail: EpisodeStudioDetail;
+      mix: EpisodeMixSummary;
+      recordedCount: number;
+      reusedCount: number;
+    }
+  | {
+      state: 'partial' | 'failed' | 'unknown' | 'expired';
+      code: string;
+      message: string;
+      completedSegments: number;
+      totalSegments: number;
+      providerRequestId: string | null;
+      detail: EpisodeStudioDetail | null;
+    };
+
+/**
+ * 取消尚未提交的整集配音报价
+ */
+export interface CancelProduceQuoteInput {
+  workId: string;
+  episodeId: string;
+  quoteId: string;
+}
+
+/**
+ * 读取指定混音版本母带音频的入参
+ */
+export interface ReadMixAudioInput {
+  workId: string;
+  episodeId: string;
+  mixRev: number;
+}
+
+/**
+ * 外部成片交付清单中的单个已落盘文件
+ */
+export interface ExportedFileItem {
+  type: 'audio' | 'stem_speech' | 'stem_sfx' | 'stem_bgm' | 'lrc';
+  /** 相对于导出目标目录的路径 */
+  path: string;
+  /** 完整绝对路径（便于前端定位文件） */
+  fullPath: string;
+  bytes: number;
+  sha256: string;
+}
+
+/**
+ * 历史导出记录摘要
+ */
+export interface EpisodeExportSummary {
+  id: string;
+  mixRev: number;
+  format: EpisodeExportFormat;
+  loudnessTarget: EpisodeLoudnessLufs;
+  withLrc: boolean;
+  subtitlePath: string | null;
+  files: ExportedFileItem[];
+  createdAtMs: number;
+}
+
+/**
+ * 执行本地成片导出的入参（零语音请求，纯本地交付）
+ */
+export interface ExportMixInput {
+  workId: string;
+  episodeId: string;
+  mixRev: number;
+  format: EpisodeExportFormat;
+  loudnessLufs: EpisodeLoudnessLufs;
+  withLrc: boolean;
+  destinationDir: string;
+  baseName?: string;
+}
+
+/**
+ * 本地成片导出结果
+ */
+export interface ExportMixResult {
+  exportRecord: EpisodeExportSummary;
+  destinationDir: string;
+  primaryFilePath: string;
+  measuredLufs: number | null;
+  appliedGainDb: number;
+  detail: EpisodeStudioDetail;
+}
+
+/**
  * 单集导演台完整持久化视图模型
  */
 export interface EpisodeStudioDetail {
@@ -377,6 +883,10 @@ export interface EpisodeStudioDetail {
   lines: EpisodeLine[];
   segments: EpisodeSegment[];
   soundCues: EpisodeSoundCue[];
+  directorMessages: EpisodeDirectorMessage[];
+  mixes: EpisodeMixSummary[];
+  exports: EpisodeExportSummary[];
+  canRemixOnly: boolean;
   pendingPrepareRun: EpisodePrepareRunSummary | null;
 }
 
@@ -447,4 +957,24 @@ export interface EpisodesAPI {
   updateLine: (input: UpdateEpisodeLineInput) => Promise<EpisodeStudioDetail>;
   batchAssignSpeaker: (input: BatchAssignSpeakerInput) => Promise<EpisodeStudioDetail>;
   precheckGenerate: (workId: string, episodeId: string) => Promise<PrecheckGenerateResult>;
+  directorDiscuss: (input: DirectorDiscussInput) => Promise<DirectorDiscussResult>;
+  directorStop: (input: DirectorStopInput) => Promise<boolean>;
+  onDirectorProgress: (listener: (progress: DirectorDiscussProgress) => void) => () => void;
+  directorAccept: (input: DirectorAcceptInput) => Promise<DirectorAcceptResult>;
+  directorUndo: (input: DirectorUndoInput) => Promise<EpisodeStudioDetail>;
+  saveSoundCue: (input: SaveSoundCueInput) => Promise<EpisodeScriptMutationResult>;
+  removeSoundCue: (input: RemoveSoundCueInput) => Promise<EpisodeScriptMutationResult>;
+  toggleSegmentBreak: (input: ToggleSegmentBreakInput) => Promise<EpisodeScriptMutationResult>;
+  updateSegmentSound: (input: UpdateSegmentSoundInput) => Promise<EpisodeScriptMutationResult>;
+  planSegmentTrial: (input: PlanSegmentTrialInput) => Promise<PlanSegmentTrialResult>;
+  confirmSegmentTrial: (input: ConfirmSegmentTrialInput) => Promise<ConfirmSegmentTrialResult>;
+  cancelTrialQuote: (input: CancelTrialQuoteInput) => Promise<boolean>;
+  readSegmentAudio: (input: ReadSegmentAudioInput) => Promise<Uint8Array>;
+  skipPendingCues: (input: SkipPendingCuesInput) => Promise<EpisodeScriptMutationResult>;
+  planEpisodeProduce: (input: PlanEpisodeProduceInput) => Promise<PlanEpisodeProduceResult>;
+  confirmEpisodeProduce: (input: ConfirmEpisodeProduceInput) => Promise<ConfirmEpisodeProduceResult>;
+  cancelProduceQuote: (input: CancelProduceQuoteInput) => Promise<boolean>;
+  onProduceProgress: (listener: (progress: EpisodeProduceProgress) => void) => () => void;
+  readMixAudio: (input: ReadMixAudioInput) => Promise<Uint8Array>;
+  exportMix: (input: ExportMixInput) => Promise<ExportMixResult>;
 }

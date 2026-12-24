@@ -8,7 +8,7 @@
       <p :title="props.title">{{ props.title }}</p>
       <ol>
         <li
-          v-for="(label, i) in PREPARE_STEP_LABELS"
+          v-for="(label, i) in stepLabels"
           :key="label"
           :class="{
             'is-active': props.status === 'running' && props.stepIndex === i,
@@ -21,15 +21,33 @@
           <span v-else class="studio-progress__pending" />
           {{ label }}
           <small
-            v-if="i === 0 && props.totalChunks && props.totalChunks > 1"
+            v-if="props.mode === 'prepare' && i === 0 && props.totalChunks && props.totalChunks > 1"
             class="u-tabular"
           >
             {{ props.completedChunks }} / {{ props.totalChunks }} 段
           </small>
+          <small
+            v-else-if="props.mode === 'record_and_mix' && i === 1 && props.totalSegments > 0 && props.stepIndex >= 1"
+            class="u-tabular"
+          >
+            {{ props.doneSegments }} / {{ props.totalSegments }} 段
+          </small>
         </li>
       </ol>
 
-      <div v-if="props.status !== 'running' && props.status !== 'succeeded'" class="studio-progress__notice" role="alert">
+      <progress
+        v-if="props.mode === 'record_and_mix' && props.totalSegments > 0 && props.stepIndex >= 1"
+        class="studio-progress__meter"
+        aria-label="人声合成进度"
+        :max="props.totalSegments"
+        :value="props.doneSegments"
+      />
+
+      <div
+        v-if="props.mode === 'prepare' && props.status !== 'running' && props.status !== 'succeeded'"
+        class="studio-progress__notice"
+        role="alert"
+      >
         <p>{{ props.message || '本集准备尚未完成，已保留原稿，可随时重试。' }}</p>
         <div class="studio-progress__actions">
           <base-button
@@ -52,15 +70,16 @@
         </div>
       </div>
 
-      <div v-else-if="props.status === 'running'" class="studio-progress__actions">
+      <div v-else-if="props.mode === 'prepare' && props.status === 'running'" class="studio-progress__actions">
         <base-button variant="ghost" size="sm" @click="emits('stop')">停止准备</base-button>
       </div>
 
       <footer>
         <span class="u-tabular">{{ props.note }}</span>
-        <span v-if="props.totalChunks && props.totalChunks > 1" class="u-tabular">
+        <span v-if="props.mode === 'prepare' && props.totalChunks && props.totalChunks > 1" class="u-tabular">
           已验收 {{ props.completedChunks }} / {{ props.totalChunks }} 段
         </span>
+        <span v-else-if="props.mode !== 'prepare' && props.message">{{ props.message }}</span>
       </footer>
     </div>
   </section>
@@ -75,30 +94,62 @@ const PREPARE_STEP_LABELS = [
   '整理音效与配乐',
 ] as const;
 
+const PRODUCE_STEP_LABELS = [
+  '核对配音条件与参考音频',
+  '合成并下载新录片段',
+  '本地合成整集多轨母带',
+] as const;
+
+const REMIX_STEP_LABELS = ['核对可复用录音与声音素材', '本地合成整集多轨母带'] as const;
+
 interface Props {
+  mode?: 'prepare' | 'record_and_mix' | 'remix_only';
   title: string;
   note: string;
   stepIndex: number;
   status: 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled';
-  completedChunks: number;
-  totalChunks: number | null;
+  completedChunks?: number;
+  totalChunks?: number | null;
+  doneSegments?: number;
+  totalSegments?: number;
   reason?: string | null;
   message?: string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  mode: 'prepare',
+  completedChunks: 0,
+  totalChunks: null,
+  doneSegments: 0,
+  totalSegments: 0,
   reason: null,
   message: '',
 });
 
-const emits = defineEmits<{
+interface Emits {
   stop: [];
   retry: [];
   back: [];
   'open-settings': [];
-}>();
+}
+
+const emits = defineEmits<Emits>();
+
+const stepLabels = computed<readonly string[]>(() => {
+  if (props.mode === 'record_and_mix') return PRODUCE_STEP_LABELS;
+  if (props.mode === 'remix_only') return REMIX_STEP_LABELS;
+  return PREPARE_STEP_LABELS;
+});
 
 const heading = computed<string>(() => {
+  if (props.mode === 'record_and_mix') {
+    if (props.stepIndex === 0) return '正在检查配音条件';
+    if (props.stepIndex === 1) return '正在生成配音';
+    return '正在完成本地混音';
+  }
+  if (props.mode === 'remix_only') {
+    return props.stepIndex === 0 ? '正在核对可复用录音' : '正在更新本地混音';
+  }
   if (props.status === 'running') return '正在准备本集剧本';
   if (props.reason === 'CONFIG') return '尚未配置聊天模型';
   if (props.reason === 'INCOMPLETE_COVERAGE') return '本集准备未完整覆盖原稿';

@@ -56,7 +56,7 @@ export const commandSchema = z.discriminatedUnion('type', [
       apiKey: z.string(),
       proxyUrl: z.url().nullable(),
     }),
-    kind: z.enum(['discussion', 'voice_prompt', 'cast', 'prepare']),
+    kind: z.enum(['discussion', 'voice_prompt', 'cast', 'prepare', 'director', 'research', 'story']),
     context: z.string().max(128000),
     budget: z.strictObject({
       steps: count.min(1).max(12),

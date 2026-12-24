@@ -1,5 +1,37 @@
 <template>
-  <base-page>
+  <role-review
+    v-if="work && extractingCast"
+    :work-id="work.id"
+    :title="work.title"
+    :mode="work.defaultMode"
+    :excerpts="castSampleExcerpts"
+    :outline-md="work.outlineMd || ''"
+    :existing="work.characters"
+    :scope="castSampleExcerpts.length <= 1 ? '首集原稿' : `前 ${castSampleExcerpts.length} 集原稿`"
+    action="加入角色管理"
+    retry
+    :submitting="applyingCast"
+    @back="handleCloseCastExtract"
+    @confirm="handleApplyExtractedCast"
+  />
+
+  <book-review
+    v-else-if="work && resumingManuscript"
+    v-model="resumeParts"
+    :work-id="work.id"
+    :title="work.title"
+    :file-name="resumingManuscript.fileName"
+    :body="resumingManuscript.body"
+    :mode="work.defaultMode"
+    :outline-md="work.outlineMd || ''"
+    :existing="work.characters"
+    resume
+    :submitting="confirmingBookPlan"
+    @back="resumingManuscript = null"
+    @confirm="handleConfirmPendingPlan"
+  />
+
+  <base-page v-else @reach-bottom="handleLoadMoreEpisodes">
     <template #header>
       <base-page-header title="作品空间" back-label="返回有声剧列表" @back="handleBack">
         <template v-if="work" #actions>
@@ -66,19 +98,35 @@
       </div>
 
       <section v-if="activeTab === 'episodes'" class="work-space__panel" aria-label="剧集列表">
-        <base-empty v-if="work.episodes.length === 0" title="还没有剧集" description="拿到第一集原稿后，可以随时添加。">
+        <div v-if="pendingManuscript" class="work-space__continue">
+          <base-icon icon="BookOpenText" :size="22" aria-hidden="true" />
+          <div>
+            <strong>{{ pendingManuscript.fileName || '完整原稿' }} · 待确认分集</strong>
+            <p class="u-tabular">已保留完整原稿和 {{ pendingManuscript.parts.length }} 条分集建议</p>
+          </div>
+          <base-button size="sm" variant="primary" @click="handleResumeReview">继续确认分集</base-button>
+        </div>
+
+        <base-empty
+          v-if="work.episodes.length === 0 && !pendingManuscript"
+          title="还没有剧集"
+          description="拿到第一集原稿后，可以随时添加。"
+        >
           <base-button size="sm" @click="handleCreateEpisode">
             <base-icon icon="Plus" :size="14" aria-hidden="true" />添加第一集
           </base-button>
         </base-empty>
 
-        <base-empty v-else-if="filteredEpisodes.length === 0" title="没有找到符合条件的剧集">
+        <base-empty
+          v-else-if="work.episodes.length > 0 && filteredEpisodes.length === 0"
+          title="没有找到符合条件的剧集"
+        >
           <base-button size="sm" @click="handleClearEpisodeFilters">清空筛选</base-button>
         </base-empty>
 
-        <div v-else class="work-space__episodes">
+        <div v-else-if="filteredEpisodes.length > 0" class="work-space__episodes">
           <button
-            v-for="ep in filteredEpisodes"
+            v-for="ep in filteredEpisodes.slice(0, episodeLimit)"
             :key="ep.id"
             type="button"
             class="app-card app-card--interactive work-space__episode"
@@ -101,35 +149,85 @@
               <base-icon icon="ArrowRight" :size="14" aria-hidden="true" />
             </span>
           </button>
+
+          <p v-if="filteredEpisodes.length > 50" class="work-space__count u-tabular">
+            已显示 {{ Math.min(episodeLimit, filteredEpisodes.length) }} / {{ filteredEpisodes.length }} 集
+          </p>
         </div>
       </section>
 
-      <story-partner v-else-if="activeTab === 'outline'" :key="work.id" :work="work" />
+      <story-partner v-else-if="activeTab === 'outline'" :key="work.id" :work="work" @updated="handleWorkUpdated" />
 
       <section v-else class="work-space__panel" aria-label="原稿目录">
-        <base-empty title="还没有导入的原稿" description="整本导入后可在这里管理分集，单集原文可在导演台对照。" />
+        <div v-if="pendingManuscript" class="work-space__continue">
+          <base-icon icon="BookOpenText" :size="20" aria-hidden="true" />
+          <div>
+            <strong>{{ pendingManuscript.fileName || '完整原稿' }} · 待确认分集</strong>
+            <p class="u-tabular">共 {{ pendingManuscript.parts.length }} 条分集建议等待确认</p>
+          </div>
+          <base-button size="sm" variant="primary" @click="handleResumeReview">继续确认分集</base-button>
+        </div>
+
+        <template v-else-if="activeBook && activePlanPart">
+          <div class="work-space__continue">
+            <base-select
+              v-model="selectedBookIndex"
+              :options="bookSelectOptions"
+              aria-label="选择原稿"
+              @update:model-value="selectedPlanIndex = 0"
+            />
+            <base-button
+              size="sm"
+              variant="primary"
+              :loading="openingPlanEpisode"
+              @click="handleOpenOrCreatePlanPart"
+            >
+              {{ activePlanPart.episodeId ? '打开本集' : '制作这一集' }}
+            </base-button>
+          </div>
+          <reading-plan
+            v-model:index="selectedPlanIndex"
+            :manuscript="activeBook"
+            :busy="updatingPlan"
+            @update-parts="handleUpdatePlanParts"
+          />
+        </template>
+
+        <base-empty v-else title="还没有导入的原稿" description="整本导入后可在这里管理分集，单集原文可在导演台对照。" />
       </section>
     </section>
 
     <base-dialog v-if="work" v-model="showCast" title="角色管理" :width="1024" align-center>
       <work-cast :work="work" @updated="handleWorkUpdated" />
+      <template v-if="canExtractFromBook" #footer>
+        <base-button size="sm" @click="handleStartCastExtract">
+          <base-icon icon="Users" :size="14" aria-hidden="true" />从原稿提取角色
+        </base-button>
+      </template>
     </base-dialog>
   </base-page>
 </template>
 
 <script setup lang="ts">
+import BookReview from '@/components/business/book-review/index.vue';
+import ReadingPlan from '@/components/business/reading-plan/index.vue';
+import RoleReview from '@/components/business/role-review/index.vue';
 import WorkCast from '@/components/business/work-cast/index.vue';
-import { extractWorkErrorMessage } from '@/services';
+import { toast } from '@/composables';
+import { extractWorkErrorMessage, getWorksService } from '@/services';
 import { useVoiceLibraryStore, useWorkbenchStore } from '@/stores';
 import type {
+  BookPlanPart,
+  DraftCastCharacter,
   EpisodeStatus,
   SectionLoadStatus,
   SegmentedOption,
   SelectOption,
+  WorkBookManuscript,
   WorkDetail,
   WorkEpisodeSummary,
 } from '@/types';
-import { formatDramaDuration, formatEpisodeFullTitle } from '@/utils';
+import { collectBookRoleExcerpts, formatDramaDuration, formatEpisodeFullTitle } from '@/utils';
 
 import DramaHero from './components/drama-hero/index.vue';
 import StoryPartner from './components/story-partner/index.vue';
@@ -140,12 +238,28 @@ const workbenchStore = useWorkbenchStore();
 const voiceStore = useVoiceLibraryStore();
 
 const work = ref<WorkDetail | null>(null);
+const manuscripts = ref<WorkBookManuscript[]>([]);
 const status = ref<SectionLoadStatus>('loading');
 const errorMessage = ref('');
 const activeTab = ref<'episodes' | 'outline' | 'books'>('episodes');
 const episodeKeyword = ref('');
 const episodeStatusFilter = ref<'all' | EpisodeStatus>('all');
+const episodeLimit = ref(50);
 const showCast = ref(false);
+
+const selectedBookIndex = ref(0);
+const selectedPlanIndex = ref(0);
+const updatingPlan = ref(false);
+const openingPlanEpisode = ref(false);
+
+const resumingManuscript = ref<WorkBookManuscript | null>(null);
+const resumeParts = ref<BookPlanPart[]>([]);
+const confirmingBookPlan = ref(false);
+let pendingConfirmOpId = '';
+
+const extractingCast = ref(false);
+const applyingCast = ref(false);
+
 let loadSeq = 0;
 
 const statusLabels: Record<EpisodeStatus, string> = {
@@ -171,6 +285,30 @@ const episodeState = (ep: WorkEpisodeSummary): EpisodeStatus => {
 const dramaId = computed<string>(() => String(route.params.dramaId ?? ''));
 const durationText = computed<string>(() => formatDramaDuration(work.value?.totalDurationSec ?? 0));
 
+const pendingManuscript = computed<WorkBookManuscript | null>(
+  () => manuscripts.value.find((item) => item.pendingReview) ?? null
+);
+
+const activeBook = computed<WorkBookManuscript | null>(() => manuscripts.value[selectedBookIndex.value] ?? null);
+const activePlanPart = computed<BookPlanPart | null>(() => activeBook.value?.parts[selectedPlanIndex.value] ?? null);
+
+const bookSelectOptions = computed<SelectOption[]>(() =>
+  manuscripts.value.map((item, idx) => ({
+    label: `${item.fileName || `原稿 ${idx + 1}`} · ${item.body.length.toLocaleString()} 字`,
+    value: idx,
+  }))
+);
+
+const castSampleExcerpts = computed<string[]>(() => {
+  const firstBook = manuscripts.value[0];
+  if (firstBook) {
+    return collectBookRoleExcerpts(firstBook.body, firstBook.parts);
+  }
+  return [];
+});
+
+const canExtractFromBook = computed<boolean>(() => castSampleExcerpts.value.length > 0);
+
 const tabs = computed<readonly SegmentedOption<'episodes' | 'outline' | 'books'>[]>(() => [
   { label: `剧集 ${work.value?.episodeCount ?? 0}`, value: 'episodes' },
   { label: '故事档案', value: 'outline' },
@@ -191,6 +329,12 @@ const filteredEpisodes = computed<WorkEpisodeSummary[]>(() => {
   });
 });
 
+const handleLoadMoreEpisodes = (): void => {
+  if (activeTab.value === 'episodes' && episodeLimit.value < filteredEpisodes.value.length) {
+    episodeLimit.value += 50;
+  }
+};
+
 const handleClearEpisodeFilters = (): void => {
   episodeKeyword.value = '';
   episodeStatusFilter.value = 'all';
@@ -206,6 +350,7 @@ const handleLoad = async (): Promise<void> => {
   const seq = ++loadSeq;
   if (!targetId) {
     work.value = null;
+    manuscripts.value = [];
     status.value = 'ready';
     return;
   }
@@ -217,10 +362,17 @@ const handleLoad = async (): Promise<void> => {
     const detail = await workbenchStore.getWorkDetail(targetId);
     if (seq !== loadSeq) return;
     work.value = detail;
+    if (detail && detail.manuscriptCount > 0) {
+      manuscripts.value = await getWorksService().getManuscripts(targetId);
+    } else {
+      manuscripts.value = [];
+    }
+    if (seq !== loadSeq) return;
     status.value = 'ready';
   } catch (error) {
     if (seq !== loadSeq) return;
     work.value = null;
+    manuscripts.value = [];
     status.value = 'error';
     errorMessage.value = extractWorkErrorMessage(error, '读取作品资料失败，请重试。');
   }
@@ -241,6 +393,132 @@ const handleOpenCast = (): void => {
   void voiceStore.ensureLoaded();
 };
 
+const handleStartCastExtract = (): void => {
+  showCast.value = false;
+  extractingCast.value = true;
+};
+
+const handleCloseCastExtract = (): void => {
+  extractingCast.value = false;
+  showCast.value = true;
+};
+
+const handleApplyExtractedCast = async (cast: DraftCastCharacter[]): Promise<void> => {
+  if (!work.value) return;
+  if (!cast.length) {
+    extractingCast.value = false;
+    showCast.value = true;
+    return;
+  }
+  applyingCast.value = true;
+  try {
+    const updated = await getWorksService().applyCast({ workId: work.value.id, cast });
+    work.value = updated;
+    await workbenchStore.syncAfterEpisodeChange(true, false);
+    extractingCast.value = false;
+    showCast.value = true;
+    toast.success('已加入角色管理');
+  } catch (error) {
+    toast.error(extractWorkErrorMessage(error, '保存提取角色失败，请重试。'));
+  } finally {
+    applyingCast.value = false;
+  }
+};
+
+const handleResumeReview = (): void => {
+  if (!pendingManuscript.value) return;
+  pendingConfirmOpId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `plan-${Date.now()}`;
+  resumingManuscript.value = pendingManuscript.value;
+  resumeParts.value = pendingManuscript.value.parts.map((p) => ({ ...p }));
+};
+
+const handleConfirmPendingPlan = async (cast: DraftCastCharacter[]): Promise<void> => {
+  if (!work.value || !resumingManuscript.value || confirmingBookPlan.value) return;
+  confirmingBookPlan.value = true;
+  try {
+    const res = await getWorksService().confirmBookPlan({
+      operationId: pendingConfirmOpId || undefined,
+      workId: work.value.id,
+      manuscriptId: resumingManuscript.value.id,
+      parts: resumeParts.value.map((p) => ({
+        startOffset: p.startOffset,
+        endOffset: p.endOffset,
+        title: p.title,
+        excluded: p.excluded,
+        episodeId: p.episodeId,
+      })),
+      ...(cast.length ? { cast } : {}),
+    });
+    work.value = res.work;
+    manuscripts.value = await getWorksService().getManuscripts(work.value.id);
+    resumingManuscript.value = null;
+    pendingConfirmOpId = '';
+    activeTab.value = 'episodes';
+    episodeKeyword.value = '';
+    episodeStatusFilter.value = 'all';
+    await workbenchStore.syncAfterEpisodeChange(true, false);
+    toast.success(`已确认分集，新增 ${res.createdEpisodeIds.length} 集`);
+  } catch (error) {
+    toast.error(extractWorkErrorMessage(error, '确认分集失败，请重试。'));
+  } finally {
+    confirmingBookPlan.value = false;
+  }
+};
+
+const handleUpdatePlanParts = async (nextParts: BookPlanPart[]): Promise<void> => {
+  if (!work.value || !activeBook.value || updatingPlan.value) return;
+  updatingPlan.value = true;
+  try {
+    const updated = await getWorksService().updateReadingPlan({
+      workId: work.value.id,
+      manuscriptId: activeBook.value.id,
+      parts: nextParts.map((p) => ({
+        startOffset: p.startOffset,
+        endOffset: p.endOffset,
+        title: p.title,
+        excluded: p.excluded,
+        episodeId: p.episodeId,
+      })),
+    });
+    manuscripts.value = manuscripts.value.map((item) => (item.id === updated.id ? updated : item));
+  } catch (error) {
+    toast.error(extractWorkErrorMessage(error, '保存分集目录失败，原目录未变动。'));
+  } finally {
+    updatingPlan.value = false;
+  }
+};
+
+const handleOpenOrCreatePlanPart = async (): Promise<void> => {
+  if (!work.value || !activeBook.value || !activePlanPart.value || openingPlanEpisode.value) return;
+  if (activePlanPart.value.episodeId) {
+    void router.push({
+      name: 'episode',
+      params: { dramaId: work.value.id, episodeId: activePlanPart.value.episodeId },
+    });
+    return;
+  }
+  openingPlanEpisode.value = true;
+  try {
+    const res = await getWorksService().createEpisodeFromPlan({
+      workId: work.value.id,
+      manuscriptId: activeBook.value.id,
+      startOffset: activePlanPart.value.startOffset,
+    });
+    await workbenchStore.syncAfterEpisodeChange(true, false);
+    void router.push({
+      name: 'episode',
+      params: { dramaId: res.workId, episodeId: res.episodeId },
+    });
+  } catch (error) {
+    toast.error(extractWorkErrorMessage(error, '创建分集失败，请重试。'));
+  } finally {
+    openingPlanEpisode.value = false;
+  }
+};
+
 const handleBack = (): void => {
   void router.push({ name: 'dramas' });
 };
@@ -250,13 +528,21 @@ const handleOpenEpisode = (episodeId: string): void => {
   void router.push({ name: 'episode', params: { dramaId: work.value.id, episodeId } });
 };
 
+watch([episodeKeyword, episodeStatusFilter, activeTab], () => {
+  episodeLimit.value = 50;
+});
+
 watch(
   dramaId,
   () => {
     showCast.value = false;
+    resumingManuscript.value = null;
+    extractingCast.value = false;
     activeTab.value = 'episodes';
     episodeKeyword.value = '';
     episodeStatusFilter.value = 'all';
+    selectedBookIndex.value = 0;
+    selectedPlanIndex.value = 0;
     void handleLoad();
   },
   { immediate: true }

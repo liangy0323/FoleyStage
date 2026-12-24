@@ -1,11 +1,27 @@
 import type { ComputedRef, Ref } from 'vue';
 import type { RouteLocationRaw } from 'vue-router';
 import type {
+  ApplyCastInput,
   BindCharacterVoiceInput,
+  BookPlanPart,
+  ConfirmBookPlanInput,
+  ConfirmBookPlanResult,
+  CreateEpisodeFromPlanInput,
+  CreateEpisodeFromPlanResult,
   CreateWorkInput,
   DeleteCharacterInput,
+  ImportBookInput,
+  ImportBookResult,
+  ResearchBookInput,
+  ResearchBookResult,
   SaveCharacterInput,
+  StoryAcceptInput,
+  StoryDiscussInput,
+  StoryDiscussResult,
+  StoryStopInput,
+  UpdateReadingPlanInput,
   UpdateWorkInput,
+  WorkBookManuscript,
   WorkCharacterRoleType,
   WorkCharacterSummary,
   WorkCharacterVoiceSource,
@@ -14,15 +30,32 @@ import type {
   WorkEpisodeSummary,
   WorkOrigin,
   WorksAPI,
+  WorkStoryMessage,
   WorkSummary,
 } from '@foleystage/shared';
 
 export type {
+  ApplyCastInput,
   BindCharacterVoiceInput,
+  BookPlanPart,
+  ConfirmBookPlanInput,
+  ConfirmBookPlanResult,
+  CreateEpisodeFromPlanInput,
+  CreateEpisodeFromPlanResult,
   CreateWorkInput,
   DeleteCharacterInput,
+  ImportBookInput,
+  ImportBookResult,
+  ResearchBookInput,
+  ResearchBookResult,
   SaveCharacterInput,
+  StoryAcceptInput,
+  StoryDiscussInput,
+  StoryDiscussResult,
+  StoryStopInput,
+  UpdateReadingPlanInput,
   UpdateWorkInput,
+  WorkBookManuscript,
   WorkCharacterRoleType,
   WorkCharacterSummary,
   WorkCharacterVoiceSource,
@@ -30,6 +63,7 @@ export type {
   WorkDetail,
   WorkEpisodeSummary,
   WorkOrigin,
+  WorkStoryMessage,
   WorkSummary,
 };
 
@@ -223,6 +257,21 @@ export interface WorkCreateController {
   reviewingCast: Ref<boolean>;
 
   /**
+   * 是否处于整本「确认分集」步骤
+   */
+  reviewingBook: Ref<boolean>;
+
+  /**
+   * 当前编辑中的整本分集草案（确认分集页使用）
+   */
+  bookParts: Ref<BookPlanPart[]>;
+
+  /**
+   * 联网查书已确认采用的首版故事档案 Markdown（改书名自动清空）
+   */
+  adoptedOutlineMd: Ref<string>;
+
+  /**
    * 入口名称（'整本导入' | '单集制作' | ''）
    */
   entry: ComputedRef<WorkCreateEntry>;
@@ -318,6 +367,11 @@ export interface WorkCreateController {
   canSubmitSingle: ComputedRef<boolean>;
 
   /**
+   * 当前是否满足进入「确认分集」条件
+   */
+  canOpenBookReview: ComputedRef<boolean>;
+
+  /**
    * 提交失败时展示的错误信息
    */
   errorMessage: Ref<string>;
@@ -371,4 +425,22 @@ export interface WorkCreateController {
    * 提交单集创建事务（新建作品首集或向已有作品新增单集）并进入单集导演台
    */
   handleCreateSingleEpisode: (cast?: import('./episodes').DraftCastCharacter[]) => Promise<void>;
+
+  /**
+   * 打开整本「确认分集」审核步骤
+   */
+  handleOpenBookReview: () => void;
+
+  /**
+   * 提交整本导入事务（暂时跳过 / 仅制作首个选段 / 确认按勾选预建未开始剧集）
+   */
+  handleImportBook: (
+    action: 'skip' | 'first' | 'confirm',
+    cast?: import('./episodes').DraftCastCharacter[]
+  ) => Promise<void>;
+
+  /**
+   * 采用联网查书核对后的简介与首版故事档案（不覆盖作者已手填简介）
+   */
+  handleAdoptResearch: (summary: string, outlineMd: string) => void;
 }

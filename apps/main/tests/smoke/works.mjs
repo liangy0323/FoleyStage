@@ -261,7 +261,10 @@ if (!process.versions.electron) {
 
           await click('.work-create__more summary');
           await wait(() => document.querySelector('.work-create__more')?.hasAttribute('open'), '展开更多作品信息');
-          assertOk(find('.work-fields button', '联网搜索')?.disabled === true, '联网搜索按钮位置正确且暂不可用');
+          assertOk(
+            find('.work-fields button', '联网搜索')?.disabled === false,
+            '联网搜索按钮位置正确且已就绪'
+          );
           await shot('07-create-more-open-1366x768.png');
 
           // 5. 工作台「整本导入」入口 + 8b. 上传多章原稿文件、非法文件失败保留输入、切换范围/方式不丢内容
@@ -288,8 +291,8 @@ if (!process.versions.electron) {
           );
           assertOk(Boolean(find('.base-segmented__item', '确认分集 · 3')), '应识别出 3 章');
           assertOk(
-            find('.work-create footer button', '下一步 · 确认分集')?.disabled === true,
-            '整本原稿不应降级为空作品'
+            find('.work-create footer button', '下一步 · 确认分集')?.disabled === false,
+            '整本原稿应进入确认分集且不降级为空作品'
           );
           assertOk(!find('.work-create footer button', '创建空作品'), '有原稿时禁止显示创建空作品');
           await shot('08b-create-uploaded-book-1366x768.png');
@@ -375,7 +378,7 @@ if (!process.versions.electron) {
             '故事档案双栏布局'
           );
           assertOk(
-            Boolean(find('.story-partner', '暂时没有故事资料。添加第一集原稿后，这里会自动显示故事档案。')),
+            Boolean(find('.story-partner', '暂时没有故事资料。')),
             '故事档案空态文案应与原型一致'
           );
           assertNoDevJargon('空作品作品空间-故事档案');

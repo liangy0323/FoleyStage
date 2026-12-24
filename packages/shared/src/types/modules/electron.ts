@@ -34,7 +34,18 @@ export type WorksChannel =
   | 'works:delete'
   | 'works:save-character'
   | 'works:bind-character-voice'
-  | 'works:delete-character';
+  | 'works:delete-character'
+  | 'works:apply-cast'
+  | 'works:import-book'
+  | 'works:get-manuscripts'
+  | 'works:confirm-book-plan'
+  | 'works:update-reading-plan'
+  | 'works:create-episode-from-plan'
+  | 'works:research-book'
+  | 'works:story-history'
+  | 'works:story-discuss'
+  | 'works:story-stop'
+  | 'works:story-accept';
 
 /**
  * 单集创建、选角提取、五步准备与导演台核对 IPC 通道。
@@ -48,7 +59,27 @@ export type EpisodesChannel =
   | 'episodes:prepare-progress'
   | 'episodes:update-line'
   | 'episodes:batch-assign'
-  | 'episodes:precheck-generate';
+  | 'episodes:precheck-generate'
+  | 'episodes:director-discuss'
+  | 'episodes:director-stop'
+  | 'episodes:director-progress'
+  | 'episodes:director-accept'
+  | 'episodes:director-undo'
+  | 'episodes:save-sound-cue'
+  | 'episodes:remove-sound-cue'
+  | 'episodes:toggle-segment-break'
+  | 'episodes:update-segment-sound'
+  | 'episodes:plan-segment-trial'
+  | 'episodes:confirm-segment-trial'
+  | 'episodes:cancel-trial-quote'
+  | 'episodes:segment-audio'
+  | 'episodes:skip-pending-cues'
+  | 'episodes:plan-produce'
+  | 'episodes:confirm-produce'
+  | 'episodes:cancel-produce-quote'
+  | 'episodes:produce-progress'
+  | 'episodes:mix-audio'
+  | 'episodes:export-mix';
 
 /**
  * 主进程与安全桥接层约定的全部通道。

@@ -4,26 +4,57 @@ import { z } from 'zod';
 import type {
   AgentUsage,
   BatchAssignSpeakerInput,
+  CancelProduceQuoteInput,
+  CancelTrialQuoteInput,
+  ConfirmEpisodeProduceInput,
+  ConfirmEpisodeProduceResult,
+  ConfirmSegmentTrialInput,
+  ConfirmSegmentTrialResult,
   CreateSingleEpisodeInput,
   CreateSingleEpisodeResult,
+  DirectorAcceptInput,
+  DirectorAcceptResult,
+  DirectorDiscussInput,
+  DirectorDiscussProgress,
+  DirectorDiscussResult,
+  DirectorLineChange,
+  DirectorProposal,
+  DirectorStopInput,
+  DirectorUndoInput,
   DraftCastCharacter,
   EpisodeDirectorContext,
+  EpisodeDirectorMessage,
   EpisodeIssueItem,
   EpisodeLine,
   EpisodePrepareProgress,
   EpisodePrepareRunSummary,
+  EpisodeProduceProgress,
   EpisodeScene,
+  EpisodeScriptMutationResult,
   EpisodeSegment,
   EpisodeSoundCue,
   EpisodeStudioDetail,
+  ExportMixInput,
+  ExportMixResult,
   ExtractCastCandidate,
   ExtractCastInput,
   ExtractCastResult,
+  PlanEpisodeProduceInput,
+  PlanEpisodeProduceResult,
+  PlanSegmentTrialInput,
+  PlanSegmentTrialResult,
   PrecheckGenerateResult,
   PrepareEpisodeInput,
   PrepareEpisodeResult,
+  ReadMixAudioInput,
+  ReadSegmentAudioInput,
+  RemoveSoundCueInput,
+  SaveSoundCueInput,
+  SkipPendingCuesInput,
   StopPrepareInput,
+  ToggleSegmentBreakInput,
   UpdateEpisodeLineInput,
+  UpdateSegmentSoundInput,
   WorkDefaultMode,
 } from '@foleystage/shared';
 import { eventSchema } from '@/agent/protocol';
@@ -34,27 +65,43 @@ import {
   RESERVED_NARRATOR_NAME,
   WorkError,
   detectManagedImage,
-  ensureBuiltinVoiceRegisteredInTx,
   getWorkDetail,
   rootOf,
 } from '@/core/works';
 import { SpeechError, storeCover, unlinkManagedFile } from '@/speech/files';
-import type { AgentTask, ChatConnection, Receipt } from '@/types';
+import type {
+  AgentTask,
+  ChatConnection,
+  ChunkCheckpointData,
+  DraftPendingPayload,
+  EpisodesMainService,
+  EpisodesServiceOptions,
+  ManuscriptChunk,
+  PrepareChunkOutput,
+  Receipt,
+  WorkerLike,
+} from '@/types';
+import { applyDraftCastInTx, syncWorkBookMdCopy } from './book-archive';
 import {
   anchorChunkLinesToManuscript,
   buildContiguousSegments,
   castOutputSchema,
   detectManuscriptKind,
+  directorOutputSchema,
   extractJsonPayload,
   formatLocalDateKey,
+  isWeakDirection,
   prepareChunkOutputSchema,
   splitManuscriptChunks,
   suggestEpisodeTitleFromBody,
   verifyChunkQualityAndCoverage,
-  type AnchoredLineRange,
-  type ManuscriptChunk,
-  type PrepareChunkOutput,
 } from './episode-prepare-helpers';
+import { exportEpisodeMix, readEpisodeExportsList } from './episode-export';
+import {
+  createEpisodeProductionService,
+  readEpisodeMixesList,
+  readSegmentRecordingsMap,
+} from './episode-production';
 
 const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -91,6 +138,7 @@ const createSingleEpisodeSchema = z
         synopsis: z.string().trim().max(2000).optional().default(''),
         defaultMode: modeSchema.optional(),
         cover: imageBytesSchema.nullish(),
+        outlineMd: z.string().trim().max(200_000).optional(),
       })
       .optional(),
     episodeTitle: z.string().trim().max(120).optional().default(''),
@@ -104,19 +152,34 @@ const createSingleEpisodeSchema = z
   })
   .refine((data) => Boolean(data.workId) !== Boolean(data.work), '创建单集须指定已有作品或提供新作品资料。');
 
-const extractCastSchema = z.strictObject({
-  operationId: idSchema,
-  workId: idSchema.optional(),
-  workTitle: z.string().trim().max(120).default('未命名作品'),
-  mode: modeSchema,
-  excerpt: z
-    .string()
-    .refine((v) => v.trim().length > 0, '请先提供原稿正文。')
-    .transform((v) => v.slice(0, 4000)),
-  providerId: idSchema.optional(),
-  model: idSchema.optional(),
-  effort: z.enum(['off', 'on', 'low', 'medium', 'high', 'xhigh', 'max']).nullish(),
-});
+const extractCastSchema = z
+  .strictObject({
+    operationId: idSchema,
+    workId: idSchema.optional(),
+    workTitle: z.string().trim().max(120).default('未命名作品'),
+    mode: modeSchema,
+    excerpt: z.string().optional(),
+    excerpts: z.array(z.string()).max(10).optional(),
+    outlineMd: z.string().trim().max(10_000).optional(),
+    providerId: idSchema.optional(),
+    model: idSchema.optional(),
+    effort: z.enum(['off', 'on', 'low', 'medium', 'high', 'xhigh', 'max']).nullish(),
+  })
+  .transform((data) => {
+    const rawList =
+      data.excerpts && data.excerpts.length > 0
+        ? data.excerpts
+        : data.excerpt
+          ? [data.excerpt]
+          : [];
+    // 严格遵守 S7.9 采样红线：最多只采样勾选的前 3 集，每集最多开头 4,000 字
+    const sampledExcerpts = rawList
+      .map((item) => item.slice(0, 4000))
+      .filter((item) => item.trim().length > 0)
+      .slice(0, 3);
+    return { ...data, sampledExcerpts };
+  })
+  .refine((data) => data.sampledExcerpts.length > 0, '请先提供原稿正文。');
 
 const prepareEpisodeSchema = z.strictObject({
   operationId: idSchema,
@@ -159,34 +222,94 @@ const batchAssignSchema = z.strictObject({
   characterId: idSchema,
 });
 
-export interface WorkerLike {
-  postMessage: (message: unknown) => void;
-  on: (event: 'message', listener: (data: unknown) => void) => unknown;
-  once: (event: 'exit' | 'error', listener: (...args: unknown[]) => void) => unknown;
-  kill: () => boolean | void;
-}
+const directorDiscussSchema = z.strictObject({
+  operationId: idSchema,
+  workId: idSchema,
+  episodeId: idSchema,
+  baseScriptRev: z.number().int().positive(),
+  request: z.string().trim().min(1, '请先输入想与 AI 导演讨论或调整的内容。').max(4000),
+  selectedLineIds: z.array(idSchema).max(400).default([]),
+  providerId: idSchema.optional(),
+  model: idSchema.optional(),
+  effort: z.enum(['off', 'on', 'low', 'medium', 'high', 'xhigh', 'max']).nullish(),
+});
 
-export interface EpisodesServiceOptions {
-  launchWorker: () => WorkerLike;
-  maxChunkChars?: number;
-  verifyImage?: (bytes: Buffer) => void;
-}
+const directorStopSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  operationId: idSchema.optional(),
+});
 
-interface ChunkCheckpointData {
-  chunkKey: string;
-  chunkIndex: number;
-  parsed: PrepareChunkOutput;
-  anchors: AnchoredLineRange[];
-}
+const directorAcceptSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  baseScriptRev: z.number().int().positive(),
+  proposalId: idSchema,
+  changes: z
+    .array(
+      z.strictObject({
+        lineId: idSchema,
+        direction: z.string().trim().min(1, '演播指导不能为空。').max(1000),
+        expression: z.string().trim().max(120).nullish(),
+        intent: z.string().trim().max(500).nullish(),
+        gapAfterMs: z.number().int().min(0).max(10000).nullish(),
+      })
+    )
+    .min(1, '提案中没有可采纳的演法修改。')
+    .max(200),
+});
 
-interface DraftPendingPayload {
-  schemaVersion: 1;
-  runId: string;
-  sourceRev: number;
-  mode: WorkDefaultMode;
-  totalChunks: number;
-  chunks: Record<string, ChunkCheckpointData>;
-}
+const directorUndoSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  currentScriptRev: z.number().int().positive(),
+  targetScriptRev: z.number().int().positive(),
+});
+
+const saveSoundCueSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  baseScriptRev: z.number().int().positive(),
+  cueId: idSchema.optional(),
+  kind: z.enum(['sfx', 'bgm']),
+  libraryItemId: idSchema,
+  startLineId: idSchema,
+  endLineId: idSchema.nullish(),
+  anchorKind: z.enum(['start', 'middle', 'end']),
+  waitBeforeNextLine: z.boolean().optional().default(false),
+  playMode: z.enum(['once', 'loop']).optional(),
+  gainDb: z.number().min(-40).max(12),
+  fadeInMs: z.number().int().min(0).max(10000),
+  fadeOutMs: z.number().int().min(0).max(10000),
+});
+
+const removeSoundCueSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  baseScriptRev: z.number().int().positive(),
+  cueId: idSchema,
+});
+
+const toggleSegmentBreakSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  baseScriptRev: z.number().int().positive(),
+  lineId: idSchema,
+});
+
+const updateSegmentSoundSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  baseScriptRev: z.number().int().positive(),
+  segmentId: idSchema,
+  sceneSound: z.string().trim().max(500).nullable(),
+});
+
+const skipPendingCuesSchema = z.strictObject({
+  workId: idSchema,
+  episodeId: idSchema,
+  baseScriptRev: z.number().int().positive(),
+});
 
 const reasonMessage = (code: string | null | undefined): string => {
   switch (code) {
@@ -237,19 +360,14 @@ const readRunUsage = (db: DatabaseSync, runId: string): AgentUsage => {
   };
 };
 
-const isVoiceValidForCharacter = (db: DatabaseSync, voiceId: string): boolean => {
-  ensureBuiltinVoiceRegisteredInTx(db, voiceId);
-  const row = db.prepare('SELECT id FROM voices WHERE id = ? AND archived_at IS NULL').get(voiceId);
-  return Boolean(row);
-};
-
 const runWorkerJsonCall = async (
   launch: () => WorkerLike,
   connection: ChatConnection,
-  kind: 'cast' | 'prepare',
+  kind: 'cast' | 'prepare' | 'director',
   context: string,
   signal: AbortSignal,
-  timeoutMs: number
+  timeoutMs: number,
+  onStage?: (phase: 'thinking' | 'streaming') => void
 ): Promise<
   | { ok: true; text: string; receipt: Receipt }
   | { ok: false; code: 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'PROCESS_EXIT'; receipt: Receipt | null }
@@ -261,6 +379,7 @@ const runWorkerJsonCall = async (
   return new Promise((resolve) => {
     let settled = false;
     let lastReceipt: Receipt | null = null;
+    let notifiedStreaming = false;
     let worker: WorkerLike;
     try {
       worker = launch();
@@ -324,7 +443,12 @@ const runWorkerJsonCall = async (
         return;
       }
       const event = parsed.data;
-      if (event.type === 'receipt') {
+      if (event.type === 'thinking') {
+        onStage?.('thinking');
+      } else if (event.type === 'delta' && !notifiedStreaming) {
+        notifiedStreaming = true;
+        onStage?.('streaming');
+      } else if (event.type === 'receipt') {
         lastReceipt = event.receipt;
       } else if (event.type === 'complete') {
         done({
@@ -353,12 +477,220 @@ const runWorkerJsonCall = async (
       budget: {
         steps: 1,
         tools: 0,
-        tokens: kind === 'prepare' ? 128000 : 32000,
+        tokens: kind === 'prepare' ? 128000 : kind === 'cast' ? 96000 : 64000,
         timeout: timeoutMs,
       },
     };
     worker.postMessage(task);
   });
+};
+
+const readScriptSnapshotByRev = (
+  db: DatabaseSync,
+  workId: string,
+  episodeId: string,
+  scriptRev: number
+): {
+  sourceRev: number;
+  bookRev: number;
+  mode: WorkDefaultMode;
+  context: EpisodeDirectorContext;
+  scenes: EpisodeScene[];
+  lines: EpisodeLine[];
+  segments: EpisodeSegment[];
+  soundCues: EpisodeSoundCue[];
+} | null => {
+  const scriptRow = db
+    .prepare(
+      'SELECT source_rev, book_rev, mode, context_json FROM scripts WHERE work_id = ? AND episode_id = ? AND rev = ? AND published_at IS NOT NULL'
+    )
+    .get(workId, episodeId, scriptRev);
+  if (!scriptRow) return null;
+
+  let context: EpisodeDirectorContext = { schemaVersion: 1, intro: '', sceneNotes: {} };
+  if (scriptRow.context_json) {
+    try {
+      const parsedCtx = JSON.parse(String(scriptRow.context_json));
+      context = {
+        schemaVersion: 1,
+        intro: typeof parsedCtx.intro === 'string' ? parsedCtx.intro : '',
+        sceneNotes: parsedCtx.sceneNotes && typeof parsedCtx.sceneNotes === 'object' ? parsedCtx.sceneNotes : {},
+      };
+    } catch {
+      context = { schemaVersion: 1, intro: '', sceneNotes: {} };
+    }
+  }
+
+  const scenes: EpisodeScene[] = db
+    .prepare(
+      `SELECT id, listener, context, turning_point, direction
+       FROM scenes WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY rowid ASC`
+    )
+    .all(workId, episodeId, scriptRev)
+    .map((row) => ({
+      id: String(row.id),
+      listener: row.listener === null ? null : String(row.listener),
+      context: row.context === null ? null : String(row.context),
+      turningPoint: row.turning_point === null ? null : String(row.turning_point),
+      direction: String(row.direction),
+    }));
+
+  const sourcesByLine = new Map<string, EpisodeLine['sources']>();
+  for (const row of db
+    .prepare(
+      `SELECT line_id, ordinal, relation, manuscript_id, start_offset, end_offset
+       FROM line_sources WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY ordinal ASC`
+    )
+    .all(workId, episodeId, scriptRev)) {
+    const key = String(row.line_id);
+    const bucket = sourcesByLine.get(key) ?? [];
+    bucket.push({
+      ordinal: Number(row.ordinal),
+      relation: String(row.relation) as 'quote' | 'adapt' | 'inferred' | 'added',
+      manuscriptId: row.manuscript_id === null ? null : String(row.manuscript_id),
+      startOffset: row.start_offset === null ? null : Number(row.start_offset),
+      endOffset: row.end_offset === null ? null : Number(row.end_offset),
+    });
+    sourcesByLine.set(key, bucket);
+  }
+
+  const listenersByLine = new Map<string, string[]>();
+  for (const row of db
+    .prepare(
+      `SELECT line_id, character_id
+       FROM line_listeners WHERE work_id = ? AND episode_id = ? AND script_rev = ?`
+    )
+    .all(workId, episodeId, scriptRev)) {
+    const key = String(row.line_id);
+    const bucket = listenersByLine.get(key) ?? [];
+    bucket.push(String(row.character_id));
+    listenersByLine.set(key, bucket);
+  }
+
+  const triggersByLine = new Map<string, EpisodeLine['triggers']>();
+  for (const row of db
+    .prepare(
+      `SELECT line_id, ordinal, kind, target_line_id, target_cue_id, context
+       FROM line_triggers WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY ordinal ASC`
+    )
+    .all(workId, episodeId, scriptRev)) {
+    const key = String(row.line_id);
+    const bucket = triggersByLine.get(key) ?? [];
+    bucket.push({
+      ordinal: Number(row.ordinal),
+      kind: String(row.kind) as 'line' | 'cue' | 'event',
+      targetLineId: row.target_line_id === null ? null : String(row.target_line_id),
+      targetCueId: row.target_cue_id === null ? null : String(row.target_cue_id),
+      context: row.context === null ? null : String(row.context),
+    });
+    triggersByLine.set(key, bucket);
+  }
+
+  const lines: EpisodeLine[] = db
+    .prepare(
+      `SELECT id, position, scene_id, character_id, body, public_name, expression, intent,
+              unresolved_name, attribution_evidence, direction, gap_after_ms, manual_fields
+       FROM lines WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY position ASC`
+    )
+    .all(workId, episodeId, scriptRev)
+    .map((row) => {
+      const lineId = String(row.id);
+      return {
+        id: lineId,
+        position: Number(row.position),
+        sceneId: String(row.scene_id),
+        characterId: row.character_id === null ? null : String(row.character_id),
+        body: String(row.body),
+        publicName: row.public_name === null ? null : String(row.public_name),
+        expression: row.expression === null ? null : String(row.expression),
+        intent: row.intent === null ? null : String(row.intent),
+        unresolvedName: row.unresolved_name === null ? null : String(row.unresolved_name),
+        attributionEvidence: row.attribution_evidence === null ? null : String(row.attribution_evidence),
+        direction: row.direction === null ? null : String(row.direction),
+        gapAfterMs: row.gap_after_ms === null ? null : Number(row.gap_after_ms),
+        manualFields: JSON.parse(String(row.manual_fields ?? '[]')) as string[],
+        listeners: listenersByLine.get(lineId) ?? [],
+        triggers: triggersByLine.get(lineId) ?? [],
+        sources: sourcesByLine.get(lineId) ?? [],
+      };
+    });
+
+  const posById = new Map(lines.map((line) => [line.id, line.position]));
+  const recordingsBySeg = readSegmentRecordingsMap(db, workId, episodeId, scriptRev);
+  const segments: EpisodeSegment[] = db
+    .prepare(
+      `SELECT id, first_line, last_line, reason, carry_in, scene_sound, locked_before, estimated_ms
+       FROM segments WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY rowid ASC`
+    )
+    .all(workId, episodeId, scriptRev)
+    .map((row) => {
+      const segId = String(row.id);
+      const firstLineId = String(row.first_line);
+      const lastLineId = String(row.last_line);
+      const firstPosition = posById.get(firstLineId) ?? 1;
+      const lastPosition = posById.get(lastLineId) ?? firstPosition;
+      const lineIds = lines
+        .filter((line) => line.position >= firstPosition && line.position <= lastPosition)
+        .map((line) => line.id);
+      return {
+        id: segId,
+        firstLineId,
+        lastLineId,
+        firstPosition,
+        lastPosition,
+        lineIds,
+        reason: String(row.reason),
+        carryIn: row.carry_in === null ? null : String(row.carry_in),
+        sceneSound: row.scene_sound === null ? null : String(row.scene_sound),
+        lockedBefore: Number(row.locked_before) === 1,
+        estimatedMs: row.estimated_ms === null ? null : Number(row.estimated_ms),
+        recording: recordingsBySeg.get(segId) ?? null,
+      };
+    })
+    .sort((a, b) => a.firstPosition - b.firstPosition);
+
+  const soundCues: EpisodeSoundCue[] = db
+    .prepare(
+      `SELECT c.id, c.kind, c.label, c.asset_id, c.start_line, c.end_line,
+              c.anchor_kind, c.anchor_ratio, c.offset_ms, c.wait_before_line,
+              c.play_mode, c.decision, c.gain_db, c.fade_in_ms, c.fade_out_ms,
+              (SELECT l.id FROM library_items l WHERE l.asset_id = c.asset_id AND l.removed_at IS NULL LIMIT 1) AS lib_id,
+              (SELECT l.name FROM library_items l WHERE l.asset_id = c.asset_id AND l.removed_at IS NULL LIMIT 1) AS lib_name
+       FROM sound_cues c
+       WHERE c.work_id = ? AND c.episode_id = ? AND c.script_rev = ?
+       ORDER BY c.rowid ASC`
+    )
+    .all(workId, episodeId, scriptRev)
+    .map((row) => ({
+      id: String(row.id),
+      kind: String(row.kind) as 'sfx' | 'ambience' | 'bgm',
+      label: String(row.label),
+      assetId: row.asset_id === null ? null : String(row.asset_id),
+      libraryItemId: row.lib_id === null ? null : String(row.lib_id),
+      libraryItemName: row.lib_name === null ? null : String(row.lib_name),
+      startLineId: String(row.start_line),
+      endLineId: row.end_line === null ? null : String(row.end_line),
+      anchorKind: String(row.anchor_kind) as 'start' | 'middle' | 'end',
+      anchorRatio: row.anchor_ratio === null ? null : Number(row.anchor_ratio),
+      offsetMs: Number(row.offset_ms),
+      waitBeforeLineId: row.wait_before_line === null ? null : String(row.wait_before_line),
+      playMode: String(row.play_mode) as 'once' | 'loop',
+      decision: String(row.decision) as 'pending' | 'matched' | 'skipped',
+      gainDb: Number(row.gain_db),
+      fadeInMs: Number(row.fade_in_ms),
+      fadeOutMs: Number(row.fade_out_ms),
+    }));
+
+  return {
+    sourceRev: Number(scriptRow.source_rev),
+    bookRev: Number(scriptRow.book_rev),
+    mode: String(scriptRow.mode) as WorkDefaultMode,
+    context,
+    scenes,
+    lines,
+    segments,
+    soundCues,
+  };
 };
 
 const readEpisodeDetailInternal = async (
@@ -402,187 +734,27 @@ const readEpisodeDetailInternal = async (
   const status =
     scriptRev === null ? 'planned' : mixRev === null ? 'draft' : mixScriptRev === scriptRev ? 'ready' : 'changed';
 
-  let context: EpisodeDirectorContext | null = null;
-  let scenes: EpisodeScene[] = [];
-  let lines: EpisodeLine[] = [];
-  let segments: EpisodeSegment[] = [];
-  let soundCues: EpisodeSoundCue[] = [];
+  const snapshot = scriptRev !== null ? readScriptSnapshotByRev(db, workId, episodeId, scriptRev) : null;
+  const context = snapshot?.context ?? null;
+  const scenes = snapshot?.scenes ?? [];
+  const lines = snapshot?.lines ?? [];
+  const segments = snapshot?.segments ?? [];
+  const soundCues = snapshot?.soundCues ?? [];
 
-  if (scriptRev !== null) {
-    const scriptRow = db
-      .prepare('SELECT context_json FROM scripts WHERE work_id = ? AND episode_id = ? AND rev = ?')
-      .get(workId, episodeId, scriptRev);
-    if (scriptRow?.context_json) {
-      try {
-        const parsedCtx = JSON.parse(String(scriptRow.context_json));
-        context = {
-          schemaVersion: 1,
-          intro: typeof parsedCtx.intro === 'string' ? parsedCtx.intro : '',
-          sceneNotes:
-            parsedCtx.sceneNotes && typeof parsedCtx.sceneNotes === 'object' ? parsedCtx.sceneNotes : {},
-        };
-      } catch {
-        context = { schemaVersion: 1, intro: '', sceneNotes: {} };
-      }
-    }
-
-    scenes = db
-      .prepare(
-        `SELECT id, listener, context, turning_point, direction
-         FROM scenes WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY rowid ASC`
-      )
-      .all(workId, episodeId, scriptRev)
-      .map((row) => ({
-        id: String(row.id),
-        listener: row.listener === null ? null : String(row.listener),
-        context: row.context === null ? null : String(row.context),
-        turningPoint: row.turning_point === null ? null : String(row.turning_point),
-        direction: String(row.direction),
-      }));
-
-    const sourcesByLine = new Map<string, EpisodeLine['sources']>();
-    for (const row of db
-      .prepare(
-        `SELECT line_id, ordinal, relation, manuscript_id, start_offset, end_offset
-         FROM line_sources WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY ordinal ASC`
-      )
-      .all(workId, episodeId, scriptRev)) {
-      const key = String(row.line_id);
-      const bucket = sourcesByLine.get(key) ?? [];
-      bucket.push({
-        ordinal: Number(row.ordinal),
-        relation: String(row.relation) as 'quote' | 'adapt' | 'inferred' | 'added',
-        manuscriptId: row.manuscript_id === null ? null : String(row.manuscript_id),
-        startOffset: row.start_offset === null ? null : Number(row.start_offset),
-        endOffset: row.end_offset === null ? null : Number(row.end_offset),
-      });
-      sourcesByLine.set(key, bucket);
-    }
-
-    const listenersByLine = new Map<string, string[]>();
-    for (const row of db
-      .prepare(
-        `SELECT line_id, character_id
-         FROM line_listeners WHERE work_id = ? AND episode_id = ? AND script_rev = ?`
-      )
-      .all(workId, episodeId, scriptRev)) {
-      const key = String(row.line_id);
-      const bucket = listenersByLine.get(key) ?? [];
-      bucket.push(String(row.character_id));
-      listenersByLine.set(key, bucket);
-    }
-
-    const triggersByLine = new Map<string, EpisodeLine['triggers']>();
-    for (const row of db
-      .prepare(
-        `SELECT line_id, ordinal, kind, target_line_id, target_cue_id, context
-         FROM line_triggers WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY ordinal ASC`
-      )
-      .all(workId, episodeId, scriptRev)) {
-      const key = String(row.line_id);
-      const bucket = triggersByLine.get(key) ?? [];
-      bucket.push({
-        ordinal: Number(row.ordinal),
-        kind: String(row.kind) as 'line' | 'cue' | 'event',
-        targetLineId: row.target_line_id === null ? null : String(row.target_line_id),
-        targetCueId: row.target_cue_id === null ? null : String(row.target_cue_id),
-        context: row.context === null ? null : String(row.context),
-      });
-      triggersByLine.set(key, bucket);
-    }
-
-    lines = db
-      .prepare(
-        `SELECT id, position, scene_id, character_id, body, public_name, expression, intent,
-                unresolved_name, attribution_evidence, direction, gap_after_ms, manual_fields
-         FROM lines WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY position ASC`
-      )
-      .all(workId, episodeId, scriptRev)
-      .map((row) => {
-        const lineId = String(row.id);
-        return {
-          id: lineId,
-          position: Number(row.position),
-          sceneId: String(row.scene_id),
-          characterId: row.character_id === null ? null : String(row.character_id),
-          body: String(row.body),
-          publicName: row.public_name === null ? null : String(row.public_name),
-          expression: row.expression === null ? null : String(row.expression),
-          intent: row.intent === null ? null : String(row.intent),
-          unresolvedName: row.unresolved_name === null ? null : String(row.unresolved_name),
-          attributionEvidence: row.attribution_evidence === null ? null : String(row.attribution_evidence),
-          direction: row.direction === null ? null : String(row.direction),
-          gapAfterMs: row.gap_after_ms === null ? null : Number(row.gap_after_ms),
-          manualFields: JSON.parse(String(row.manual_fields ?? '[]')) as string[],
-          listeners: listenersByLine.get(lineId) ?? [],
-          triggers: triggersByLine.get(lineId) ?? [],
-          sources: sourcesByLine.get(lineId) ?? [],
-        };
-      });
-
-    const posById = new Map(lines.map((line) => [line.id, line.position]));
-    segments = db
-      .prepare(
-        `SELECT id, first_line, last_line, reason, carry_in, scene_sound, locked_before, estimated_ms
-         FROM segments WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY rowid ASC`
-      )
-      .all(workId, episodeId, scriptRev)
-      .map((row) => {
-        const firstLineId = String(row.first_line);
-        const lastLineId = String(row.last_line);
-        const firstPosition = posById.get(firstLineId) ?? 1;
-        const lastPosition = posById.get(lastLineId) ?? firstPosition;
-        const lineIds = lines
-          .filter((line) => line.position >= firstPosition && line.position <= lastPosition)
-          .map((line) => line.id);
-        return {
-          id: String(row.id),
-          firstLineId,
-          lastLineId,
-          firstPosition,
-          lastPosition,
-          lineIds,
-          reason: String(row.reason),
-          carryIn: row.carry_in === null ? null : String(row.carry_in),
-          sceneSound: row.scene_sound === null ? null : String(row.scene_sound),
-          lockedBefore: Number(row.locked_before) === 1,
-          estimatedMs: row.estimated_ms === null ? null : Number(row.estimated_ms),
-        };
-      })
-      .sort((a, b) => a.firstPosition - b.firstPosition);
-
-    soundCues = db
-      .prepare(
-        `SELECT c.id, c.kind, c.label, c.asset_id, c.start_line, c.end_line,
-                c.anchor_kind, c.anchor_ratio, c.offset_ms, c.wait_before_line,
-                c.play_mode, c.decision, c.gain_db, c.fade_in_ms, c.fade_out_ms,
-                (SELECT l.id FROM library_items l WHERE l.asset_id = c.asset_id AND l.removed_at IS NULL LIMIT 1) AS lib_id,
-                (SELECT l.name FROM library_items l WHERE l.asset_id = c.asset_id AND l.removed_at IS NULL LIMIT 1) AS lib_name
-         FROM sound_cues c
-         WHERE c.work_id = ? AND c.episode_id = ? AND c.script_rev = ?
-         ORDER BY c.rowid ASC`
-      )
-      .all(workId, episodeId, scriptRev)
-      .map((row) => ({
-        id: String(row.id),
-        kind: String(row.kind) as 'sfx' | 'ambience' | 'bgm',
-        label: String(row.label),
-        assetId: row.asset_id === null ? null : String(row.asset_id),
-        libraryItemId: row.lib_id === null ? null : String(row.lib_id),
-        libraryItemName: row.lib_name === null ? null : String(row.lib_name),
-        startLineId: String(row.start_line),
-        endLineId: row.end_line === null ? null : String(row.end_line),
-        anchorKind: String(row.anchor_kind) as 'start' | 'middle' | 'end',
-        anchorRatio: row.anchor_ratio === null ? null : Number(row.anchor_ratio),
-        offsetMs: Number(row.offset_ms),
-        waitBeforeLineId: row.wait_before_line === null ? null : String(row.wait_before_line),
-        playMode: String(row.play_mode) as 'once' | 'loop',
-        decision: String(row.decision) as 'pending' | 'matched' | 'skipped',
-        gainDb: Number(row.gain_db),
-        fadeInMs: Number(row.fade_in_ms),
-        fadeOutMs: Number(row.fade_out_ms),
-      }));
-  }
+  const directorMessages: EpisodeDirectorMessage[] = db
+    .prepare(
+      `SELECT id, speaker, body, created_at
+       FROM conversation
+       WHERE work_id = ? AND episode_id = ? AND scope = 'director'
+       ORDER BY created_at ASC, rowid ASC`
+    )
+    .all(workId, episodeId)
+    .map((row) => ({
+      id: String(row.id),
+      speaker: String(row.speaker) as 'author' | 'assistant',
+      body: String(row.body),
+      createdAtMs: Number(row.created_at),
+    }));
 
   let pendingPrepareRun: EpisodePrepareRunSummary | null = null;
   if (scriptRev === null) {
@@ -628,6 +800,22 @@ const readEpisodeDetailInternal = async (
     }
   }
 
+  const mixes = readEpisodeMixesList(db, workId, episodeId, mixRev);
+  const exportsList = readEpisodeExportsList(db, workId, episodeId);
+  const charById = new Map(work.characters.map((c) => [c.id, c]));
+  const allLinesReady =
+    lines.length > 0 &&
+    lines.every((line) => {
+      const ch = line.characterId ? charById.get(line.characterId) : undefined;
+      return Boolean(ch && ch.voiceId && line.direction?.trim());
+    });
+  const canRemixOnly =
+    scriptRev !== null &&
+    (mixRev === null || mixScriptRev !== scriptRev) &&
+    segments.length > 0 &&
+    allLinesReady &&
+    segments.every((seg) => Boolean(seg.recording));
+
   return {
     work,
     episode: {
@@ -652,7 +840,11 @@ const readEpisodeDetailInternal = async (
     lines,
     segments,
     soundCues,
+    directorMessages,
     pendingPrepareRun,
+    mixes,
+    exports: exportsList,
+    canRemixOnly,
   };
 };
 
@@ -732,6 +924,7 @@ const insertPublishedScriptInTx = (
       fadeInMs: number;
       fadeOutMs: number;
     }>;
+    activityKind?: 'script' | 'production';
   }
 ): number => {
   const now = Date.now();
@@ -950,7 +1143,7 @@ const insertPublishedScriptInTx = (
     params.workId,
     params.episodeId,
     formatLocalDateKey(new Date(now)),
-    'script'
+    params.activityKind ?? 'script'
   );
 
   return nextRev;
@@ -961,14 +1154,24 @@ const insertPublishedScriptInTx = (
  */
 export const createEpisodesService = (
   db: DatabaseSync,
-  settings: Pick<SettingsService, 'chatConnection'>,
+  settings: Pick<SettingsService, 'chatConnection' | 'speechConnection'>,
   options: EpisodesServiceOptions
-) => {
+): EpisodesMainService => {
   const activePrepare = new Map<
     string,
     { workId: string; episodeId: string; operationId: string; controller: AbortController }
   >();
+  const activeDirector = new Map<
+    string,
+    { workId: string; episodeId: string; operationId: string; controller: AbortController }
+  >();
   const activeCast = new Map<string, AbortController>();
+
+  const production = createEpisodeProductionService(db, settings, {
+    readDetail: (workId, episodeId) => readEpisodeDetailInternal(db, workId, episodeId),
+    speechTransport: options.speechTransport,
+    quoteTtlMs: options.quoteTtlMs,
+  });
 
   const episodeKey = (workId: string, episodeId: string): string => `${workId}:${episodeId}`;
 
@@ -977,13 +1180,20 @@ export const createEpisodesService = (
       for (const item of activePrepare.values()) {
         if (item.workId === workId) item.controller.abort();
       }
+      for (const item of activeDirector.values()) {
+        if (item.workId === workId) item.controller.abort();
+      }
+      production.stopByWork(workId);
     },
 
     dispose(): void {
       for (const item of activePrepare.values()) item.controller.abort();
       activePrepare.clear();
+      for (const item of activeDirector.values()) item.controller.abort();
+      activeDirector.clear();
       for (const controller of activeCast.values()) controller.abort();
       activeCast.clear();
+      production.dispose();
     },
 
     stopPrepare(rawInput: StopPrepareInput): boolean {
@@ -1048,115 +1258,49 @@ export const createEpisodesService = (
         }
       }
 
+      let syncedOutlineMd: string | null = null;
+      let createdResult: CreateSingleEpisodeResult;
       try {
-        return transaction(db, () => {
+        createdResult = transaction(db, () => {
           const now = Date.now();
           let workId = input.workId ?? '';
-          let workTitle = '';
 
           if (input.work) {
             workId = randomUUID();
-            workTitle = input.work.title;
+            const initialOutline = input.work.outlineMd?.trim() || null;
+            syncedOutlineMd = initialOutline;
+            const initialBookRev = initialOutline ? 1 : 0;
             db.prepare(
-              `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, created_at, updated_at)
-               VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
+               VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"schemaVersion":1}')`
             ).run(
               workId,
               input.work.defaultMode ?? input.mode,
-              workTitle,
+              input.work.title,
               input.work.author ? input.work.author : null,
               coverAssetId,
               input.work.synopsis ? input.work.synopsis : null,
+              initialOutline,
               now,
-              now
+              now,
+              initialBookRev
             );
+            if (initialOutline) {
+              db.prepare(
+                `INSERT INTO story_notes(work_id, id, kind, body, book_rev, updated_at)
+                 VALUES (?, ?, 'outline', ?, 1, ?)`
+              ).run(workId, randomUUID(), initialOutline, now);
+            }
           } else {
-            const existingWork = db.prepare('SELECT id, title FROM works WHERE id = ?').get(workId);
+            const existingWork = db.prepare('SELECT id FROM works WHERE id = ?').get(workId);
             if (!existingWork) {
               throw new WorkError('未找到所属作品，可能已被删除。');
             }
-            workTitle = String(existingWork.title);
           }
 
           // 应用首集角色页已确认的旁白与勾选角色（跳过时 cast 为空，保留既有/默认旁白）
           if (input.cast?.length) {
-            const existingChars = db
-              .prepare('SELECT id, name FROM characters WHERE work_id = ?')
-              .all(workId)
-              .map((row) => ({ id: String(row.id), name: String(row.name) }));
-            const existingById = new Set(existingChars.map((c) => c.id));
-            const existingByName = new Map(existingChars.map((c) => [c.name, c.id]));
-
-            for (const role of input.cast) {
-              const aliases = [...new Set((role.aliases ?? []).map((a) => a.trim()).filter(Boolean))];
-              const voiceId =
-                role.voiceId && isVoiceValidForCharacter(db, role.voiceId) ? role.voiceId : null;
-
-              if (role.roleType === 'narrator' || role.id === 'narrator') {
-                db.prepare(
-                  `UPDATE characters SET name = ?, story_profile = ?, voice_id = coalesce(?, voice_id)
-                   WHERE work_id = ? AND id = 'narrator'`
-                ).run(role.name, role.storyProfile || null, voiceId, workId);
-                if (aliases.length > 0) {
-                  db.prepare("DELETE FROM character_aliases WHERE work_id = ? AND character_id = 'narrator'").run(workId);
-                  const insAlias = db.prepare(
-                    "INSERT OR IGNORE INTO character_aliases(work_id, character_id, alias) VALUES (?, 'narrator', ?)"
-                  );
-                  for (const alias of aliases) insAlias.run(workId, alias);
-                }
-                continue;
-              }
-
-              if (role.name === RESERVED_NARRATOR_NAME || aliases.includes(RESERVED_NARRATOR_NAME)) {
-                throw new WorkError('「旁白」是全剧自带的角色，请换一个姓名或别称。');
-              }
-
-              const matchedId =
-                (role.id && existingById.has(role.id) ? role.id : undefined) ?? existingByName.get(role.name);
-
-              if (matchedId) {
-                db.prepare(
-                  `UPDATE characters
-                   SET name = ?, role_type = ?, story_profile = coalesce(?, story_profile),
-                       gender = coalesce(?, gender), age_band = coalesce(?, age_band),
-                       voice_id = coalesce(?, voice_id)
-                   WHERE work_id = ? AND id = ?`
-                ).run(
-                  role.name,
-                  role.roleType,
-                  role.storyProfile || null,
-                  role.gender ?? null,
-                  role.ageBand ?? null,
-                  voiceId,
-                  workId,
-                  matchedId
-                );
-              } else {
-                const newCharId = randomUUID();
-                db.prepare(
-                  `INSERT INTO characters(work_id, id, name, role_type, story_profile, gender, age_band, evidence, voice_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-                ).run(
-                  workId,
-                  newCharId,
-                  role.name,
-                  role.roleType,
-                  role.storyProfile || null,
-                  role.gender ?? null,
-                  role.ageBand ?? null,
-                  role.evidence || null,
-                  voiceId
-                );
-                existingById.add(newCharId);
-                existingByName.set(role.name, newCharId);
-                if (aliases.length > 0) {
-                  const insAlias = db.prepare(
-                    'INSERT OR IGNORE INTO character_aliases(work_id, character_id, alias) VALUES (?, ?, ?)'
-                  );
-                  for (const alias of aliases) insAlias.run(workId, newCharId, alias);
-                }
-              }
-            }
+            applyDraftCastInTx(db, workId, input.cast);
           }
 
           // 写入不可变原稿（原样保留全文，绝不改写）
@@ -1165,7 +1309,7 @@ export const createEpisodesService = (
             1;
           const episodeTitle =
             input.episodeTitle.trim() ||
-            suggestEpisodeTitleFromBody(input.manuscriptText, input.work ? workTitle : '未命名');
+            suggestEpisodeTitleFromBody(input.manuscriptText, input.work ? input.work.title : '未命名');
           const manuscriptId = randomUUID();
           const episodeId = randomUUID();
           const kind = detectManuscriptKind(input.manuscriptText);
@@ -1226,6 +1370,11 @@ export const createEpisodesService = (
         }
         throw error;
       }
+
+      if (syncedOutlineMd) {
+        await syncWorkBookMdCopy(root, createdResult.workId, syncedOutlineMd);
+      }
+      return createdResult;
     },
 
     async get(workId: string, episodeId: string): Promise<EpisodeStudioDetail | null> {
@@ -1276,11 +1425,19 @@ export const createEpisodesService = (
       activeCast.set(input.operationId, controller);
 
       try {
+        const storedOutline =
+          input.outlineMd?.trim() ||
+          (input.workId
+            ? String(db.prepare('SELECT outline_md FROM works WHERE id = ?').get(input.workId)?.outline_md ?? '').trim()
+            : '');
         const payload = JSON.stringify({
           workTitle: input.workTitle,
           mode: input.mode,
           existingCharacters,
-          excerpt: input.excerpt,
+          ...(storedOutline ? { storyOutline: storedOutline.slice(0, 2500) } : {}),
+          ...(input.sampledExcerpts.length > 1
+            ? { excerpts: input.sampledExcerpts }
+            : { excerpt: input.sampledExcerpts[0] }),
         });
         const outcome = await runWorkerJsonCall(
           options.launchWorker,
@@ -2251,6 +2408,10 @@ export const createEpisodesService = (
               .run(openingOutline, bookEvidence, now, now, workId);
             if (updatedBook.changes === 1) {
               activeBookRev = 1;
+              db.prepare(
+                `INSERT INTO story_notes(work_id, id, kind, body, book_rev, manuscript_id, start_offset, end_offset, evidence_episode, updated_at)
+                 VALUES (?, ?, 'outline', ?, 1, ?, ?, ?, ?, ?)`
+              ).run(workId, randomUUID(), openingOutline, manuscriptId, sourceStart, sourceEnd, episodeId, now);
             }
           }
 
@@ -2286,6 +2447,12 @@ export const createEpisodesService = (
         });
 
         const usage = readRunUsage(db, operationId);
+        if (openingOutline) {
+          const curOutline = db.prepare('SELECT outline_md FROM works WHERE id = ?').get(workId)?.outline_md;
+          if (curOutline) {
+            await syncWorkBookMdCopy(rootOf(db), workId, String(curOutline));
+          }
+        }
         emit('sound', 4, 'succeeded');
         return { state: 'succeeded', scriptRev: publishedScriptRev, usage };
       } catch (error) {
@@ -2532,5 +2699,963 @@ export const createEpisodesService = (
         issues,
       };
     },
+
+    directorStop(rawInput: DirectorStopInput): boolean {
+      const parsed = directorStopSchema.safeParse(rawInput);
+      if (!parsed.success) return false;
+      const key = episodeKey(parsed.data.workId, parsed.data.episodeId);
+      const running = activeDirector.get(key);
+      if (!running) return false;
+      if (parsed.data.operationId && running.operationId !== parsed.data.operationId) return false;
+      running.controller.abort();
+      return true;
+    },
+
+    async directorDiscuss(
+      rawInput: DirectorDiscussInput,
+      report: (progress: DirectorDiscussProgress) => void
+    ): Promise<DirectorDiscussResult> {
+      const parsed = directorDiscussSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        return {
+          state: 'failed',
+          code: 'INVALID_OUTPUT',
+          message: parsed.error.issues[0]?.message || '讨论内容无效，请重试。',
+          usage: emptyUsage(),
+        };
+      }
+      const input = parsed.data;
+      const key = episodeKey(input.workId, input.episodeId);
+      if (activeDirector.has(key)) {
+        return {
+          state: 'failed',
+          code: 'INVALID_OUTPUT',
+          message: '当前已有进行中的导演讨论，请等待完成或先点击停止。',
+          usage: emptyUsage(),
+        };
+      }
+
+      const detail = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!detail || detail.episode.scriptRev === null || detail.lines.length === 0) {
+        return {
+          state: 'stale',
+          code: 'STALE',
+          message: '当前单集尚未准备好剧本，无法与 AI 导演讨论。',
+          usage: emptyUsage(),
+        };
+      }
+      if (detail.episode.scriptRev !== input.baseScriptRev) {
+        return {
+          state: 'stale',
+          code: 'STALE',
+          message: '本集剧本已更新，请刷新后基于最新版重新讨论。',
+          usage: emptyUsage(),
+        };
+      }
+
+      let config: ChatConnection;
+      try {
+        config = await settings.chatConnection(input.providerId);
+      } catch (error) {
+        return {
+          state: 'failed',
+          code: 'CONFIG',
+          message: error instanceof SettingsError ? error.message : '尚未配置聊天模型，请前往设置配置。',
+          usage: emptyUsage(),
+        };
+      }
+      if (!config.configured) {
+        return {
+          state: 'failed',
+          code: 'CONFIG',
+          message: '尚未配置聊天模型密钥，请前往设置配置后再与 AI 导演讨论。',
+          usage: emptyUsage(),
+        };
+      }
+      const effectiveConfig: ChatConnection = {
+        ...config,
+        model: input.model?.trim() || config.model,
+        effort: input.effort !== undefined ? input.effort : config.effort,
+      };
+
+      const validLineIds = new Set(detail.lines.map((line) => line.id));
+      const selectedLineIds = [...new Set(input.selectedLineIds.filter((id) => validLineIds.has(id)))];
+      const baseObj = {
+        schemaVersion: 1,
+        scriptRev: detail.episode.scriptRev,
+        selectedLineIds,
+        modelConfigId: effectiveConfig.id,
+        model: effectiveConfig.model,
+        effort: effectiveConfig.effort,
+      };
+      const inputHash = digest([
+        input.workId,
+        input.episodeId,
+        detail.episode.scriptRev,
+        selectedLineIds,
+        input.request,
+      ]);
+
+      const nowStart = Date.now();
+      try {
+        transaction(db, () => {
+          db.prepare(
+            `INSERT INTO ai_runs(id, work_id, episode_id, kind, input_hash, base_json, created_at, updated_at)
+             VALUES (?, ?, ?, 'director', ?, ?, ?, ?)`
+          ).run(
+            input.operationId,
+            input.workId,
+            input.episodeId,
+            inputHash,
+            JSON.stringify(baseObj),
+            nowStart,
+            nowStart
+          );
+          db.prepare(
+            `INSERT INTO ai_steps(run_id, step_no, attempt, phase, chunk_key, kind, provider, model, started_at)
+             VALUES (?, 1, 1, 'director', 'turn', 'model', ?, ?, ?)`
+          ).run(input.operationId, effectiveConfig.provider, effectiveConfig.model, nowStart);
+        });
+      } catch {
+        return {
+          state: 'failed',
+          code: 'STALE',
+          message: '本次讨论操作编号已失效，请重试。',
+          usage: emptyUsage(),
+        };
+      }
+
+      const controller = new AbortController();
+      activeDirector.set(key, {
+        workId: input.workId,
+        episodeId: input.episodeId,
+        operationId: input.operationId,
+        controller,
+      });
+
+      const finishRun = (
+        runState: 'succeeded' | 'failed' | 'cancelled' | 'stale',
+        stepState: 'succeeded' | 'failed' | 'cancelled' | 'interrupted',
+        reasonCode: string | null,
+        receipt: Receipt | null
+      ) => {
+        const finishedAt = Date.now();
+        try {
+          transaction(db, () => {
+            db.prepare(
+              `UPDATE ai_steps
+               SET state = ?, finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?, error_code = ?
+               WHERE run_id = ? AND step_no = 1 AND attempt = 1 AND state = 'running'`
+            ).run(
+              stepState,
+              finishedAt,
+              receipt?.requestId ?? null,
+              receipt?.input ?? null,
+              receipt?.output ?? null,
+              receipt?.total ?? null,
+              reasonCode,
+              input.operationId
+            );
+            db.prepare(
+              `UPDATE ai_runs SET state = ?, reason_code = ?, updated_at = max(updated_at, ?)
+               WHERE id = ? AND attempt = 1 AND state = 'running'`
+            ).run(runState, reasonCode, finishedAt, input.operationId);
+          });
+        } catch {
+          /* 忽略级联删除 */
+        }
+      };
+
+      try {
+        const charById = new Map(detail.work.characters.map((c) => [c.id, c]));
+        const recentHistory = detail.directorMessages.slice(-8).map((msg) => ({
+          speaker: msg.speaker,
+          body: msg.body,
+        }));
+        const contextPayload = JSON.stringify({
+          workTitle: detail.work.title,
+          storyOutline: detail.work.outlineMd ? detail.work.outlineMd.slice(0, 1500) : null,
+          episodeNumber: detail.episode.index,
+          episodeTitle: detail.episode.title,
+          mode: detail.episode.mode,
+          scriptRev: detail.episode.scriptRev,
+          directorIntro: detail.context?.intro ?? '',
+          scenes: detail.scenes,
+          characters: detail.work.characters.map((c) => ({
+            id: c.id,
+            name: c.name,
+            roleType: c.roleType,
+            storyProfile: c.storyProfile,
+          })),
+          lines: detail.lines.map((line) => ({
+            id: line.id,
+            position: line.position,
+            sceneId: line.sceneId,
+            speaker:
+              (line.characterId ? charById.get(line.characterId)?.name : null) ||
+              line.unresolvedName ||
+              line.publicName ||
+              '待确认',
+            body: line.body,
+            expression: line.expression,
+            intent: line.intent,
+            direction: line.direction,
+            gapAfterMs: line.gapAfterMs,
+            manualFields: line.manualFields,
+          })),
+          segments: detail.segments.map((seg) => ({
+            id: seg.id,
+            lineIds: seg.lineIds,
+            reason: seg.reason,
+            sceneSound: seg.sceneSound,
+          })),
+          selectedLineIds,
+          recentHistory,
+          authorRequest: input.request,
+        });
+
+        const outcome = await runWorkerJsonCall(
+          options.launchWorker,
+          effectiveConfig,
+          'director',
+          contextPayload,
+          controller.signal,
+          120_000,
+          (phase) => {
+            report({
+              operationId: input.operationId,
+              workId: input.workId,
+              episodeId: input.episodeId,
+              phase,
+            });
+          }
+        );
+
+        if (!outcome.ok) {
+          const isStop = outcome.code === 'STOP';
+          finishRun(
+            isStop ? 'cancelled' : 'failed',
+            isStop ? 'cancelled' : outcome.code === 'PROCESS_EXIT' ? 'interrupted' : 'failed',
+            outcome.code,
+            outcome.receipt
+          );
+          const mappedCode =
+            outcome.code === 'BUDGET' || outcome.code === 'PROCESS_EXIT' ? 'NETWORK' : outcome.code;
+          return {
+            state: isStop ? 'cancelled' : 'failed',
+            code: mappedCode,
+            message: isStop ? '已停止本次讨论，剧本保持原样。' : reasonMessage(outcome.code),
+            usage: readRunUsage(db, input.operationId),
+          };
+        }
+
+        // 解析与结构校验模型输出
+        let parsedDirector: ReturnType<typeof directorOutputSchema.parse>;
+        try {
+          const rawJson = extractJsonPayload(outcome.text);
+          const validated = directorOutputSchema.safeParse(rawJson);
+          if (!validated.success) {
+            throw new Error('SCHEMA');
+          }
+          parsedDirector = validated.data;
+        } catch {
+          finishRun('failed', 'failed', 'INVALID_OUTPUT', outcome.receipt);
+          return {
+            state: 'failed',
+            code: 'INVALID_OUTPUT',
+            message: 'AI 导演返回内容格式异常，原剧本未变动，请重试。',
+            usage: readRunUsage(db, input.operationId),
+          };
+        }
+
+        // 防晚到覆盖：在等待模型期间若作者已修改本集剧本，拒绝落旧基线提案
+        const latestEp = db
+          .prepare('SELECT script_rev FROM episodes WHERE work_id = ? AND id = ? AND archived_at IS NULL')
+          .get(input.workId, input.episodeId);
+        if (!latestEp || Number(latestEp.script_rev) !== input.baseScriptRev) {
+          finishRun('stale', 'succeeded', 'STALE', outcome.receipt);
+          return {
+            state: 'stale',
+            code: 'STALE',
+            message: '等待回复期间本集剧本已更新，旧回复未应用，请基于最新版继续讨论。',
+            usage: readRunUsage(db, input.operationId),
+          };
+        }
+
+        // 服务端权威核验提案（只接受有效且不越界的演法修改，绝不盲信模型范围）
+        let validatedProposal: DirectorProposal | null = null;
+        if (parsedDirector.mode === 'propose' && parsedDirector.proposal && parsedDirector.proposal.changes.length > 0) {
+          const lineById = new Map(detail.lines.map((line) => [line.id, line]));
+          const allowedSet = selectedLineIds.length > 0 ? new Set(selectedLineIds) : null;
+          const seenIds = new Set<string>();
+          const validChanges: DirectorLineChange[] = [];
+          const conflicts: string[] = [];
+          let droppedOutOfScope = 0;
+
+          for (const item of parsedDirector.proposal.changes) {
+            if (seenIds.has(item.lineId)) continue;
+            const target = lineById.get(item.lineId);
+            if (!target) continue;
+            if (allowedSet && !allowedSet.has(item.lineId)) {
+              droppedOutOfScope += 1;
+              continue;
+            }
+            const nextDir = item.direction.trim();
+            if (isWeakDirection(nextDir)) continue;
+            if (
+              nextDir === (target.direction ?? '').trim() &&
+              (item.expression === null || item.expression === target.expression) &&
+              (item.intent === null || item.intent === target.intent) &&
+              (item.gapAfterMs === null || item.gapAfterMs === target.gapAfterMs)
+            ) {
+              continue;
+            }
+            seenIds.add(item.lineId);
+            const overwritesManual = target.manualFields.includes('direction');
+            if (overwritesManual) {
+              conflicts.push(`第 ${target.position} 句包含你手动改过的演播指导，采纳后将覆盖。`);
+            }
+            const speakerName =
+              (target.characterId ? charById.get(target.characterId)?.name : null) ||
+              target.unresolvedName ||
+              target.publicName ||
+              '待确认';
+            validChanges.push({
+              lineId: target.id,
+              linePosition: target.position,
+              speakerName,
+              previousDirection: target.direction,
+              direction: nextDir,
+              expression: item.expression ?? undefined,
+              intent: item.intent ?? undefined,
+              gapAfterMs: item.gapAfterMs ?? undefined,
+              overwritesManual,
+            });
+          }
+
+          if (droppedOutOfScope > 0) {
+            conflicts.push(`已自动拦下 ${droppedOutOfScope} 句超出本次引用范围的建议，只保留选定台词内的改动。`);
+          }
+
+          if (validChanges.length > 0) {
+            validChanges.sort((a, b) => a.linePosition - b.linePosition);
+            const affectedSet = new Set(validChanges.map((item) => item.lineId));
+            const rerecordSegmentIds = detail.segments
+              .filter((seg) => seg.lineIds.some((lid) => affectedSet.has(lid)))
+              .map((seg) => seg.id);
+
+            validatedProposal = {
+              id: input.operationId,
+              baseScriptRev: input.baseScriptRev,
+              kind: 'delivery',
+              reason: parsedDirector.proposal.reason.trim(),
+              warning: parsedDirector.proposal.warning?.trim() || null,
+              changes: validChanges,
+              affectedLineIds: validChanges.map((item) => item.lineId),
+              rerecordSegmentIds,
+              conflicts,
+            };
+          }
+        }
+
+        // 只落 conversation(scope='director')，严禁修改 scripts / works.updated_at / episodes.last_edited_at！
+        const nowDone = Date.now();
+        const authorMsg: EpisodeDirectorMessage = {
+          id: randomUUID(),
+          speaker: 'author',
+          body: input.request,
+          createdAtMs: nowDone,
+        };
+        const assistantMsg: EpisodeDirectorMessage = {
+          id: randomUUID(),
+          speaker: 'assistant',
+          body: parsedDirector.reply.trim(),
+          createdAtMs: nowDone + 1,
+        };
+
+        transaction(db, () => {
+          db.prepare(
+            `UPDATE ai_steps
+             SET state = 'succeeded', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?
+             WHERE run_id = ? AND step_no = 1 AND attempt = 1 AND state = 'running'`
+          ).run(
+            nowDone,
+            outcome.receipt.requestId,
+            outcome.receipt.input,
+            outcome.receipt.output,
+            outcome.receipt.total,
+            input.operationId
+          );
+          db.prepare(
+            `UPDATE ai_runs SET state = 'succeeded', reason_code = NULL, updated_at = max(updated_at, ?)
+             WHERE id = ? AND attempt = 1 AND state = 'running'`
+          ).run(nowDone, input.operationId);
+
+          const insertMsg = db.prepare(
+            `INSERT INTO conversation(work_id, id, episode_id, scope, speaker, body, created_at)
+             VALUES (?, ?, ?, 'director', ?, ?, ?)`
+          );
+          insertMsg.run(input.workId, authorMsg.id, input.episodeId, 'author', authorMsg.body, authorMsg.createdAtMs);
+          insertMsg.run(
+            input.workId,
+            assistantMsg.id,
+            input.episodeId,
+            'assistant',
+            assistantMsg.body,
+            assistantMsg.createdAtMs
+          );
+        });
+
+        return {
+          state: 'succeeded',
+          authorMessage: authorMsg,
+          assistantMessage: assistantMsg,
+          proposal: validatedProposal,
+          usage: readRunUsage(db, input.operationId),
+        };
+      } catch (error) {
+        finishRun('failed', 'failed', 'NETWORK', null);
+        return {
+          state: 'failed',
+          code: 'NETWORK',
+          message: error instanceof Error ? error.message : '与 AI 导演沟通失败，原剧本未变动。',
+          usage: readRunUsage(db, input.operationId),
+        };
+      } finally {
+        activeDirector.delete(key);
+      }
+    },
+
+    async directorAccept(rawInput: DirectorAcceptInput): Promise<DirectorAcceptResult> {
+      const parsed = directorAcceptSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        throw new WorkError(parsed.error.issues[0]?.message || '采纳演法参数无效。');
+      }
+      const input = parsed.data;
+
+      const current = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!current || current.episode.scriptRev === null || current.episode.sourceRev === null) {
+        throw new WorkError('当前单集尚未准备好剧本，无法采纳调整。');
+      }
+      if (current.episode.scriptRev !== input.baseScriptRev) {
+        throw new WorkError('本集剧本已更新，旧提案不能覆盖最新修改，请基于最新版重新讨论。');
+      }
+
+      const changeById = new Map(input.changes.map((item) => [item.lineId, item]));
+      const lineIdSet = new Set(current.lines.map((line) => line.id));
+      for (const lineId of changeById.keys()) {
+        if (!lineIdSet.has(lineId)) {
+          throw new WorkError('提案中的目标台词已不存在，请重新讨论。');
+        }
+      }
+
+      transaction(db, () => {
+        // 事务内再次核验乐观锁，彻底杜绝并发或晚到覆盖
+        const latestRev = Number(
+          db
+            .prepare('SELECT script_rev FROM episodes WHERE work_id = ? AND id = ? AND archived_at IS NULL')
+            .get(input.workId, input.episodeId)?.script_rev ?? 0
+        );
+        if (latestRev !== input.baseScriptRev) {
+          throw new WorkError('本集剧本已更新，旧提案不能覆盖最新修改，请基于最新版重新讨论。');
+        }
+
+        const updatedLines = current.lines.map((line) => {
+          const patch = changeById.get(line.id);
+          if (!patch) return line;
+          const nextManualFields = line.manualFields.filter((field) => field !== 'direction');
+          return {
+            ...line,
+            direction: patch.direction.trim(),
+            expression: patch.expression !== undefined ? (patch.expression?.trim() || null) : line.expression,
+            intent: patch.intent !== undefined ? (patch.intent?.trim() || null) : line.intent,
+            gapAfterMs: patch.gapAfterMs !== undefined ? (patch.gapAfterMs ?? null) : line.gapAfterMs,
+            manualFields: nextManualFields,
+          };
+        });
+
+        const bookRev = Number(
+          db.prepare('SELECT book_rev FROM works WHERE id = ?').get(input.workId)?.book_rev ?? 0
+        );
+
+        insertPublishedScriptInTx(db, {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          sourceRev: current.episode.sourceRev!,
+          bookRev,
+          mode: current.episode.mode,
+          context: current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} },
+          scenes: current.scenes,
+          lines: updatedLines,
+          segments: current.segments,
+          soundCues: current.soundCues,
+          activityKind: 'production',
+        });
+      });
+
+      const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!refreshed) throw new WorkError('单集已不存在。');
+      return {
+        detail: refreshed,
+        previousScriptRev: input.baseScriptRev,
+      };
+    },
+
+    async directorUndo(rawInput: DirectorUndoInput): Promise<EpisodeStudioDetail> {
+      const parsed = directorUndoSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        throw new WorkError(parsed.error.issues[0]?.message || '撤销参数无效。');
+      }
+      const input = parsed.data;
+      if (input.targetScriptRev >= input.currentScriptRev) {
+        throw new WorkError('目标历史版本无效，无法撤销。');
+      }
+
+      transaction(db, () => {
+        const epRow = db
+          .prepare('SELECT script_rev FROM episodes WHERE work_id = ? AND id = ? AND archived_at IS NULL')
+          .get(input.workId, input.episodeId);
+        if (!epRow || Number(epRow.script_rev) !== input.currentScriptRev) {
+          throw new WorkError('本集剧本在采纳后又发生了新修改，无法直接撤销旧版本。');
+        }
+
+        const targetSnapshot = readScriptSnapshotByRev(db, input.workId, input.episodeId, input.targetScriptRev);
+        if (!targetSnapshot) {
+          throw new WorkError('未找到可恢复的历史剧本版本。');
+        }
+
+        // 过滤可能已被删除的角色引用（保底不触发外键冲突）
+        const validCharIds = new Set(
+          db
+            .prepare('SELECT id FROM characters WHERE work_id = ?')
+            .all(input.workId)
+            .map((row) => String(row.id))
+        );
+        const restoredLines = targetSnapshot.lines.map((line) => ({
+          ...line,
+          characterId: line.characterId && validCharIds.has(line.characterId) ? line.characterId : null,
+          listeners: line.listeners.filter((cid) => validCharIds.has(cid)),
+        }));
+
+        insertPublishedScriptInTx(db, {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          sourceRev: targetSnapshot.sourceRev,
+          bookRev: targetSnapshot.bookRev,
+          mode: targetSnapshot.mode,
+          context: targetSnapshot.context,
+          scenes: targetSnapshot.scenes,
+          lines: restoredLines,
+          segments: targetSnapshot.segments,
+          soundCues: targetSnapshot.soundCues,
+          activityKind: 'production',
+        });
+      });
+
+      const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!refreshed) throw new WorkError('单集已不存在。');
+      return refreshed;
+    },
+
+    async saveSoundCue(rawInput: SaveSoundCueInput): Promise<EpisodeScriptMutationResult> {
+      const parsed = saveSoundCueSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        throw new WorkError(parsed.error.issues[0]?.message || '声音安排参数无效。');
+      }
+      const input = parsed.data;
+      const current = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!current || current.episode.scriptRev === null || current.episode.sourceRev === null) {
+        throw new WorkError('当前单集尚未准备好剧本，无法调整声音安排。');
+      }
+      if (current.episode.scriptRev !== input.baseScriptRev) {
+        throw new WorkError('剧本版本已更新，请刷新后重试。');
+      }
+
+      const libRow = db
+        .prepare('SELECT id, kind, name, asset_id FROM library_items WHERE id = ? AND removed_at IS NULL')
+        .get(input.libraryItemId);
+      if (!libRow || libRow.asset_id === null || String(libRow.kind) !== input.kind) {
+        throw new WorkError('所选素材不存在或类型不匹配，请重新选择。');
+      }
+
+      const lineIndexById = new Map(current.lines.map((line, idx) => [line.id, idx]));
+      const startIdx = lineIndexById.get(input.startLineId);
+      if (startIdx === undefined) {
+        throw new WorkError('声音起始台词不存在。');
+      }
+
+      let endLineId: string | null = null;
+      let endIdx = startIdx;
+      if (input.kind === 'bgm') {
+        const targetEndId = input.endLineId || input.startLineId;
+        const resolvedEnd = lineIndexById.get(targetEndId);
+        if (resolvedEnd === undefined || resolvedEnd < startIdx) {
+          throw new WorkError('配乐结束句不能早于起始句。');
+        }
+        endLineId = targetEndId;
+        endIdx = resolvedEnd;
+      }
+
+      let waitBeforeLineId: string | null = null;
+      if (input.kind === 'sfx' && input.waitBeforeNextLine) {
+        if (startIdx >= current.lines.length - 1) {
+          throw new WorkError('最后一句之后没有后续台词，无法设为“等音效结束再接”。');
+        }
+        waitBeforeLineId = current.lines[startIdx + 1].id;
+      }
+
+      // 校验 BGM 不与本集已有其他配乐区间重叠
+      if (input.kind === 'bgm') {
+        for (const existing of current.soundCues) {
+          if (existing.kind !== 'bgm' || existing.id === input.cueId) continue;
+          const exStart = lineIndexById.get(existing.startLineId);
+          const exEnd = existing.endLineId ? lineIndexById.get(existing.endLineId) : exStart;
+          if (exStart !== undefined && exEnd !== undefined && !(endIdx < exStart || startIdx > exEnd)) {
+            throw new WorkError('这几句已有配乐，请先调整覆盖范围或更换原曲。');
+          }
+        }
+      }
+
+      const newCue: EpisodeSoundCue = {
+        id: input.cueId && current.soundCues.some((c) => c.id === input.cueId) ? input.cueId : `cue-${randomUUID().slice(0, 8)}`,
+        kind: input.kind,
+        label: String(libRow.name),
+        assetId: String(libRow.asset_id),
+        libraryItemId: String(libRow.id),
+        libraryItemName: String(libRow.name),
+        startLineId: input.startLineId,
+        endLineId,
+        anchorKind: input.kind === 'bgm' ? 'start' : input.waitBeforeNextLine ? 'end' : input.anchorKind,
+        anchorRatio: input.kind === 'sfx' && input.anchorKind === 'middle' && !input.waitBeforeNextLine ? 0.5 : null,
+        offsetMs: 0,
+        waitBeforeLineId,
+        playMode: input.playMode ?? (input.kind === 'bgm' ? 'loop' : 'once'),
+        decision: 'matched',
+        gainDb: input.gainDb,
+        fadeInMs: input.fadeInMs,
+        fadeOutMs: input.fadeOutMs,
+      };
+
+      const nextCues = current.soundCues.some((c) => c.id === newCue.id)
+        ? current.soundCues.map((c) => (c.id === newCue.id ? newCue : c))
+        : [...current.soundCues, newCue];
+
+      // 若 waitBeforeLineId 落在现有连录段中间，则精准切开该段以满足触发器「等待音效结束的台词必须位于后续段首」
+      let nextSegments = current.segments.map((seg) => ({ ...seg }));
+      if (waitBeforeLineId) {
+        const waitIdx = lineIndexById.get(waitBeforeLineId)!;
+        const targetSegIdx = nextSegments.findIndex(
+          (seg) => seg.firstPosition <= waitIdx + 1 && seg.lastPosition >= waitIdx + 1
+        );
+        if (targetSegIdx >= 0 && nextSegments[targetSegIdx].firstLineId !== waitBeforeLineId) {
+          const orig = nextSegments[targetSegIdx];
+          const leftLines = current.lines.slice(orig.firstPosition - 1, waitIdx);
+          const rightLines = current.lines.slice(waitIdx, orig.lastPosition);
+          const calcMs = (slice: EpisodeLine[]) =>
+            slice.reduce((sum, l) => sum + Math.max(1200, Math.round(l.body.trim().length * 240) + (l.gapAfterMs ?? 0)), 0);
+          nextSegments = [
+            ...nextSegments.slice(0, targetSegIdx),
+            {
+              ...orig,
+              lastLineId: leftLines[leftLines.length - 1].id,
+              lastPosition: waitIdx,
+              lineIds: leftLines.map((l) => l.id),
+              estimatedMs: calcMs(leftLines),
+            },
+            {
+              id: `seg-${randomUUID().slice(0, 8)}`,
+              firstLineId: rightLines[0].id,
+              lastLineId: rightLines[rightLines.length - 1].id,
+              firstPosition: waitIdx + 1,
+              lastPosition: orig.lastPosition,
+              lineIds: rightLines.map((l) => l.id),
+              reason: '等待独立音效结束后接话',
+              carryIn: orig.carryIn,
+              sceneSound: orig.sceneSound,
+              lockedBefore: false,
+              estimatedMs: calcMs(rightLines),
+              recording: null,
+            },
+            ...nextSegments.slice(targetSegIdx + 1),
+          ];
+        }
+      }
+
+      transaction(db, () => {
+        const bookRev = Number(db.prepare('SELECT book_rev FROM works WHERE id = ?').get(input.workId)?.book_rev ?? 0);
+        insertPublishedScriptInTx(db, {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          sourceRev: current.episode.sourceRev!,
+          bookRev,
+          mode: current.episode.mode,
+          context: current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} },
+          scenes: current.scenes,
+          lines: current.lines,
+          segments: nextSegments,
+          soundCues: nextCues,
+          activityKind: 'production',
+        });
+      });
+
+      const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!refreshed) throw new WorkError('单集已不存在。');
+      return { detail: refreshed, previousScriptRev: input.baseScriptRev };
+    },
+
+    async removeSoundCue(rawInput: RemoveSoundCueInput): Promise<EpisodeScriptMutationResult> {
+      const parsed = removeSoundCueSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        throw new WorkError(parsed.error.issues[0]?.message || '移除声音安排参数无效。');
+      }
+      const input = parsed.data;
+      const current = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!current || current.episode.scriptRev === null || current.episode.sourceRev === null) {
+        throw new WorkError('当前单集尚未准备好剧本。');
+      }
+      if (current.episode.scriptRev !== input.baseScriptRev) {
+        throw new WorkError('剧本版本已更新，请刷新后重试。');
+      }
+      if (!current.soundCues.some((c) => c.id === input.cueId)) {
+        throw new WorkError('未找到要移除的声音安排。');
+      }
+
+      const nextCues = current.soundCues.filter((c) => c.id !== input.cueId);
+      const nextLines = current.lines.map((line) => ({
+        ...line,
+        triggers: line.triggers.filter((t) => !(t.kind === 'cue' && t.targetCueId === input.cueId)),
+      }));
+
+      transaction(db, () => {
+        const bookRev = Number(db.prepare('SELECT book_rev FROM works WHERE id = ?').get(input.workId)?.book_rev ?? 0);
+        insertPublishedScriptInTx(db, {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          sourceRev: current.episode.sourceRev!,
+          bookRev,
+          mode: current.episode.mode,
+          context: current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} },
+          scenes: current.scenes,
+          lines: nextLines,
+          segments: current.segments,
+          soundCues: nextCues,
+          activityKind: 'production',
+        });
+      });
+
+      const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!refreshed) throw new WorkError('单集已不存在。');
+      return { detail: refreshed, previousScriptRev: input.baseScriptRev };
+    },
+
+    async toggleSegmentBreak(rawInput: ToggleSegmentBreakInput): Promise<EpisodeScriptMutationResult> {
+      const parsed = toggleSegmentBreakSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        throw new WorkError(parsed.error.issues[0]?.message || '拆段参数无效。');
+      }
+      const input = parsed.data;
+      const current = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!current || current.episode.scriptRev === null || current.episode.sourceRev === null) {
+        throw new WorkError('当前单集尚未准备好剧本。');
+      }
+      if (current.episode.scriptRev !== input.baseScriptRev) {
+        throw new WorkError('剧本版本已更新，请刷新后重试。');
+      }
+
+      const lineIdx = current.lines.findIndex((line) => line.id === input.lineId);
+      if (lineIdx <= 0) {
+        throw new WorkError('首句已处于第一段开头，无需拆段。');
+      }
+
+      const calcMs = (slice: EpisodeLine[]) =>
+        slice.reduce((sum, l) => sum + Math.max(1200, Math.round(l.body.trim().length * 240) + (l.gapAfterMs ?? 0)), 0);
+
+      const segIdx = current.segments.findIndex(
+        (seg) => seg.firstPosition <= lineIdx + 1 && seg.lastPosition >= lineIdx + 1
+      );
+      if (segIdx < 0) throw new WorkError('未找到该句所属的连录段。');
+
+      const targetSeg = current.segments[segIdx];
+      let nextSegments: EpisodeSegment[];
+
+      if (targetSeg.firstLineId === input.lineId) {
+        // 取消拆段（与前一段合并）
+        if (segIdx === 0) throw new WorkError('已是第一段，无法合并。');
+        const blockingCue = current.soundCues.find((c) => c.waitBeforeLineId === input.lineId);
+        if (blockingCue) {
+          throw new WorkError(`该句需等待音效「${blockingCue.label}」结束后再开口，请先调整该音效时机后再合并。`);
+        }
+        const prevSeg = current.segments[segIdx - 1];
+        const mergedLines = current.lines.slice(prevSeg.firstPosition - 1, targetSeg.lastPosition);
+        const merged: EpisodeSegment = {
+          ...prevSeg,
+          lastLineId: targetSeg.lastLineId,
+          lastPosition: targetSeg.lastPosition,
+          lineIds: mergedLines.map((l) => l.id),
+          estimatedMs: calcMs(mergedLines),
+        };
+        nextSegments = [...current.segments.slice(0, segIdx - 1), merged, ...current.segments.slice(segIdx + 1)];
+      } else {
+        // 从该句拆成两段，并标记后段 lockedBefore = true
+        const leftLines = current.lines.slice(targetSeg.firstPosition - 1, lineIdx);
+        const rightLines = current.lines.slice(lineIdx, targetSeg.lastPosition);
+        const leftSeg: EpisodeSegment = {
+          ...targetSeg,
+          lastLineId: leftLines[leftLines.length - 1].id,
+          lastPosition: lineIdx,
+          lineIds: leftLines.map((l) => l.id),
+          estimatedMs: calcMs(leftLines),
+        };
+        const rightSeg: EpisodeSegment = {
+          id: `seg-${randomUUID().slice(0, 8)}`,
+          firstLineId: rightLines[0].id,
+          lastLineId: rightLines[rightLines.length - 1].id,
+          firstPosition: lineIdx + 1,
+          lastPosition: targetSeg.lastPosition,
+          lineIds: rightLines.map((l) => l.id),
+          reason: '手动拆分的独立表演段',
+          carryIn: targetSeg.carryIn,
+          sceneSound: targetSeg.sceneSound,
+          lockedBefore: true,
+          estimatedMs: calcMs(rightLines),
+          recording: null,
+        };
+        nextSegments = [...current.segments.slice(0, segIdx), leftSeg, rightSeg, ...current.segments.slice(segIdx + 1)];
+      }
+
+      transaction(db, () => {
+        const bookRev = Number(db.prepare('SELECT book_rev FROM works WHERE id = ?').get(input.workId)?.book_rev ?? 0);
+        insertPublishedScriptInTx(db, {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          sourceRev: current.episode.sourceRev!,
+          bookRev,
+          mode: current.episode.mode,
+          context: current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} },
+          scenes: current.scenes,
+          lines: current.lines,
+          segments: nextSegments,
+          soundCues: current.soundCues,
+          activityKind: 'production',
+        });
+      });
+
+      const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!refreshed) throw new WorkError('单集已不存在。');
+      return { detail: refreshed, previousScriptRev: input.baseScriptRev };
+    },
+
+    async updateSegmentSound(rawInput: UpdateSegmentSoundInput): Promise<EpisodeScriptMutationResult> {
+      const parsed = updateSegmentSoundSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        throw new WorkError(parsed.error.issues[0]?.message || '场景声音参数无效。');
+      }
+      const input = parsed.data;
+      const current = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!current || current.episode.scriptRev === null || current.episode.sourceRev === null) {
+        throw new WorkError('当前单集尚未准备好剧本。');
+      }
+      if (current.episode.scriptRev !== input.baseScriptRev) {
+        throw new WorkError('剧本版本已更新，请刷新后重试。');
+      }
+      if (!current.segments.some((s) => s.id === input.segmentId)) {
+        throw new WorkError('未找到对应的连录段。');
+      }
+
+      const normalizedSound = input.sceneSound?.trim() || null;
+      const nextSegments = current.segments.map((seg) =>
+        seg.id === input.segmentId ? { ...seg, sceneSound: normalizedSound } : seg
+      );
+
+      transaction(db, () => {
+        const bookRev = Number(db.prepare('SELECT book_rev FROM works WHERE id = ?').get(input.workId)?.book_rev ?? 0);
+        insertPublishedScriptInTx(db, {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          sourceRev: current.episode.sourceRev!,
+          bookRev,
+          mode: current.episode.mode,
+          context: current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} },
+          scenes: current.scenes,
+          lines: current.lines,
+          segments: nextSegments,
+          soundCues: current.soundCues,
+          activityKind: 'production',
+        });
+      });
+
+      const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!refreshed) throw new WorkError('单集已不存在。');
+      return { detail: refreshed, previousScriptRev: input.baseScriptRev };
+    },
+
+    async skipPendingCues(rawInput: SkipPendingCuesInput): Promise<EpisodeScriptMutationResult> {
+      const parsed = skipPendingCuesSchema.safeParse(rawInput);
+      if (!parsed.success) {
+        throw new WorkError(parsed.error.issues[0]?.message || '略过待匹配素材参数无效。');
+      }
+      const input = parsed.data;
+      const current = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!current || current.episode.scriptRev === null || current.episode.sourceRev === null) {
+        throw new WorkError('当前单集尚未准备好剧本。');
+      }
+      if (current.episode.scriptRev !== input.baseScriptRev) {
+        throw new WorkError('剧本版本已更新，请刷新后重试。');
+      }
+      if (!current.soundCues.some((c) => c.decision === 'pending')) {
+        return { detail: current, previousScriptRev: input.baseScriptRev };
+      }
+
+      const nextCues = current.soundCues.map((cue) =>
+        cue.decision === 'pending' ? { ...cue, decision: 'skipped' as const, assetId: null } : cue
+      );
+
+      transaction(db, () => {
+        const bookRev = Number(db.prepare('SELECT book_rev FROM works WHERE id = ?').get(input.workId)?.book_rev ?? 0);
+        insertPublishedScriptInTx(db, {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          sourceRev: current.episode.sourceRev!,
+          bookRev,
+          mode: current.episode.mode,
+          context: current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} },
+          scenes: current.scenes,
+          lines: current.lines,
+          segments: current.segments,
+          soundCues: nextCues,
+          activityKind: 'production',
+        });
+      });
+
+      const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
+      if (!refreshed) throw new WorkError('单集已不存在。');
+      return { detail: refreshed, previousScriptRev: input.baseScriptRev };
+    },
+
+    planSegmentTrial: (rawInput: PlanSegmentTrialInput): Promise<PlanSegmentTrialResult> =>
+      production.planSegmentTrial(rawInput),
+
+    confirmSegmentTrial: (rawInput: ConfirmSegmentTrialInput): Promise<ConfirmSegmentTrialResult> =>
+      production.confirmSegmentTrial(rawInput),
+
+    cancelTrialQuote: (rawInput: CancelTrialQuoteInput): boolean => production.cancelTrialQuote(rawInput),
+
+    readSegmentAudio: (rawInput: ReadSegmentAudioInput): Promise<Uint8Array> =>
+      production.readSegmentAudio(rawInput),
+
+    planEpisodeProduce: (rawInput: PlanEpisodeProduceInput): Promise<PlanEpisodeProduceResult> =>
+      production.planEpisodeProduce(rawInput),
+
+    confirmEpisodeProduce: (
+      rawInput: ConfirmEpisodeProduceInput,
+      onProgress: (event: EpisodeProduceProgress) => void
+    ): Promise<ConfirmEpisodeProduceResult> => production.confirmEpisodeProduce(rawInput, onProgress),
+
+    cancelProduceQuote: (rawInput: CancelProduceQuoteInput): boolean => production.cancelProduceQuote(rawInput),
+
+    readMixAudio: (rawInput: ReadMixAudioInput): Promise<Uint8Array> => production.readMixAudio(rawInput),
+
+    exportMix: (rawInput: ExportMixInput): Promise<ExportMixResult> =>
+      exportEpisodeMix(db, rawInput, (workId, episodeId) => readEpisodeDetailInternal(db, workId, episodeId)),
   };
 };

@@ -45,4 +45,17 @@ it('主进程 electron-builder 打包图标与 extraResources 均指向真实文
     assert.ok(resource);
     assert.equal(path.resolve(mainRoot, resource.from), path.join(assetsDir, file));
   }
+  for (const resource of pkg.build.extraResources) {
+    assert.equal(
+      existsSync(path.resolve(mainRoot, resource.from)),
+      true,
+      `extraResources 源路径不存在：${resource.from} -> ${resource.to}`
+    );
+  }
+  const builtinRes = pkg.build.extraResources.find((entry) => entry.to === 'assets');
+  assert.ok(builtinRes, 'extraResources 应包含内置音效/配乐资源目录 assets');
+  assert.equal(existsSync(path.resolve(mainRoot, builtinRes.from, 'manifest.json')), true, '缺少内置资源 manifest.json');
+  assert.equal(existsSync(path.join(mainRoot, 'dist/main.js')), true, '缺少主进程构建产物 dist/main.js');
+  assert.equal(existsSync(path.join(mainRoot, 'dist/agent/worker.js')), true, '缺少执行子进程产物 dist/agent/worker.js');
+  assert.equal(existsSync(path.join(mainRoot, 'database/schema.sql')), true, '缺少数据库结构脚本 database/schema.sql');
 });

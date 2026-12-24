@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import type { WorkDefaultMode } from '@foleystage/shared';
 
-export interface ManuscriptChunk {
-  key: string;
-  index: number;
-  startOffset: number;
-  endOffset: number;
-  text: string;
-}
+import type {
+  AnchoredLineRange,
+  CastOutput,
+  DirectorOutput,
+  ManuscriptChunk,
+  NormalizedSegment,
+  PrepareChunkOutput,
+} from '@/types';
 
 const DEFAULT_MAX_CHUNK_CHARS = 3500;
 
@@ -129,7 +130,7 @@ export const extractJsonPayload = (rawText: string): unknown => {
 const genderField = z.enum(['male', 'female', 'neutral']).nullable().optional();
 const ageField = z.enum(['youth', 'young', 'middle', 'elder']).nullable().optional();
 
-export const castOutputSchema = z.object({
+export const castOutputSchema: z.ZodType<CastOutput> = z.object({
   narratorStyle: z.string().max(500).optional().default(''),
   candidates: z
     .array(
@@ -147,7 +148,7 @@ export const castOutputSchema = z.object({
     .default([]),
 });
 
-export const prepareChunkOutputSchema = z.object({
+export const prepareChunkOutputSchema: z.ZodType<PrepareChunkOutput> = z.object({
   openingOutline: z.string().max(12000).nullable().optional().default(null),
   directorIntro: z.string().max(2000).optional().default(''),
   scenes: z
@@ -234,16 +235,42 @@ export const prepareChunkOutputSchema = z.object({
     .default([]),
 });
 
-export type PrepareChunkOutput = z.infer<typeof prepareChunkOutputSchema>;
-export type CastOutput = z.infer<typeof castOutputSchema>;
-
-export interface AnchoredLineRange {
-  relation: 'quote' | 'adapt' | 'inferred' | 'added';
-  startOffset: number | null;
-  endOffset: number | null;
-}
-
 const GENERIC_DIRECTIONS = new Set(['平静', '正常', '普通', '默认', '无', '正常读', '自然', '平淡', '朗读']);
+
+/**
+ * 判断演播指导是否空泛不可执行（禁止将“平静”“正常”等空词作为有效调整提案）
+ */
+export const isWeakDirection = (direction: string | null | undefined): boolean => {
+  const clean = direction?.trim() ?? '';
+  return clean.length < 3 || GENERIC_DIRECTIONS.has(clean);
+};
+
+/**
+ * AI 导演讨论与演法调整输出校验 Schema
+ */
+export const directorOutputSchema: z.ZodType<DirectorOutput> = z.object({
+  mode: z.enum(['discuss', 'propose']),
+  reply: z.string().trim().min(1).max(8000),
+  proposal: z
+    .object({
+      reason: z.string().trim().min(1).max(1000),
+      warning: z.string().trim().max(500).nullable().optional().default(null),
+      changes: z
+        .array(
+          z.object({
+            lineId: z.string().trim().min(1).max(160),
+            direction: z.string().trim().min(1).max(1000),
+            expression: z.string().trim().max(120).nullable().optional().default(null),
+            intent: z.string().trim().max(500).nullable().optional().default(null),
+            gapAfterMs: z.number().int().min(0).max(10000).nullable().optional().default(null),
+          })
+        )
+        .max(80),
+    })
+    .nullable()
+    .optional()
+    .default(null),
+});
 
 /**
  * 将模型产出的每句台词锚定到本分块原稿的精确 UTF-16 区间，同时保障所有偏移严格落在原稿范围内。
@@ -391,17 +418,6 @@ export const verifyChunkQualityAndCoverage = (
 
   return { ok: true };
 };
-
-export interface NormalizedSegment {
-  id: string;
-  firstLineId: string;
-  lastLineId: string;
-  reason: string;
-  carryIn: string | null;
-  sceneSound: string | null;
-  lockedBefore: boolean;
-  estimatedMs: number;
-}
 
 const estimateLineMs = (body: string, gapAfterMs: number | null): number =>
   Math.max(1200, Math.round(body.trim().length * 240) + (gapAfterMs ?? 0));

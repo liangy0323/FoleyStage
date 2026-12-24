@@ -51,6 +51,10 @@
         "to": "renderer"
       },
       {
+        "from": "../../resources/assets",
+        "to": "assets"
+      },
+      {
         "from": "../../resources/brand/foleystage.png",
         "to": "brand/foleystage.png"
       },

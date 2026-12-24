@@ -52,13 +52,7 @@ const setupIsolatedServices = (options?: {
   let failDelete = options?.failDeleteOnce ?? false;
 
   const worksService: WorksService = {
-    list: () => demoWorks.list(),
-    get: (id) => demoWorks.get(id),
-    create: (input) => demoWorks.create(input),
-    update: (input) => demoWorks.update(input),
-    saveCharacter: (input) => demoWorks.saveCharacter(input),
-    bindCharacterVoice: (input) => demoWorks.bindCharacterVoice(input),
-    deleteCharacter: (input) => demoWorks.deleteCharacter(input),
+    ...demoWorks,
     async delete(id: string): Promise<void> {
       if (failDelete) {
         failDelete = false;

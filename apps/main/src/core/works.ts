@@ -16,6 +16,16 @@ import { hash, readMedia, SpeechError, storeCharacterAvatar, storeCover, unlinkM
 import { builtinCatalog } from '@/speech/qwen';
 import type { ReclaimableManagedFile, WorksServiceOptions } from '@/types';
 
+import {
+  applyWorkCast,
+  confirmWorkBookPlan,
+  createStoryAndResearchService,
+  createWorkEpisodeFromPlan,
+  getWorkManuscriptsList,
+  importWorkBook,
+  updateWorkReadingPlan,
+} from './books';
+import { ensureWorkBookMdCopy, removeWorkBookMdCopy, syncWorkBookMdCopy } from './book-archive';
 import { transaction } from './database';
 
 const COVER_MAX_BYTES = 512 * 1024;
@@ -75,6 +85,7 @@ const createWorkSchema = z.strictObject({
   synopsis: optionalText(2000, '作品简介').optional(),
   defaultMode: defaultModeSchema.optional(),
   cover: imageBytesSchema.nullish(),
+  outlineMd: optionalText(200_000, '故事档案').optional(),
 });
 
 const updateWorkSchema = z.strictObject({
@@ -452,10 +463,16 @@ export const getWorkDetail = async (db: DatabaseSync, rawId: string): Promise<Wo
   }
 
   const totalDurationMs = summary.episodes.reduce((sum, ep) => sum + ep.durationMs, 0);
+  const outlineMd = row.outline_md === null ? null : String(row.outline_md);
+
+  // 保障 projects/<workId>/book.md 受管副本在丢失时自动从权威数据库稿无损恢复（不更新 works.updated_at）
+  if (outlineMd) {
+    await ensureWorkBookMdCopy(db, id);
+  }
 
   return {
     ...summary,
-    outlineMd: row.outline_md === null ? null : String(row.outline_md),
+    outlineMd,
     characters,
     totalDurationSec: Math.floor(totalDurationMs / 1000),
     manuscriptCount: Number(row.manuscript_count),
@@ -470,10 +487,16 @@ const formatZodError = (error: z.ZodError, fallback: string): WorkError => {
 /**
  * 构造正式作品服务，封装建剧、只读详情、编辑资料、角色与音色绑定及安全级联删除。
  */
-export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptions): WorksAPI => ({
-  async list(): Promise<WorkSummary[]> {
-    return listWorks(db);
-  },
+export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptions): WorksAPI => {
+  const storyService = createStoryAndResearchService(db, {
+    settings: options?.settings,
+    launchWorker: options?.launchWorker,
+  });
+
+  return {
+    async list(): Promise<WorkSummary[]> {
+      return listWorks(db);
+    },
 
   async get(rawId: string): Promise<WorkDetail | null> {
     const parsed = workIdSchema.safeParse(rawId);
@@ -502,12 +525,15 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
     const author = input.author ? input.author : null;
     const synopsis = input.synopsis ? input.synopsis : null;
     const defaultMode: WorkDefaultMode = input.defaultMode ?? 'adapt';
+    const initialOutline = input.outlineMd?.trim() ? input.outlineMd.trim() : null;
+    const initialBookRev = initialOutline ? 1 : 0;
     const inputDigest = hash({
       title: input.title,
       author,
       synopsis,
       defaultMode,
       coverAssetId,
+      initialOutline,
     });
 
     let createdWorkId: string;
@@ -530,9 +556,27 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
         const workId = randomUUID();
         const now = Date.now();
         db.prepare(
-          `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, created_at, updated_at, book_rev, book_evidence_json)
-           VALUES(?, 'imported', ?, ?, ?, ?, ?, ?, ?, 0, '{"schemaVersion":1}')`
-        ).run(workId, defaultMode, input.title, author, coverAssetId, synopsis, now, now);
+          `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
+           VALUES(?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"schemaVersion":1}')`
+        ).run(
+          workId,
+          defaultMode,
+          input.title,
+          author,
+          coverAssetId,
+          synopsis,
+          initialOutline,
+          now,
+          now,
+          initialBookRev
+        );
+
+        if (initialOutline) {
+          db.prepare(
+            `INSERT INTO story_notes(work_id, id, kind, body, book_rev, updated_at)
+             VALUES (?, ?, 'outline', ?, 1, ?)`
+          ).run(workId, randomUUID(), initialOutline, now);
+        }
 
         // 触发器 works_add_narrator 必须在同一事务内为新作品生成唯一独立旁白角色。
         const narrator = db
@@ -561,6 +605,10 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
         }
       }
       throw error;
+    }
+
+    if (initialOutline) {
+      await syncWorkBookMdCopy(root, createdWorkId, initialOutline);
     }
 
     const detail = await getWorkDetail(db, createdWorkId);
@@ -711,6 +759,8 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
     });
 
     await unlinkReclaimableFiles(reclaimFiles);
+    storyService.stopByWork(id);
+    await removeWorkBookMdCopy(root, id);
   },
 
   async saveCharacter(rawInput): Promise<WorkDetail> {
@@ -985,4 +1035,17 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
     }
     return detail;
   },
-});
+
+  applyCast: (rawInput) => applyWorkCast(db, rawInput),
+  importBook: (rawInput) => importWorkBook(db, rawInput, options?.verifyImage),
+  getManuscripts: async (workId) => getWorkManuscriptsList(db, workId),
+  confirmBookPlan: (rawInput) => confirmWorkBookPlan(db, rawInput),
+  updateReadingPlan: async (rawInput) => updateWorkReadingPlan(db, rawInput),
+  createEpisodeFromPlan: async (rawInput) => createWorkEpisodeFromPlan(db, rawInput),
+  researchBook: (rawInput) => storyService.researchBook(rawInput),
+  storyHistory: async (workId) => storyService.storyHistory(workId),
+  storyDiscuss: (rawInput) => storyService.storyDiscuss(rawInput),
+  storyStop: async (rawInput) => storyService.storyStop(rawInput),
+  storyAccept: (rawInput) => storyService.storyAccept(rawInput),
+  };
+};
