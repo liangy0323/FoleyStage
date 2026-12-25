@@ -11,12 +11,13 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "catalog:",
-    "@ai-sdk/openai": "catalog:",
     "@ai-sdk/google": "catalog:",
+    "@ai-sdk/openai": "catalog:",
     "@ai-sdk/openai-compatible": "catalog:",
-    "ai": "catalog:",
+    "@ffmpeg-installer/ffmpeg": "1.1.0",
     "@foleystage/preload": "workspace:*",
     "@foleystage/shared": "workspace:*",
+    "ai": "catalog:",
     "electron-store": "catalog:",
     "music-metadata": "catalog:",
     "undici": "catalog:",
@@ -41,6 +42,7 @@
     "linux": {
       "icon": "../../resources/brand/foleystage.png"
     },
+    "asarUnpack": ["**/@ffmpeg-installer/**/ffmpeg*"],
     "extraResources": [
       {
         "from": "../../packages/preload/dist",

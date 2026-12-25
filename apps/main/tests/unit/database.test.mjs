@@ -55,7 +55,7 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   assert.throws(getDatabase, /尚未打开/);
   const db = open();
   settings(db);
-  for (const [type, count] of Object.entries({ table: 43, view: 4, trigger: 132 })) {
+  for (const [type, count] of Object.entries({ table: 45, view: 4, trigger: 132 })) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE type=?').get(type).n, count);
   }
   assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0, bgmCount: 12, sfxCount: 68 });

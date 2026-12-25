@@ -20,6 +20,8 @@ export const requestSchema: z.ZodType<AgentRequest> = z.discriminatedUnion('kind
     age: id,
     preview: z.string().max(1000),
     draft: z.string().max(8192),
+    roleDraft: z.strictObject({workId:id.optional(),title:z.string().max(256),profile:z.string().max(500),
+      evidence:z.string().max(400),outline:z.string().max(2500)}).optional(),
     character: z.strictObject({ workId: id, id }).optional(),
   }),
 ]);
@@ -56,7 +58,7 @@ export const commandSchema = z.discriminatedUnion('type', [
       apiKey: z.string(),
       proxyUrl: z.url().nullable(),
     }),
-    kind: z.enum(['discussion', 'voice_prompt', 'cast', 'prepare', 'director', 'research', 'story']),
+    kind: z.enum(['discussion', 'voice_prompt', 'cast', 'cleanup', 'prepare', 'director', 'research', 'story']),
     context: z.string().max(128000),
     budget: z.strictObject({
       steps: count.min(1).max(12),

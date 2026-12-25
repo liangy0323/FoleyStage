@@ -52,7 +52,7 @@
           </div>
           <div v-if="busy" class="story-partner__thinking" role="status">
             <base-loading :size="14" />
-            <span>AI 编剧正在整理大纲建议…</span>
+            <task-time :task-id="activeOpId" fallback="等待 AI 编剧响应" />
           </div>
         </div>
       </base-scrollbar>
@@ -76,6 +76,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import type BaseScrollbar from '@/components/base/base-scrollbar/index.vue';
 import AiPromptBar from '@/components/business/ai-prompt-bar/index.vue';
 import { toast } from '@/composables';

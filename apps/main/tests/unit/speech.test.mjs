@@ -1,3 +1,4 @@
+import { seedLegacyVoice } from '../legacy-voice.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -108,26 +109,19 @@ const setup = async (t) => {
   };
 };
 
-test('首次内置目录独立可用，样音按需下载并缓存，不走付费请求', async (t) => {
+test('不再注册或下载系统音色，旧库数据保留且不会出现在个人音色库', async (t) => {
   const { db, service, posts, downloads, restart } = await setup(t);
-  db.exec('UPDATE preferences SET speech_secret_ref=NULL,workspace_id=NULL');
-  const voices = service.builtins();
-  assert.equal(voices.length, 4);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM voices WHERE kind='builtin'").get().n, 0);
+  const voiceId = 'longanlingxin_v3.1';
+  seedLegacyVoice(db, voiceId);
   assert.equal(readStudioCounts(db).voiceCount, 0);
-  assert.equal(downloads.length, 0);
-  const voiceId = voices[0].id;
-  assert.deepEqual(await service.sample({ voiceId }), wav(4));
+  await assert.rejects(service.sample({ voiceId }), /已移除/);
   const reopened = restart();
-  assert.deepEqual(await reopened.service.sample({ voiceId }), wav(4));
-  assert.equal(downloads.length, 1);
-  const { inspectLocal, clearCache } = require('../../dist/core/local-maintenance.js');
-  const { cacheRevision, cacheBytes } = await inspectLocal(reopened.db);
-  assert.equal(cacheBytes, wav(4).length);
-  assert.equal(await clearCache(reopened.db, cacheRevision), cacheBytes);
-  assert.deepEqual(await reopened.service.sample({ voiceId }), wav(4));
-  assert.equal(downloads.length, 2);
+  assert.equal(reopened.db.prepare("SELECT count(*) AS n FROM voices WHERE kind='builtin'").get().n, 1);
+  assert.deepEqual((await createLibrary(reopened.db).voices()).items, []);
+  await assert.rejects(reopened.service.sample({ voiceId }), /已移除/);
+  assert.equal(downloads.length, 0);
   assert.equal(posts.length, 0);
-  assert.match(downloads[0].url, /^https:\/\/g-adoc\.alcasset\.com\//);
 });
 test('设计预览、重播和保存复用一次结果，改名不重建，修改描述不能保存旧版', async (t) => {
   const { service, posts, downloads, db, run, restart } = await setup(t);
@@ -150,9 +144,17 @@ test('设计预览、重播和保存复用一次结果，改名不重建，修�
   assert.equal(downloads.length, 0);
   assert.equal(posts.length, 1);
 });
-test('删除仅影响本地设计音色，批量失败回滚，重新保存复用回执且不恢复旧角色绑定', async (t) => {
-  const { db, run, service, restart, posts } = await setup(t);
-  const library = createLibrary(db);
+test('设计音色云端删除成功才解绑，批量部分失败可重试，旧回执不可恢复', async (t) => {
+  const { db, run, service, restart, posts,settings } = await setup(t);
+  const removed=[];
+  const library = createLibrary(db,settings,{async post(config,action,body){
+    assert.equal(config.workspaceId,'ws-test');
+    assert.equal(action,'customization');
+    assert.equal(body.input.action,'delete_voice');
+    removed.push(body.input.voice_id);
+    if(removed.length===2)return {status:403,body:{}};
+    return {status:200,body:{request_id:'del',output:{}}};
+  }});
   const first = { jobId: (await run(design)).id, input: design, name: '旁白', profile };
   const id = await service.save(first);
   const other = { ...design, prompt: '清亮短促的声音' };
@@ -165,20 +167,20 @@ test('删除仅影响本地设计音色，批量失败回滚，重新保存复�
   ).run(builtin);
   await assert.rejects(library.deletePersonalVoices([id, builtin]));
   assert.equal((await library.voices()).bindings.length, 1);
-  assert.deepEqual(await library.deletePersonalVoices([id, id, second]), {
-    deletedIds: [id, second],
-    detachedBindingCount: 1,
-  });
+  const partial=await library.deletePersonalVoices([id,id,second]);
+  assert.deepEqual(partial.deletedIds,[id]);
+  assert.equal(partial.detachedBindingCount,1);
+  assert.equal(partial.failures[0].id,second);
+  assert.equal((await library.voices()).items.length,1);
+  assert.deepEqual((await library.deletePersonalVoices([second])).deletedIds,[second]);
+  assert.deepEqual(removed,['voice-1','voice-2','voice-2']);
   const next = restart();
   const reopened = createLibrary(next.db);
   assert.equal((await reopened.stats()).voiceCount, 0);
   await assert.rejects(next.service.sample({ voiceId: id }), /已移除/);
-  assert.equal((await next.service.plan(design)).job.id, id);
-  assert.equal((await reopened.voices()).items.length, 0);
-  assert.equal(await next.service.save({ ...first, name: '重新保存' }), id);
-  const result = await reopened.voices();
-  assert.equal(result.items[0].name, '重新保存');
-  assert.deepEqual(result.bindings, []);
+  assert.notEqual((await next.service.plan(design)).job.id, id);
+  await assert.rejects(next.service.save(first),/云端删除/);
+  assert.deepEqual((await reopened.voices()).items,[]);
   assert.equal(posts.length, 2);
 });
 test('复刻必须重新核对原声、授权和参数。两笔费用独立，保存保留原声', async (t) => {
@@ -334,7 +336,8 @@ test('Plus 复刻试镜支持单声道流式头，失败后重启仅重下，编
   const lib = createLibrary(db);
   await lib.updateVoice({ id, name: '音色甲', gender: 'male', age: 'middle', style: '冷静' });
   await assert.rejects(lib.updateVoice({ id, prompt: '意外覆盖' }));
-  await assert.rejects(lib.updateVoice({ id: service.builtins()[0].id, name: '不能改' }));
+  seedLegacyVoice(db, 'xunanchuan_v3.1');
+  await assert.rejects(lib.updateVoice({ id: 'xunanchuan_v3.1', name: '不能改' }));
   const [edited] = (await lib.voices()).items;
   assert.deepEqual([edited.name, edited.style, edited.age, edited.gender], ['音色甲', '冷静', 'middle', 'male']);
   assert.deepEqual(await service.sample({ voiceId: id }), wav(9.68));
@@ -588,4 +591,20 @@ test('设计已创建但样音损坏，下一次只报价试镜。已保存的�
   await settings.apply({ type: 'saveSpeech', draft: { ...config, workspaceId: 'ws-other' } });
   await assert.rejects(service.plan({ kind: 'audition', voiceId: id, previewText: text }), /业务空间/);
   assert.equal(posts.length, 2);
+});
+
+test('设计音色删除不接受普通 404，云端成功但归档中断时重启仅补本地操作',async t=>{
+  const {db,settings,run,service,restart}=await setup(t);
+  const id=await service.save({jobId:(await run(design)).id,input:design,name:'测试',profile});
+  let calls=0;
+  const client={post:async()=>++calls===1?{status:404,body:{code:'NotFound',request_id:'missing'}}:{status:200,body:{request_id:'done',output:{}}}};
+  const lib=createLibrary(db,settings,client);
+  assert.equal((await lib.deletePersonalVoices([id])).failures[0].id,id);
+  assert.equal((await lib.voices()).items.length,1);
+  db.exec("CREATE TEMP TRIGGER fail_local BEFORE UPDATE OF archived_at ON voices BEGIN SELECT RAISE(ABORT,'test'); END");
+  assert.match((await lib.deletePersonalVoices([id])).failures[0].message,/重试本地/);
+  assert.equal((await lib.voices()).items[0].previewOnly,true);
+  const next=restart();
+  assert.deepEqual((await createLibrary(next.db,next.settings,client).deletePersonalVoices([id])).deletedIds,[id]);
+  assert.equal(calls,2);
 });

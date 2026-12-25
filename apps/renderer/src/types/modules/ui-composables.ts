@@ -207,7 +207,7 @@ export interface CoverImageController {
  */
 export interface LibraryPagesOptions<T> {
   /**
-   * 判断条目是否允许参与批量选择（例如内置声音不可选）
+   * 判断条目是否允许参与批量选择
    */
   canSelect?: (item: T) => boolean;
 

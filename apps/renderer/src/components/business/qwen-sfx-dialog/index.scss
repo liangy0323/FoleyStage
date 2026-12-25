@@ -1,5 +1,12 @@
 .qwen-sfx {
   display: grid;
+  min-width:0;
+  grid-template-columns:minmax(0,1fr);
+  container-type:inline-size;
+  @container (max-width:440px) {
+    .qwen-sfx__row {grid-template-columns:minmax(0,1fr);}
+    .qwen-sfx__duration > div {flex-wrap:wrap;}
+  }
   gap: 16px;
   font-size: var(--font-size-md);
 
@@ -104,13 +111,17 @@
   }
 
   &__preview {
+    min-width:0;
+    flex-wrap:wrap;
+    > :not(strong) {flex:none;white-space:nowrap;}
     padding: 10px 12px;
     background: var(--color-primary-soft);
     color: var(--color-primary);
     border-radius: var(--radius-md);
 
     strong {
-      flex: 1;
+      flex:1 1 70px;
+      min-width:0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;

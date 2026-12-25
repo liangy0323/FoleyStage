@@ -1,3 +1,4 @@
+import { productionText } from '@foleystage/shared';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
@@ -13,7 +14,6 @@ import type {
 import { z } from 'zod';
 
 import { hash, readMedia, SpeechError, storeCharacterAvatar, storeCover, unlinkManagedFile } from '@/speech/files';
-import { builtinCatalog } from '@/speech/qwen';
 import type { ReclaimableManagedFile, WorksServiceOptions } from '@/types';
 
 import {
@@ -183,16 +183,14 @@ const normalizeAliases = (raw: readonly string[] | undefined): string[] => {
   return [...unique];
 };
 
-export const ensureBuiltinVoiceRegisteredInTx = (db: DatabaseSync, voiceId: string): void => {
-  const existing = db.prepare('SELECT id FROM voices WHERE id = ?').get(voiceId);
-  if (existing) return;
-  const builtin = builtinCatalog().find((item) => item.id === voiceId);
-  if (!builtin) return;
-  db.prepare(
-    `INSERT INTO voices(id, kind, name, model, remote_id, version, gender, language, created_at)
-     VALUES(?, 'builtin', ?, ?, ?, '1', ?, 'zh', 0)
-     ON CONFLICT DO NOTHING`
-  ).run(builtin.id, builtin.name, builtin.model, builtin.remoteId, builtin.gender);
+export const assertBindableVoice = (db: DatabaseSync, voiceId: string): void => {
+  const voice = db.prepare('SELECT kind FROM voices WHERE id = ? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions) AND archived_at IS NULL').get(voiceId);
+  if (!voice) throw new WorkError('所选音色不存在或已移除，请重新选择。');
+  if (voice.kind === 'builtin') throw new WorkError('该旧版音色已停用，请选择我的音色或音色克隆。');
+  const ref = db.prepare('SELECT revoked_at FROM voice_refs WHERE voice_id=? ORDER BY rowid DESC LIMIT 1').get(voiceId);
+  if (ref && ref.revoked_at !== null) {
+    throw new WorkError('该音色仅可试听，缺少有效的配音参考授权，请重新选择。');
+  }
 };
 
 const readWorkEpisodes = (db: DatabaseSync, workId: string): WorkEpisodeSummary[] => {
@@ -210,7 +208,7 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string): WorkEpisodeSummary[
          (SELECT s.end_offset - s.start_offset FROM sources s
           WHERE s.work_id = e.work_id AND s.episode_id = e.id
           ORDER BY s.rev DESC LIMIT 1) AS char_count,
-         (SELECT substr(ms.body, s.start_offset + 1, min(200, s.end_offset - s.start_offset))
+         (SELECT substr(ms.body, s.start_offset + 1, min(1800, s.end_offset - s.start_offset))
           FROM sources s
           JOIN manuscripts ms ON ms.work_id = s.work_id AND ms.id = s.manuscript_id
           WHERE s.work_id = e.work_id AND s.episode_id = e.id
@@ -229,7 +227,7 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string): WorkEpisodeSummary[
     const mixScriptRev = row.mix_script_rev === null ? null : Number(row.mix_script_rev);
     const status =
       scriptRev === null ? 'planned' : mixRev === null ? 'draft' : mixScriptRev === scriptRev ? 'ready' : 'changed';
-    const excerpt = String(row.raw_excerpt ?? '')
+    const excerpt = productionText(String(row.raw_excerpt ?? ''))
       .replace(/^\s*(?:#+\s*)?第[\d零〇一二三四五六七八九十百千万两\s]+[章节回集卷][^\r\n]*[\r\n]+/u, '')
       .replace(/\s+/g, ' ')
       .trim()
@@ -412,15 +410,17 @@ export const getWorkDetail = async (db: DatabaseSync, rawId: string): Promise<Wo
          c.id,
          c.name,
          c.role_type,
-         c.story_profile,
+         c.story_profile, c.evidence, advice.prompt, advice.preview, advice.used_outline,
          c.gender,
          c.age_band,
          c.avatar_asset_id,
          c.voice_id,
          v.name AS voice_name,
+         (SELECT revoked_at IS NULL FROM voice_refs WHERE voice_id = c.voice_id ORDER BY rowid DESC LIMIT 1) AS ref_available,
          v.kind AS voice_kind
        FROM characters c
-       LEFT JOIN voices v ON v.id = c.voice_id AND v.archived_at IS NULL
+       LEFT JOIN character_voice_advice advice ON advice.work_id=c.work_id AND advice.character_id=c.id
+       LEFT JOIN voices v ON v.id = c.voice_id AND v.archived_at IS NULL AND v.id NOT IN (SELECT voice_id FROM voice_cloud_deletions)
        WHERE c.work_id = ?
        ORDER BY CASE WHEN c.role_type = 'narrator' THEN 0 ELSE 1 END, c.rowid ASC`
     )
@@ -450,6 +450,8 @@ export const getWorkDetail = async (db: DatabaseSync, rawId: string): Promise<Wo
       id: charId,
       name: String(character.name),
       roleType,
+      ...(character.prompt!=null ? {voiceAdvice:{prompt:String(character.prompt),preview:String(character.preview),usedOutline:!!character.used_outline}}:{}),
+      ...(character.evidence ? {evidence:String(character.evidence)}:{}),
       storyProfile: String(character.story_profile ?? ''),
       aliases: aliasesByCharacter.get(charId) ?? [],
       gender,
@@ -457,6 +459,7 @@ export const getWorkDetail = async (db: DatabaseSync, rawId: string): Promise<Wo
       avatarUrl,
       hasCustomAvatar: avatarAssetId !== null,
       voiceId: activeVoiceId,
+      voicePreviewOnly: character.ref_available === 0 || (character.voice_kind === 'builtin' && character.ref_available !== 1),
       voiceName: activeVoiceId ? String(character.voice_name) : null,
       voiceSource: activeVoiceId ? mapVoiceKindToSource(character.voice_kind) : null,
     });
@@ -489,6 +492,7 @@ const formatZodError = (error: z.ZodError, fallback: string): WorkError => {
  */
 export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptions): WorksAPI => {
   const storyService = createStoryAndResearchService(db, {
+    lookupBook: options?.lookupBook,
     settings: options?.settings,
     launchWorker: options?.launchWorker,
   });
@@ -957,11 +961,7 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
       }
 
       if (input.voiceId !== null) {
-        ensureBuiltinVoiceRegisteredInTx(db, input.voiceId);
-        const voice = db.prepare('SELECT id, archived_at FROM voices WHERE id = ?').get(input.voiceId);
-        if (!voice || voice.archived_at !== null) {
-          throw new WorkError('所选音色不存在或已移除，请重新选择。');
-        }
+        assertBindableVoice(db, input.voiceId);
       }
 
       const prevVoiceId = character.voice_id === null ? null : String(character.voice_id);

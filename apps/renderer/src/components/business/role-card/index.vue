@@ -36,7 +36,7 @@
       >
         <base-loading v-if="isPreviewLoading" :size="14" />
         <base-icon v-else :icon="isPlayingBoundVoice ? 'Pause' : 'Play'" :size="14" aria-hidden="true" />
-        <span :title="boundVoiceLabel">{{ boundVoiceLabel }}</span>
+        <span :title="boundVoiceLabel">{{ boundVoiceLabel }}{{ props.role.voicePreviewOnly ? ' · 仅试听' : '' }}</span>
       </button>
       <button
         type="button"
@@ -131,7 +131,7 @@ const player = useAudioPlayer();
 const isPreviewLoading = ref(false);
 let previewSeq = 0;
 
-const hasBoundVoice = computed<boolean>(() => Boolean(props.role.voiceId && props.role.voiceName));
+const hasBoundVoice = computed<boolean>(() => Boolean(props.role.voiceSource !== 'preset' && props.role.voiceId && props.role.voiceName));
 const boundVoiceLabel = computed<string>(() => {
   if (!props.role.voiceId) return '';
   return voiceStore.getVoiceById(props.role.voiceId)?.label ?? props.role.voiceName ?? '';

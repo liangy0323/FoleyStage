@@ -19,7 +19,7 @@ export const registerIpcHandlers = (): void => {
   const agent = registerAgentHandlers(settings);
   const episodes = registerEpisodesHandlers(settings);
   registerSpeechHandlers(settings);
-  registerLibraryHandlers();
+  registerLibraryHandlers(settings);
   registerWorksHandlers({
     settings,
     cancelWorkRuns: (workId) => {

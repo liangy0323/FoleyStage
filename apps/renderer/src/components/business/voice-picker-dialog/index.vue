@@ -1,7 +1,6 @@
 <template>
   <base-dialog v-model="isOpen" :title="dialogTitle" :width="800" align-center :body-padding="false">
     <div class="voice-picker">
-      <!-- 严格复用音色设计工坊同一套三 Tab：我的音色 / 内置声音 / 音色克隆 -->
       <header class="voice-picker__tabs" role="tablist" aria-label="音色来源分类">
         <button
           v-for="tab in sourceTabs"
@@ -47,7 +46,7 @@
         </div>
 
         <div v-else-if="filteredVoices.length === 0" class="voice-picker__empty">
-          <base-empty size="sm" :title="`当前「${currentTabLabel}」下没有匹配的音色`">
+          <base-empty size="sm" :title="voices.length ? `当前「${currentTabLabel}」下没有匹配的音色` : '暂无可绑定音色，请返回角色卡设计音色或先克隆声音'">
             <base-button v-if="hasActiveFilter" variant="secondary" size="sm" @click="handleResetFilters">
               重置筛选条件
             </base-button>
@@ -102,7 +101,7 @@
                   class="voice-item__tag"
                   :class="{ 'voice-item__tag--clone': voice.source === 'design' || voice.source === 'clone' }"
                 >
-                  {{ voice.source === 'design' ? '我的音色' : voice.source === 'clone' ? '音色克隆' : '内置声音' }}
+                  {{ voice.previewOnly ? '仅试听 · 不可配音' : voice.source === 'design' ? '我的音色' : '音色克隆' }}
                 </span>
                 <span v-if="voice.designMeta?.linkedCharacterName" class="voice-item__tag">
                   {{ voice.designMeta.linkedCharacterName }}
@@ -122,12 +121,12 @@
     <template #footer="{ close }">
       <div class="voice-picker__foot">
         <span class="voice-picker__selected">
-          {{ selectedVoice ? `已选：${selectedVoice.label}` : '点击播放可在右下角即时试听，双击卡片或点确认完成绑定' }}
+          {{ selectedVoice?.previewOnly ? '该样音仅供试听，请选择已授权的音色' : selectedVoice ? `已选：${selectedVoice.label}` : '点击播放可在右下角即时试听，双击卡片或点确认完成绑定' }}
         </span>
 
         <div class="voice-picker__actions">
           <base-button variant="secondary" @click="close">取消</base-button>
-          <base-button variant="primary" :disabled="!selectedVoice" @click="handleConfirm">确认选择</base-button>
+          <base-button variant="primary" :disabled="!selectedVoice || selectedVoice.previewOnly" @click="handleConfirm">确认选择</base-button>
         </div>
       </div>
     </template>
@@ -137,7 +136,7 @@
 <script setup lang="ts">
 import { toast, useAudioPlayer } from '@/composables';
 import { speechError } from '@/services/modules/desktop-voice';
-import { useVoiceLibraryStore } from '@/stores';
+import { useSettingsStore, useVoiceLibraryStore } from '@/stores';
 import type { SegmentedOption, VoiceActorOption, VoiceSource } from '@/types';
 import { formatVoiceAgeGroup, formatVoiceGender, matchesVoice, projectAvatar, voiceGenderOptions } from '@/utils';
 
@@ -176,7 +175,9 @@ interface Emits {
 const emits = defineEmits<Emits>();
 
 const voiceStore = useVoiceLibraryStore();
-const { voices } = storeToRefs(voiceStore);
+const settings = useSettingsStore();
+const voices = computed(()=>voiceStore.voices.filter(v=>!v.previewOnly &&
+  (!v.workspaceId || !settings.speech.workspaceId || v.workspaceId===settings.speech.workspaceId)));
 const player = useAudioPlayer();
 const { isTrackPlaying } = player;
 
@@ -194,7 +195,6 @@ let previewSeq = 0;
 
 const sourceTabs = computed<readonly { value: VoiceSource; label: string; count: number }[]>(() => [
   { value: 'design', label: '我的音色', count: voices.value.filter((v) => v.source === 'design').length },
-  { value: 'preset', label: '内置声音', count: voices.value.filter((v) => v.source === 'preset').length },
   { value: 'clone', label: '音色克隆', count: voices.value.filter((v) => v.source === 'clone').length },
 ]);
 
@@ -250,7 +250,7 @@ const handlePreviewVoice = async (voice: VoiceActorOption): Promise<void> => {
       id: voice.id,
       title: voice.label,
       subtitle: meta?.previewText || voice.style,
-      badge: voice.source === 'design' ? '我的音色' : voice.source === 'clone' ? '音色克隆' : '内置声音',
+      badge: voice.source === 'design' ? '我的音色' : '音色克隆',
       coverUrl: meta?.coverUrl || projectAvatar(voice.id),
       duration: meta?.previewDurationSec ?? 0,
       audioUrl,
@@ -277,6 +277,7 @@ const handleReloadCatalog = async (): Promise<void> => {
 };
 
 const handleConfirmVoice = (voice: VoiceActorOption): void => {
+  if (voice.previewOnly) { toast.info('该声音仅供试听，请选择可用于配音的音色'); return; }
   emits('select', voice);
   isOpen.value = false;
 };
@@ -291,7 +292,7 @@ const pickDefaultTab = (): VoiceSource => {
   if (bound) return bound.source;
   if (voices.value.some((item) => item.source === 'design')) return 'design';
   if (voices.value.some((item) => item.source === 'clone')) return 'clone';
-  return 'preset';
+  return 'design';
 };
 
 watch(isOpen, async (isNowOpen) => {

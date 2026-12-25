@@ -3,7 +3,10 @@ import { IPC_CHANNELS, PORT_BRIDGE_TAG, WINDOW_BACKGROUND_COLOR } from '../src';
 
 it('桌面通道唯一且使用域名和短横线操作名', () => {
   const channels = Object.values(IPC_CHANNELS);
-  expect(channels).toHaveLength(93);
+  expect(channels).toHaveLength(94);
+  expect(channels).not.toContain('speech:builtins');
+  expect(IPC_CHANNELS.TASK_STATUS).toBe('app:task-status');
+  expect(IPC_CHANNELS.EPISODES_RECOVER).toBe('episodes:recover');
   expect(IPC_CHANNELS.LIBRARY_DELETE_VOICES).toBe('library:delete-voices');
   expect(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX).toBe('speech:download-sfx');
   expect(IPC_CHANNELS.WORKS_CREATE).toBe('works:create');

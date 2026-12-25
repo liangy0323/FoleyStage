@@ -87,6 +87,8 @@ export interface WorkEpisodeSummary {
  * 作品角色摘要（每个作品创建时通过数据库触发器自动携带唯一旁白）
  */
 export interface WorkCharacterSummary {
+  voiceAdvice?: { prompt: string; preview: string; usedOutline: boolean };
+  evidence?: string;
   /**
    * 作品内角色标识（本剧旁白固定为 narrator）
    */
@@ -145,6 +147,7 @@ export interface WorkCharacterSummary {
   /**
    * 已绑定全局音色的来源分类（未绑定时为 null）
    */
+  voicePreviewOnly?: boolean;
   voiceSource: WorkCharacterVoiceSource | null;
 }
 

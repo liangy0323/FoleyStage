@@ -85,6 +85,17 @@ const ensureSchema = (db: DatabaseSync): void => {
   if (!db.prepare('SELECT workspace_id, default_chat FROM preferences WHERE id=1').get()) {
     throw new DatabaseVersionError();
   }
+  db.exec("CREATE TABLE IF NOT EXISTS voice_cloud_deletions (voice_id TEXT PRIMARY KEY REFERENCES voices(id), request_id TEXT NOT NULL, deleted_at INTEGER NOT NULL) STRICT;");
+  // 同版本已有项目只补充独立的可选声线建议表，不改写任何角色或既有录音。
+  db.exec(`CREATE TABLE IF NOT EXISTS character_voice_advice (
+  work_id TEXT NOT NULL,
+  character_id TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  preview TEXT NOT NULL,
+  used_outline INTEGER NOT NULL CHECK(used_outline IN (0,1)),
+  PRIMARY KEY(work_id,character_id),
+  FOREIGN KEY(work_id,character_id) REFERENCES characters(work_id,id) ON DELETE CASCADE
+) STRICT;`);
 };
 
 /**

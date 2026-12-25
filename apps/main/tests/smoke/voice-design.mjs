@@ -29,7 +29,6 @@ if (!process.versions.electron) {
         ...process.env,
         FOLEY_DESIGN_ROOT: root,
         FOLEY_DESIGN_PHASE: phase,
-        FOLEY_PUBLIC_SAMPLE: process.argv.includes('--official-sample') ? '1' : '0',
       };
       delete env.ELECTRON_RUN_AS_NODE;
       const child = spawnSync(require('electron'), [file, '--user-data-dir=' + root], {
@@ -209,8 +208,7 @@ if (!process.versions.electron) {
           },
         };
       };
-      const downloadSample = qwenTransport.download;
-      qwenTransport.download = async (url, proxy, signal) => {
+      qwenTransport.download = async (url, _proxy, _signal) => {
         downloads++;
         assert(!restart);
         if (sfx) {
@@ -222,13 +220,6 @@ if (!process.versions.electron) {
           effect.writeUInt32LE(0x7fffff9b, 40);
           effect.writeInt16LE(-16000, 44);
           return effect;
-        }
-        if (phase !== 'clone' && process.env.FOLEY_PUBLIC_SAMPLE === '1') {
-          const { sampleUrl } = require('../../dist/speech/qwen.js');
-          assert.equal(url, sampleUrl('longanlingxin_v3.1'));
-          const real = await downloadSample(url, proxy, signal);
-          console.log('公开样音读取', real.length);
-          return real;
         }
         const sample = Buffer.from(bytes);
         if (phase === 'clone') {
@@ -507,15 +498,13 @@ if (!process.versions.electron) {
           throw Error('设计回执未保留');
         await click('.voice-card__play');
         await wait(() => played === (reopen ? 1 : 2), '已保存音色播放');
-        await click('.library-tabs__item', '内置声音');
-        if (document.querySelector('.voice-actions__delete')) throw Error('内置声音不允许删除');
-        await click('.voice-card__play');
-        await wait(() => played === (reopen ? 2 : 3), '内置样音播放');
+        if (find('.library-tabs__item', '内置声音') || document.querySelectorAll('.library-tabs__item').length !== 2)
+          throw Error('只应展示我的音色和音色克隆');
         if (reopen) {
           await click('.library-tabs__item', '音色克隆');
           await wait(() => find('.voice-card', '克隆旁白'), '重启克隆音色');
           await click('.voice-card__play');
-          await wait(() => played === 3 && lastDuration === 1, '重启回放试镜');
+          await wait(() => played === 2 && lastDuration === 1, '重启回放试镜');
           await click('.voice-card__body', '克隆旁白');
           await wait(() => find('.base-dialog', '合成前请切回此业务空间'), '跨空间合成提示');
           await click('.base-dialog__close');
@@ -525,7 +514,7 @@ if (!process.versions.electron) {
           const requestDelete = async () => {
             await click('.voice-actions > button');
             await click('.voice-actions__delete');
-            await wait(() => find('.base-confirm', '不会删除云端音色'), '提示本地删除范围');
+            await wait(() => find('.base-confirm', '云端删除不可撤销'), '提示本地删除范围');
           };
           await requestDelete();
           await click('.base-confirm button', '取消');
@@ -533,7 +522,8 @@ if (!process.versions.electron) {
           if (document.querySelectorAll('.voice-card').length !== 2) throw Error('取消删除改变列表');
           await requestDelete();
           await click('.base-confirm button', '确认删除');
-          await wait(() => document.querySelectorAll('.voice-card').length === 1, '删除个人音色');
+          await wait(()=>document.body.innerText.includes('请核对原业务空间'),'拒绝跨空间删除');
+          if(document.querySelectorAll('.voice-card').length!==2)throw Error('误删了其他空间的音色');
         }
         const { library } = window.electronAPI;
         const items = await library.voices();
@@ -618,10 +608,10 @@ if (!process.versions.electron) {
             : phase === 'clone'
               ? ['clone', 'audition', 'audition', 'audition', 'clone']
               : restart
-                ? [2, '克隆旁白', 2, 1]
-                : [2, '重试成功', 2, 4]
+                ? [3, '克隆旁白', 3, 2]
+                : [2, '重试成功', 2, 2]
         );
-        assert.deepEqual([posts, downloads], phase === 'create' ? [2, 1] : phase === 'clone' ? [5, 3] : [0, 0]);
+        assert.deepEqual([posts, downloads], phase === 'create' ? [2, 0] : phase === 'clone' ? [5, 3] : [0, 0]);
         console.log('S4.1/S4.2', phase, value, { posts, downloads });
       }
       win.destroy();

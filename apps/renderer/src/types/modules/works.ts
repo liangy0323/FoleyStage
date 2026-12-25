@@ -436,7 +436,8 @@ export interface WorkCreateController {
    */
   handleImportBook: (
     action: 'skip' | 'first' | 'confirm',
-    cast?: import('./episodes').DraftCastCharacter[]
+    cast?: import('./episodes').DraftCastCharacter[],
+    opening?: string
   ) => Promise<void>;
 
   /**

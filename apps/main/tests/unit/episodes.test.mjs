@@ -1,3 +1,4 @@
+import { seedLegacyVoice } from '../legacy-voice.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -16,6 +17,12 @@ const { SettingsService } = require('../../dist/core/settings-service.js');
 const { executeTask } = require('../../dist/agent/execute.js');
 const { commandSchema } = require('../../dist/agent/protocol.js');
 
+// 模拟已有绑定后来失去参考授权，生产入口禁止新增此类绑定。
+const seedUnavailable = (db, workId, characterId, voiceId) => {
+  seedLegacyVoice(db, voiceId);
+  db.prepare('UPDATE characters SET voice_id=? WHERE work_id=? AND id=?').run(voiceId,workId,characterId);
+};
+
 const SHORT_SCRIPT = [
   '旁白：门外响了两下。屋里的人忽然都不说话了。',
   '林夏：你不是说，他今晚不回来吗？',
@@ -25,8 +32,8 @@ const SHORT_SCRIPT = [
 ].join('\n');
 
 const plainCodec = {
-  encrypt: (value) => Buffer.from(value, 'utf8'),
-  decrypt: (value) => Buffer.from(value).toString('utf8'),
+  encrypt: async (value) => Buffer.from(value, 'utf8'),
+  decrypt: async (value) => Buffer.from(value).toString('utf8'),
 };
 
 /**
@@ -98,7 +105,7 @@ const setupMockLlmServer = async (t, handler) => {
         `data: ${JSON.stringify({
           id: 'chatcmpl-s73',
           object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          choices: [{ index: 0, delta: {}, finish_reason: reply.cutOff ? 'length' : 'stop' }],
           usage: { prompt_tokens: 120, completion_tokens: 240, total_tokens: 360 },
         })}\n\n`
       );
@@ -692,14 +699,15 @@ it('S7.3 导演台就地修改归属/新建角色/批量归属/补指导、未�
   assert.equal(d4.episode.scriptRev, 4);
   assert.deepEqual(d4.lines[2].manualFields, ['direction']);
 
-  // 只为本集实际发声的旁白和老管家绑定内置音色，保留未出场角色无音色 -> 复检通过且 voiceRequests === 0
-  await works.bindCharacterVoice({ workId: work.id, characterId: 'narrator', voiceId: 'xunanchuan_v3.1' });
-  await works.bindCharacterVoice({ workId: work.id, characterId: butler.id, voiceId: 'longanlingxin_v3.1' });
+  // 只为本集实际发声的旁白和老管家绑定内置音色，未获参考授权的声音必须在复检时提示，未出场角色不受影响
+  seedUnavailable(db, work.id, 'narrator', 'xunanchuan_v3.1');
+  seedUnavailable(db, work.id, butler.id, 'longanlingxin_v3.1');
 
   const checkFinal = await episodes.precheckGenerate(work.id, ep.episodeId);
-  assert.equal(checkFinal.ok, true);
+  assert.equal(checkFinal.ok, false);
   assert.equal(checkFinal.voiceRequests, 0);
-  assert.deepEqual(checkFinal.issues, []);
+  assert.deepEqual(new Set(checkFinal.issues.map(i => i.characterId)), new Set(['narrator', butler.id]));
+  assert.ok(checkFinal.issues.every(i => i.kind === 'unavailable'));
 
   // 关库重开后校验所有剧本版本、手改指导与绑定完整持久化
   closeDatabase();
@@ -761,8 +769,16 @@ it('S7.4 与 AI 导演讨论不改稿、停止保护、越界拦截、手改冲�
           },
         ],
         segments: [{ id: 'seg1', lineIds: ['L01', 'L02', 'L03'], reason: '连续问答' }],
-        soundCues: [],
+        soundCues: [
+          {id:'cue1',kind:'sfx',label:'敲门',startLineId:'L01'},
+          {id:'cue2',kind:'bgm',label:'低弦',startLineId:'L01',endLineId:'L03',playMode:'loop'},
+        ],
       };
+    }
+
+    if (ctx.authorRequest === '去掉配乐，保留敲门声') {
+      const cue = ctx.soundCues.find(c => c.kind === 'bgm');
+      return {mode:'propose', reply:'只移除低弦。',proposal:{reason:'留白',soundChanges:[{cueId:cue.cueId,remove:true}]}};
     }
 
     if (mode === 'discuss') {
@@ -863,6 +879,18 @@ it('S7.4 与 AI 导演讨论不改稿、停止保护、越界拦截、手改冲�
 
   // 2. 停止保护：中途停止返回 cancelled，不新增 conversation、不改剧本
   mode = 'slow';
+  const earlyId = randomUUID();
+  const early = episodes.directorDiscuss({
+    operationId: earlyId,
+    workId: work.id,
+    episodeId: ep.episodeId,
+    baseScriptRev: 2,
+    request: '立即停止，不发起模型请求',
+    selectedLineIds: [l3Id],
+  }, () => {});
+  assert.equal(episodes.directorStop({ workId: work.id, episodeId: ep.episodeId, operationId: earlyId }), true);
+  assert.equal((await early).state, 'cancelled');
+  assert.equal(db.prepare('SELECT id FROM ai_runs WHERE id = ?').get(earlyId), undefined);
   const stopOpId = randomUUID();
   const slowPromise = episodes.directorDiscuss(
     {
@@ -977,6 +1005,16 @@ it('S7.4 与 AI 导演讨论不改稿、停止保护、越界拦截、手改冲�
   assert.equal(persisted?.episode.scriptRev, 5);
   assert.equal(persisted?.lines[2].direction, '先抢半拍脱口而出，说到“明晚”立刻压低收声');
   assert.equal(persisted?.directorMessages.length, 6);
+  const options = {workId: work.id, episodeId: ep.episodeId,baseScriptRev:5};
+  const music = await reopenedEpisodes.directorDiscuss({...options,operationId:randomUUID(),selectedLineIds:[],request:'去掉配乐，保留敲门声'},()=>{});
+  assert.equal(music.state,'succeeded');
+  assert.equal(music.proposal.soundChanges.length,1);
+  assert.deepEqual(music.proposal.rerecordSegmentIds,[]);
+  assert.equal((await reopenedEpisodes.get(work.id,ep.episodeId)).soundCues.length,2);
+  const updated = await reopenedEpisodes.directorAccept({...options,proposalId:music.proposal.id,changes:[],
+    soundChanges:music.proposal.soundChanges.map(({cueId,remove})=>({cueId,remove}))});
+  assert.deepEqual(updated.detail.soundCues.map(c=>c.kind),['sfx']);
+  assert.deepEqual(updated.detail.lines,persisted.lines);
   assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
@@ -1011,7 +1049,7 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
   const baseUrl = await setupMockLlmServer(t, () => ({
     openingOutline: '# 《停摆的钟》\n- 双人对峙。',
     directorIntro: '紧张贴近。',
-    scenes: [{ id: 's1', context: '午夜旧宅客厅', direction: '压低声线克制节奏' }],
+    scenes: [{ id: 's1', context: '午夜旧宅客厅', listener: '听者在桌边', turningPoint:'一声闷响打断对话', direction: '压低声线克制节奏' }],
     lines: [
       {
         id: 'L01',
@@ -1030,6 +1068,8 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
         body: '你不是说，他今晚不回来吗？',
         sourceQuote: '你不是说，他今晚不回来吗？',
         direction: '屏息压低声线发问',
+        listeners: ['周远'], intent:'逼他开口', gapAfterMs:350,
+        trigger:{kind:'event', context:'听见门把转动'},
       },
       {
         id: 'L03',
@@ -1212,8 +1252,8 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
   });
 
   // 绑定内置音色 -> 明确拦截无上传权
-  await works.bindCharacterVoice({ workId: work.id, characterId: linId, voiceId: 'longanlingxin_v3.1' });
-  await works.bindCharacterVoice({ workId: work.id, characterId: zhouId, voiceId: 'xunanchuan_v3.1' });
+  seedUnavailable(db, work.id, linId, 'longanlingxin_v3.1');
+  seedUnavailable(db, work.id, zhouId, 'xunanchuan_v3.1');
   const pBuiltin = await episodes.planSegmentTrial({
     workId: work.id,
     episodeId: ep.episodeId,
@@ -1301,6 +1341,11 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
   assert.equal(speechPosts[0].action, 'SpeechSynthesizer');
   assert.equal(speechPosts[0].body.model, NEXT);
   assert.equal(speechPosts[0].body.input.references.length, 2);
+  const prompt = speechPosts[0].body.input.text_prompt;
+  for (const phrase of ['听者在桌边','一声闷响打断对话','说给周远听','逼他开口','听见门把转动','0.35秒']) {
+    assert.ok(prompt.includes(phrase), phrase);
+  }
+  assert.ok(!prompt.includes('屋里的人忽然都不说话了') && !prompt.includes(zhouId));
   assert.equal(speechDownloads, 1);
 
   const audioBytes = await normalEpSvc.readSegmentAudio({
@@ -1617,6 +1662,7 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
       };
     },
     async download() {
+      if (behavior === 'offline') throw new Error('offline');
       return wavSeg;
     },
   };
@@ -1626,6 +1672,7 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
     createEpisodesService(targetDb, new SettingsService(targetDb, plainCodec), {
       launchWorker: createInProcessWorkerLauncher(),
       speechTransport: mockSpeechTransport,
+      codec: plainCodec,
       quoteTtlMs,
     });
 
@@ -1885,6 +1932,12 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
   });
   assert.equal(blockedUnknown.ok, false);
   assert.equal(blockedUnknown.code, 'IN_FLIGHT');
+  const ids = {workId:work.id,episodeId:ep.episodeId};
+  const pending = (await episodes.get(work.id,ep.episodeId)).recovery[0];
+  assert.equal(pending.state, 'unknown');
+  const cleared = await episodes.recover({...ids,action:'acknowledge',requestId:pending.requestId});
+  assert.equal(cleared.recovery.length,0);
+  assert.equal(postCount,4);
   // 确认旧版成片 rev=1 仍可读取不受影响
   const mix1Bytes = await episodes.readMixAudio({ workId: work.id, episodeId: ep.episodeId, mixRev: 1 });
   assert.ok(mix1Bytes.byteLength > 44);
@@ -1907,7 +1960,8 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
   assert.equal(planRerecord2.recordSegments.length, 1);
   assert.equal(planRerecord2.reuseSegments.length, 1);
 
-  const rerecordDone = await episodes.confirmEpisodeProduce(
+  behavior = 'offline';
+  await episodes.confirmEpisodeProduce(
     {
       workId: work.id,
       episodeId: ep.episodeId,
@@ -1919,10 +1973,18 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
     },
     () => {}
   );
+  const retry = (await episodes.get(work.id,ep.episodeId)).recovery[0];
+  assert.equal(retry.downloadable,true);
+  behavior = 'ok';
+  const restarted = makeEpisodes();
+  const resumed = await restarted.recover({...ids,action:'download',requestId:retry.requestId});
+  assert.equal(resumed.recovery.length,0);
+  assert.equal(postCount,5);
+  const rerecordDone = await restarted.confirmEpisodeProduce({...ids,mode:'remix_only',baseScriptRev:editedLine3b.episode.scriptRev},()=>{});
   assert.equal(rerecordDone.state, 'ready');
   assert.equal(rerecordDone.mix.rev, 2);
-  assert.equal(rerecordDone.recordedCount, 1);
-  assert.equal(rerecordDone.reusedCount, 1);
+  assert.equal(rerecordDone.recordedCount, 0);
+  assert.equal(rerecordDone.reusedCount, 2);
   assert.equal(postCount, 5);
   detail = rerecordDone.detail;
 
@@ -1963,6 +2025,10 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
   assert.equal(remixDone.recordedCount, 0);
   assert.equal(postCount, postsBeforeRemix); // 严格零新增语音请求！
 
+  const restored = await episodes.recover({...ids, action:'restore',baseScriptRev:removedBgm.detail.episode.scriptRev, baseMixRev:3,mixRev:1});
+  assert.equal(restored.episode.mixRev,1);
+  assert.equal(restored.mixes.length,3);
+  assert.equal(postCount,postsBeforeRemix);
   // 6. 解绑林夏音色（归档删除个人音色）后，旧版版本 1 / 2 / 3 全部仍完整可听（V11）
   db.prepare('UPDATE voices SET archived_at = ? WHERE id = ?').run(Date.now(), 'v-lin');
   const afterDetach = await episodes.get(work.id, ep.episodeId);
@@ -1985,7 +2051,7 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
   const reopened = open();
   const persisted = await makeEpisodes(reopened).get(work.id, ep.episodeId);
   assert.equal(persisted?.mixes.length, 3);
-  assert.equal(persisted?.episode.mixRev, 3);
+  assert.equal(persisted?.episode.mixRev, 1);
   assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
@@ -2371,4 +2437,136 @@ it('S7.7 成片导出：clock-mix.json LRC 时间点、WAV/MP3 320/FLAC/三轨�
   assert.equal(persisted?.exports.length, 5);
   assert.ok(existsSync(path.join(exportDir, '停摆的钟-第1集.wav')));
   assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+it('S7-010/011 清洗保留原文偏移，模型截断缩段，限流后重开只续未完成的区间', async (t) => {
+  const {open} = setupDb(t);
+  const db = open();
+  const settings = new SettingsService(db, plainCodec);
+  const noise = '宝  書 網 ｗ Ｗ w . sample ⑹。ＣＯＭ\r\n[奇\x60书\x60网]2012-5-1310:40:07字数：8079\r\n';
+  const ambiguous = '夜读书屋 敬请关注';
+  const text = noise + ambiguous + '\r\n' + '他说：“去 www.test.cn 看看。”\r\n' + Array.from({length:60},(_,i)=>'夜晚第'+i+'次吹起了北风，门外的风声渐渐大了起来。').join('\r\n');
+  const {cleanManuscript} = require('@foleystage/shared');
+  const clean = cleanManuscript(text);
+  assert.equal(clean.removed,2);
+  assert.equal(cleanManuscript('寶  書   網  Ｗ  ω  Ｗ . Ｂ  ā  ο  s Η μ  ⑥ .  ℃ Ο   m').removed,1);
+  assert.equal(cleanManuscript('本书由父亲留给我。\n请记住我们的誓言。').removed,0);
+  assert.equal(clean.text.indexOf('他说'),text.indexOf('他说'));
+  assert.deepEqual(clean.candidates,[ambiguous]);
+  const sent = [];
+  let reviews = 0;
+  const baseUrl = await setupMockLlmServer(t,body=>{
+    const ctx = JSON.parse(body.messages.at(-1).content);
+    if (!ctx.manuscriptChunk) {
+      reviews++;
+      return {remove:[0]};
+    }
+    const raw = ctx.manuscriptChunk;
+    sent.push(raw);
+    if (sent.length===1) return {cutOff:true};
+    if (sent.length===3) return {status:429};
+    const lines = raw.split(/\r?\n/).filter(Boolean).map((body,i)=>({id:'l'+i,sceneId:'s',speakerType:'narrator',body,sourceQuote:body,direction:'语速平缓'}));
+    return {scenes:[{id:'s',direction:'轻声讲述'}],lines,
+      segments:[{id:'p',lineIds:lines.map(line=>line.id),reason:'旁白'}],soundCues:[]};
+  });
+  settings.apply({type:'addModel',provider:'custom',label:'清洗测试',fields:{model:'mock',baseUrl,apiKey:'sk-test',proxyMode:'direct',customProxyUrl:''}});
+  const service = database => createEpisodesService(database, new SettingsService(database, plainCodec), {launchWorker:createInProcessWorkerLauncher()});
+  const episodes = service(db);
+  const created = await episodes.createSingle({work:{title:'北风',defaultMode:'faithful'},mode:'faithful',manuscriptText:text});
+  const request = {operationId:randomUUID(),workId:created.workId,episodeId:created.episodeId};
+  const first = await episodes.prepare(request,()=>{});
+  assert.equal(first.reason,'LIMIT',JSON.stringify(first));
+  assert.equal(first.completedChunks,1);
+  assert.ok(sent[1].length < sent[0].length);
+  closeDatabase();
+  const again = service(open());
+  const done = await again.prepare({...request,resumeAttempt:first.attempt},()=>{});
+  assert.equal(done.state,'succeeded',JSON.stringify(done));
+  assert.equal(reviews,1);
+  assert.equal(done.usage.calls,sent.length+reviews);
+  assert.equal(sent.filter(chunk=>chunk===sent[1]).length,1);
+  assert.equal(sent[2],sent[3]);
+  assert.ok(sent.every(chunk=>!chunk.includes('书屋')&&!chunk.includes('字数')));
+  const detail = await again.get(created.workId,created.episodeId);
+  assert.ok(detail.lines[0].body.includes('www.test.cn'));
+  assert.equal(detail.lines.map(l=>l.body).join('').replace(/\s+/g,''),text.slice(text.indexOf('他说')).replace(/\s+/g,''));
+});
+
+it('段内增量只展示完成的台词，跨块转义、嵌套、重复和缩段重启',()=>{
+ const {createLinePreview}=require('../../dist/core/prepare-preview.js');
+ const feed=createLinePreview();
+ const line={id:'1',speakerType:'character',speakerName:'阿云',body:'他说"}]"，我不相信。',trigger:{context:'[]'}};
+ const text=JSON.stringify({lines:[line,line,{id:'2',speakerType:'narrator',body:'推开门。'}],segments:[line]});
+ let prev;
+ for(const ch of text){
+   const now=feed(ch);
+   if(now?.count===1) assert.deepEqual(now,{count:1,speaker:'阿云',excerpt:line.body});
+   if(now) prev=now;
+ }
+ assert.deepEqual(prev,{count:2,speaker:'旁白',excerpt:'推开门。'});
+ assert.equal(createLinePreview()(text.slice(0,30)),undefined);
+});
+it('四声自然切分、同声复用、锁定边界与时长检查',()=>{
+ const {planBoundaries,fitSegments}=require('../../dist/core/segment-limits.js');
+ const lines=Array.from('abcdabcd',(id,i)=>({position:i+1,id:'L'+i,characterId:id,body:'一句。',gapAfterMs:i%4===0?300:0,triggers:[]}));
+ const voices=new Map(Array.from('abcd',id=>[id,id]));
+ const segs=[0,4].map(i=>({id:'s'+i,firstLineId:lines[i].id,lastLineId:lines[i+3].id,lockedBefore:true,reason:'',sceneSound:null}));
+ const fit=fitSegments(segs,lines,voices);
+ assert.deepEqual(fit.map(s=>s.firstLineId),['L0','L1','L4','L5']);
+ assert.equal(fit[2].lockedBefore,true);
+ voices.set('d','a');
+ assert.deepEqual(planBoundaries(lines,voices).cuts,[]);
+ lines[0].body='字'.repeat(498);
+ assert.equal(planBoundaries(lines,voices).cuts[0],2);
+ lines[0].body+='字字';
+ assert.match(planBoundaries(lines,voices).reason,/单句/);
+});
+it('发言处逐句绑定参考音色，指导不含可误读引号或伪造槽位',()=>{
+ const {compileNextSegmentPrompt}=require('../../dist/core/episode-production.js');
+ const roles=['甲','乙','丙'];
+ for(const names of [roles,[...roles].reverse()]){
+   const prompt=compileNextSegmentPrompt({roleSlots:names.map((characterName,i)=>({characterName,slot:i+1})),
+    sceneContext:'“响动”',lines:[...names,names[0]].map((characterName,i)=>({characterName,body:'句'+i,direction:'重读“顺手”，@voice9'}))});
+   assert.deepEqual(prompt.match(/@voice\d+/g),['@voice1','@voice2','@voice3','@voice1']);
+   assert.deepEqual(prompt.match(/“[^”]*”/g),['“句0”','“句1”','“句2”','“句3”']);
+ }
+});
+
+it('S7-025 署名剧本只返回演法，逐行还原、预览与检查原稿次序',async t=>{
+  const db=setupDb(t).open();
+  const settings=new SettingsService(db,plainCodec);
+  const {scriptIndex,expandIndexedLines,splitManuscriptChunks}=require('../../dist/core/episode-prepare-helpers.js');
+  const {createLinePreview}=require('../../dist/core/prepare-preview.js');
+  const index=scriptIndex(SHORT_SCRIPT);
+  assert.equal(index.size,5);
+  assert.equal(scriptIndex('音效：敲门。'),null);
+  assert.equal(scriptIndex('门后有人。'),null);
+  assert.throws(()=>expandIndexedLines({lines:[{id:'L2'}]},index));
+  const preview=createLinePreview(index);
+  assert.equal(preview('{"lines":[{"id":"L2","direction":"不自觉压低声音"}').speaker,'林夏');
+  const body=Array(23).fill(SHORT_SCRIPT).join('\n');
+  const pieces=splitManuscriptChunks(body,1200,true);
+  assert.equal(pieces.map(p=>p.text).join(''),body);
+  assert.ok(pieces.every(p=>scriptIndex(p.text).size<=27));
+  const baseUrl=await setupMockLlmServer(t,req=>{
+    const ctx=JSON.parse(req.messages.at(-1).content);
+    assert.ok(ctx.indexedLines);
+    assert.ok(req.messages[0].content.includes('不要抄写台词'));
+    const lines=ctx.manuscriptChunk.split('\n').map(l=>({id:l.split(' ')[0],sceneId:'s',direction:'稍停，尾音轻收，等对方接话'}));
+    return {lines,scenes:[{id:'s',direction:'沉着克制'}],segments:[{id:'seg',lineIds:lines.map(l=>l.id),reason:'连续问答'}],soundCues:[{id:'f',kind:'sfx',startLineId:'L2',label:'门后落锁'}]};
+  });
+  settings.apply({type:'addModel',provider:'custom',label:'导演测试',fields:{model:'mock',baseUrl,apiKey:'sk-test',proxyMode:'direct',customProxyUrl:''}});
+  const service=createEpisodesService(db,settings,{launchWorker:createInProcessWorkerLauncher()});
+  const {workId,episodeId}=await service.createSingle({work:{title:'停摆',defaultMode:'script'},mode:'script',manuscriptText:SHORT_SCRIPT});
+  const result=await service.prepare({workId,episodeId,operationId:randomUUID()},()=>{});
+  assert.equal(result.state,'succeeded',JSON.stringify(result));
+  const detail=await service.get(workId,episodeId);
+  assert.deepEqual(detail.lines.map(l=>l.body),[...index.values()].map(l=>l.body));
+  assert.equal(detail.soundCues[0].startLineId,detail.lines[1].id);
+  const scope={workId,episodeId,baseScriptRev:detail.episode.scriptRev};
+  await assert.rejects(service.skipPendingCues({...scope,generateCueIds:['missing']}));
+  await service.skipPendingCues({...scope,generateCueIds:[detail.soundCues[0].id]});
+  assert.equal((await service.get(workId,episodeId)).soundCues[0].autoGenerate,true);
+  const checkpoint=JSON.parse(db.prepare("SELECT checkpoint_json FROM ai_steps WHERE kind='checkpoint'").get().checkpoint_json);
+  assert.ok(checkpoint.indexed&&checkpoint.firstResponseMs!==null&&checkpoint.firstLineMs!==null);
 });

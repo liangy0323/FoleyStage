@@ -1,7 +1,7 @@
 import type { RouteRecordRaw } from 'vue-router';
 
 /**
- * 音色设计工坊路由：三页签音色列表（我的音色 / 内置声音 / 音色克隆）与两步克隆向导
+ * 音色设计工坊路由：双页签音色列表（我的音色 / 音色克隆）与两步克隆向导
  */
 export const voiceDesignRoutes: RouteRecordRaw[] = [
   {

@@ -49,7 +49,7 @@ const createLocalVoiceBlobUrl = (durationSec: number, freqHz: number): string =>
 };
 
 /**
- * 构造初始本地演示音色清单（涵盖我的音色、内置声音与音色克隆）
+ * 构造初始本地演示音色清单（涵盖我的音色与音色克隆）
  */
 export const createInitialVoiceCatalog = (): VoiceActorOption[] => [
   {
@@ -181,54 +181,6 @@ export const createInitialVoiceCatalog = (): VoiceActorOption[] => [
       updatedAt: '9 天前',
     },
   },
-  {
-    id: 'voice-narrator-deep',
-    label: '许南川',
-    provider: TTS_PROVIDER,
-    gender: 'male',
-    ageGroup: 'young',
-    style: '语调沉稳，适合长篇叙事和故事旁白',
-    source: 'preset',
-    language: 'zh',
-    voiceCategory: 'natural',
-    remoteVoiceId: 'xunanchuan_v3.1',
-  },
-  {
-    id: 'voice-female-lead-clear',
-    label: '龙安欢',
-    provider: TTS_PROVIDER,
-    gender: 'female',
-    ageGroup: 'young',
-    style: '语气明快，适合活泼的日常对白',
-    source: 'preset',
-    language: 'zh',
-    voiceCategory: 'natural',
-    remoteVoiceId: 'longanhuan_v3.1',
-  },
-  {
-    id: 'voice-female-soft',
-    label: '龙安灵心',
-    provider: TTS_PROVIDER,
-    gender: 'female',
-    ageGroup: 'young',
-    style: '轻柔细腻，适合低声倾诉和情感独白',
-    source: 'preset',
-    language: 'zh',
-    voiceCategory: 'natural',
-    remoteVoiceId: 'longanlingxin_v3.1',
-  },
-  {
-    id: 'voice-narrator-warm',
-    label: '龙安风悦',
-    provider: TTS_PROVIDER,
-    gender: 'female',
-    ageGroup: 'young',
-    style: '吐字清晰，适合轻松交谈和生活化旁白',
-    source: 'preset',
-    language: 'zh',
-    voiceCategory: 'natural',
-    remoteVoiceId: 'longanfengyue_v3.1',
-  },
 ];
 
 /**
@@ -318,7 +270,7 @@ export const createDemoVoiceLibraryService = (options?: {
     }
   };
 
-  const getPersonalVoiceCount = (): number => catalog.filter((item) => item.source !== 'preset').length;
+  const getPersonalVoiceCount = (): number => catalog.length;
 
   const ensurePlayableAudioUrl = (voice: VoiceActorOption): string => {
     const existing = voice.designMeta?.previewAudioUrl ?? voice.cloneMeta?.previewAudioUrl ?? voice.previewAudioUrl;
@@ -428,7 +380,7 @@ export const createDemoVoiceLibraryService = (options?: {
     },
 
     async updateVoiceProfile(id: string, patch: UpdateVoiceProfileInput): Promise<VoiceActorOption | undefined> {
-      const target = catalog.find((item) => item.id === id && item.source !== 'preset');
+      const target = catalog.find((item) => item.id === id);
       if (!target) return undefined;
 
       if (patch.label !== undefined && patch.label.trim()) {
@@ -462,7 +414,7 @@ export const createDemoVoiceLibraryService = (options?: {
       let detachedBindingCount = 0;
 
       catalog = catalog.filter((item) => {
-        if (!requested.has(item.id) || item.source === 'preset') return true;
+        if (!requested.has(item.id)) return true;
         deletedIds.push(item.id);
         const bound = bindingsMap[item.id];
         if (bound) {

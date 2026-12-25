@@ -6,7 +6,6 @@ import { matchesVoice, projectAvatar, voiceAgeOptions, voiceGenderOptions } from
 
 const VOICE_SOURCES: readonly { value: VoiceSource; label: string }[] = [
   { value: 'design', label: '我的音色' },
-  { value: 'preset', label: '内置声音' },
   { value: 'clone', label: '音色克隆' },
 ];
 
@@ -16,7 +15,7 @@ const resolveInitialTab = (action: unknown, tab: unknown): VoiceSource => {
 };
 
 /**
- * 音色设计列表页组合逻辑：统一管理三页签切换、筛选搜索、18 条分页与失败重试、
+ * 音色设计列表页组合逻辑：统一管理双页签切换、筛选搜索、18 条分页与失败重试、
  * 一次性消费 action=design、试听以及单个/批量删除与影响提示。
  */
 export const useVoiceDesignList = (): VoiceDesignListController => {
@@ -73,7 +72,6 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
     toggleAll,
     toggleItem,
   } = useLibraryPages(filtered, 18, {
-    canSelect: (voice) => voice.source !== 'preset',
     onBeforeAppend: (nextOffset) => voiceStore.loadNextPage(activeTab.value, nextOffset),
   });
 
@@ -85,9 +83,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
   };
 
   const beginBatch = (): void => {
-    if (activeTab.value !== 'preset') {
-      batching.value = true;
-    }
+    batching.value = true;
   };
 
   const toggleCardSelection = (voice: VoiceActorOption): void => {
@@ -132,7 +128,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
 
   const remove = async (single?: VoiceActorOption): Promise<void> => {
     const targets = single ? [single] : [...selected.value];
-    if (!targets.length || targets.some((voice) => voice.source === 'preset')) return;
+    if (!targets.length) return;
 
     const bindings = targets.flatMap((voice) => voiceStore.getVoiceBindings(voice.id));
     const examples = bindings
@@ -149,7 +145,8 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
       message:
         (single ? `确定删除「${single.label}」吗？` : `确定删除已选的 ${targets.length} 个音色吗？`) +
         impact +
-        '保留历史录音和计费回执，不会删除云端音色或释放云端额度。',
+        (activeTab.value === 'design' ? '将同时删除本地和百炼云端音色，云端删除不可撤销。' : '仅移除本地克隆音色。') +
+        '保留历史录音和计费回执。',
       confirmText: '确认删除',
     });
 
@@ -160,17 +157,27 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
     if (
       targets.some((voice) => {
         const latest = voiceStore.getVoiceById(voice.id);
-        return !visibleIds.has(voice.id) || !latest || latest.source !== activeTab.value || latest.source === 'preset';
+        return !visibleIds.has(voice.id) || !latest || latest.source !== activeTab.value;
       })
     ) {
       return;
     }
 
     try {
-      const { deletedIds } = await voiceStore.deletePersonalVoices(targets.map((voice) => voice.id));
-      if (!deletedIds.length) return;
+      const { deletedIds, failures } = await voiceStore.deletePersonalVoices(targets.map((voice) => voice.id));
+
       if (deletedIds.includes(loadingVoice.value)) cancelPending();
       if (deletedIds.some((id) => player.isTrackActive(id))) player.closePlayer();
+      if (failures?.length) {
+        await voiceStore.loadCatalog();
+        if (!single && activeTab.value === targets[0].source)
+          selectedIds.value = new Set(failures.map((item) => item.id));
+        toast.error(
+          `已删除 ${deletedIds.length} 个。` +
+            failures.map((item) => `${targets.find((v) => v.id === item.id)?.label}：${item.message}`).join(' ')
+        );
+        return;
+      }
       exitBatch();
       toast.success(single ? `已删除音色「${single.label}」` : `已删除 ${deletedIds.length} 个音色`);
     } catch (error) {

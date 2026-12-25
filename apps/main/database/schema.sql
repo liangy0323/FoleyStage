@@ -186,6 +186,8 @@ CREATE TRIGGER voice_version BEFORE UPDATE OF id,kind,workspace_id,model,remote_
 BEGIN SELECT RAISE(ABORT,'实际声音改变须新建版本'); END;
 
 -- 可上传的参考干声与列表试听文件独立。撤销只阻止后续使用。
+CREATE TABLE IF NOT EXISTS voice_cloud_deletions (voice_id TEXT PRIMARY KEY REFERENCES voices(id), request_id TEXT NOT NULL, deleted_at INTEGER NOT NULL) STRICT;
+
 CREATE TABLE voice_refs (
   id TEXT PRIMARY KEY,
   voice_id TEXT NOT NULL REFERENCES voices(id),
@@ -309,6 +311,16 @@ WHEN OLD.id <> NEW.id OR OLD.work_id <> NEW.work_id BEGIN
 END;
 
 -- 同一个别名可能指向多人。查到多个候选时须由作者消歧。
+CREATE TABLE IF NOT EXISTS character_voice_advice (
+  work_id TEXT NOT NULL,
+  character_id TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  preview TEXT NOT NULL,
+  used_outline INTEGER NOT NULL CHECK(used_outline IN (0,1)),
+  PRIMARY KEY(work_id,character_id),
+  FOREIGN KEY(work_id,character_id) REFERENCES characters(work_id,id) ON DELETE CASCADE
+) STRICT;
+
 CREATE TABLE character_aliases (
   work_id TEXT NOT NULL,
   character_id TEXT NOT NULL,

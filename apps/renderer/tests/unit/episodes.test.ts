@@ -196,6 +196,7 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       async readMixAudio() {
         return new Uint8Array();
       },
+      async recover() { throw new Error('unexpected recovery'); },
       async exportMix() {
         throw new Error('not used');
       },
@@ -570,6 +571,7 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       async readMixAudio() {
         return new Uint8Array();
       },
+      async recover() { throw new Error('unexpected recovery'); },
       async exportMix() {
         throw new Error('not used');
       },

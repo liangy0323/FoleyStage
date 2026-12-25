@@ -15,9 +15,9 @@ export type CharacterGender = 'male' | 'female' | 'neutral';
 export type CharacterAgeGroup = 'youth' | 'young' | 'middle' | 'elder';
 
 /**
- * 音色来源分类：design 我的音色（文生设计），preset 内置声音，clone 音色克隆
+ * 音色来源分类：design 我的音色（文生设计），clone 音色克隆
  */
-export type VoiceSource = 'design' | 'preset' | 'clone';
+export type VoiceSource = 'design' | 'clone';
 
 /**
  * 预留的角色戏份类型（供未来角色绑定入口复用，不实现有声剧角色业务）
@@ -120,9 +120,10 @@ export interface VoiceDesignProfile extends VoiceSampleProfile {
 }
 
 /**
- * 音色库统一档案条目（覆盖我的音色、内置声音与音色克隆）
+ * 音色库统一档案条目（覆盖我的音色与音色克隆）
  */
 export interface VoiceActorOption {
+  previewOnly?: boolean;
   workspaceId?: string;
   /**
    * 稳定唯一标识（同名音色按此区分）
@@ -170,12 +171,12 @@ export interface VoiceActorOption {
   voiceCategory?: 'natural' | 'broadcast';
 
   /**
-   * 内置声音对应的远端 Voice ID
+   * 音色对应的远端 Voice ID
    */
   remoteVoiceId?: string;
 
   /**
-   * 内置声音本地试听音频地址
+   * 音色本地试听音频地址
    */
   previewAudioUrl?: string;
 
@@ -384,7 +385,7 @@ export interface VoiceLibraryService {
   loadNextPage: (source: VoiceSource, nextOffset: number) => Promise<void>;
 
   /**
-   * 读取当前个人音色总数（设计 + 克隆，排除内置声音），供工作台共享统计
+   * 读取当前个人音色总数（设计 + 克隆），供工作台共享统计
    */
   getPersonalVoiceCount: () => number;
 
@@ -392,6 +393,7 @@ export interface VoiceLibraryService {
    * 预检并确认创建，已有结果可直接复用
    */
   generateDesignTrial: (input: {
+    onJob?:(id:string)=>void;
     prompt: string;
     previewText: string;
     gender: CharacterGender;
@@ -419,11 +421,11 @@ export interface VoiceLibraryService {
   updateVoiceProfile: (id: string, patch: UpdateVoiceProfileInput) => Promise<VoiceActorOption | undefined>;
 
   /**
-   * 按唯一标识删除一个或多个个人音色（忽略内置声音）并解除本地模拟绑定
+   * 按唯一标识删除一个或多个个人音色并解除本地模拟绑定
    */
   deletePersonalVoices: (ids: readonly string[]) => Promise<{
     deletedIds: string[];
-    detachedBindingCount: number;
+    failures?:{id:string;message:string}[]; detachedBindingCount: number;
   }>;
 }
 
@@ -665,6 +667,7 @@ export interface VoiceCloneCreateController {
   /**
    * 复刻过渡提示文案
    */
+  cloneJob:Ref<string>;
   cloningStepText: Ref<string>;
 
   /**

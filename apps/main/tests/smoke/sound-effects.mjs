@@ -82,6 +82,20 @@ export const checkSoundEffects = async (mode, { wait, click, find, input, playba
     await wait(() => find('.qwen-sfx__preview', '1.0 秒'), '原任务下载并按实际时长展示');
     await click('.qwen-sfx__preview button', '试听样音');
     await wait(() => playback().duration === 1, '候选播放');
+    const preview = find('.qwen-sfx__preview');
+    const name = preview.querySelector('strong');
+    const clock = preview.querySelector('.u-tabular');
+    const original = [name.textContent, clock.textContent];
+    preview.style.width = '340px';
+    clock.textContent = '119.9 / 120.0 秒';
+    for (const text of ['厚重朴刀脱手砸落青石板', 'long-name']) {
+      name.textContent = text.repeat(40);
+      if (preview.scrollWidth > preview.clientWidth + 1 || name.scrollWidth <= name.clientWidth ||
+        preview.lastElementChild.getBoundingClientRect().right > preview.getBoundingClientRect().right + 1)
+        throw Error('长名称挤出试听或下载按钮');
+    }
+    [name.textContent, clock.textContent] = original;
+    preview.style.removeProperty('width');
     await download('.qwen-sfx__preview'); // 取消另存
     await download('.qwen-sfx__preview');
     if (save().disabled || (await library.stats()).sfxCount !== 68) throw Error('下载改变候选或新增了素材');

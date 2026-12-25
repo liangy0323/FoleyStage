@@ -1,3 +1,4 @@
+import { taskStatus } from '@/core/task-status';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -36,12 +37,20 @@ import {
 } from './episode-mixer';
 import { formatLocalDateKey } from './episode-prepare-helpers';
 
-const ADAPTER_VERSION = 1;
+import { MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
+
+const ADAPTER_VERSION = 2;
+// 编译方式更新会改变 input_hash，仍须拦截同一集同一段尚未收齐的旧请求。
+const PENDING_REQUEST_SQL = `SELECT r.id, r.state FROM requests r JOIN quotes q ON q.id = r.quote_id
+  WHERE r.state IN ('sending','received','unknown') AND
+  (r.input_hash = ? OR (q.work_id = ? AND q.episode_id = ? AND r.segment_id = ?
+    AND coalesce(json_extract(r.compiled_input_json, '$.adapterVersion'), 1) < ?))
+  LIMIT 1`;
 const DEFAULT_QUOTE_TTL_MS = 10 * 60 * 1000;
-const MAX_NEXT_REFS = 3;
+
 const MAX_REF_DURATION_MS = 30_000;
 const MAX_REF_BYTES = 10 * 1024 * 1024;
-const MAX_SEGMENT_ESTIMATED_MS = 120_000;
+
 
 const idSchema = z.string().trim().min(1).max(160);
 
@@ -120,7 +129,9 @@ export const readSegmentRecordingsMap = (
 
   const pickedRows = db
     .prepare(
-      `SELECT p.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at
+      `SELECT p.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at,
+              (coalesce(json_extract(req.compiled_input_json,'$.adapterVersion'),1)<2
+               AND json_array_length(req.compiled_input_json,'$.refs')>1) AS legacy_multi
        FROM segment_picks p
        JOIN recordings r ON r.request_id = p.request_id
        JOIN requests req ON req.id = r.request_id
@@ -141,17 +152,26 @@ export const readSegmentRecordingsMap = (
       assetId: String(row.asset_id),
       durationMs: Number(row.duration_ms),
       createdAtMs: Number(row.created_at),
+        legacyMultiVoice:Boolean(row.legacy_multi),
     });
   }
 
   const compatRows = db
     .prepare(
-      `SELECT ct.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at
+      `SELECT ct.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at,
+              (coalesce(json_extract(req.compiled_input_json,'$.adapterVersion'),1)<2
+               AND json_array_length(req.compiled_input_json,'$.refs')>1) AS legacy_multi
        FROM compatible_takes ct
        JOIN recordings r ON r.request_id = ct.request_id
        JOIN requests req ON req.id = r.request_id
        JOIN quotes q ON q.id = req.quote_id
        WHERE ct.work_id = ? AND ct.episode_id = ? AND ct.script_rev = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM request_lines rl
+           JOIN lines prev ON (prev.work_id,prev.episode_id,prev.script_rev,prev.id)=(ct.work_id,ct.episode_id,q.script_rev,rl.line_id)
+           JOIN lines curr ON (curr.work_id,curr.episode_id,curr.script_rev,curr.id)=(ct.work_id,ct.episode_id,ct.script_rev,rl.line_id)
+           WHERE rl.request_id=req.id AND (prev.intent IS NOT curr.intent OR prev.gap_after_ms IS NOT curr.gap_after_ms)
+         )
          AND NOT EXISTS (
            SELECT 1 FROM request_lines rl
            JOIN characters c ON c.work_id = q.work_id AND c.id = rl.character_id
@@ -170,6 +190,7 @@ export const readSegmentRecordingsMap = (
         assetId: String(row.asset_id),
         durationMs: Number(row.duration_ms),
         createdAtMs: Number(row.created_at),
+        legacyMultiVoice:Boolean(row.legacy_multi),
       });
     }
   }
@@ -235,7 +256,7 @@ const resolveAuthorizedVoiceRef = async (
   const voiceRow = db
     .prepare(
       `SELECT id, kind, name, version, workspace_id, sample_asset_id, clone_source_id, job_id, rights_ref, archived_at
-       FROM voices WHERE id = ?`
+       FROM voices WHERE id = ? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions)`
     )
     .get(voiceId);
 
@@ -319,7 +340,7 @@ const resolveAuthorizedVoiceRef = async (
     return {
       ok: false,
       code: 'RIGHTS',
-      message: `角色「${characterName}」当前绑定内置声音「${voiceName}」，其试听样音暂无千问 Next 参考上传授权，请先更换为个人设计或克隆音色后再试制。`,
+      message: `角色「${characterName}」绑定的旧版音色「${voiceName}」已停用，请先更换为个人设计或克隆音色后再试制。`,
     };
   }
 
@@ -399,6 +420,20 @@ const resolveAuthorizedVoiceRef = async (
  * 按 ai-director.md 与 technical-design.md 第 5.2 节将单个连录段编译为千问 Next 自然语言表演提示词。
  * 严禁塞入内部 ID、本地路径、独立音效或配乐说明。
  */
+// 只引用触发者和动作，不把已经录过的原句或独立音效塞进朗读文本。
+const actingDirection = (detail: EpisodeStudioDetail, line: EpisodeStudioDetail['lines'][number], last: boolean) => {
+  const roleName = (id: string) => detail.work.characters.find(c => c.id === id)?.name;
+  const recipients = line.listeners.map(name => roleName(name) ?? name).join('、');
+  const triggers = line.triggers.map(t => {
+    const prior = detail.lines.find(item => item.id === t.targetLineId);
+    const speaker = prior?.characterId ? roleName(prior.characterId) : undefined;
+    return t.context || (speaker ? '接住' + speaker + '的话' : t.kind === 'cue' ? '听到动静后接话' : '');
+  });
+  const instructions = [recipients && '说给' + recipients + '听', ...triggers, line.intent, line.direction,
+    !last && line.gapAfterMs ? '说完停顿约' + line.gapAfterMs / 1000 + '秒' : ''];
+  return [...new Set(instructions.filter(Boolean))].join('，');
+};
+
 export const compileNextSegmentPrompt = (params: {
   sceneContext: string | null;
   sceneDirection: string | null;
@@ -407,28 +442,21 @@ export const compileNextSegmentPrompt = (params: {
   roleSlots: ReadonlyArray<{ characterName: string; slot: number }>;
   lines: ReadonlyArray<{ characterName: string; direction: string; body: string }>;
 }): string => {
-  const headerParts: string[] = [];
-  if (params.sceneContext?.trim()) {
-    headerParts.push(params.sceneContext.trim().replace(/[。！？]$/u, '') + '。');
-  }
-  if (params.carryIn?.trim()) {
-    headerParts.push(params.carryIn.trim().replace(/[。！？]$/u, '') + '。');
-  }
-  const slotMappings = params.roleSlots.map((item) => `${item.characterName}使用 @voice${item.slot}`).join('，');
-  headerParts.push(`${slotMappings}。`);
-  if (params.sceneDirection?.trim()) {
-    headerParts.push(`整体演法：${params.sceneDirection.trim().replace(/[。！？]$/u, '')}。`);
-  }
-  if (params.sceneSound?.trim()) {
-    headerParts.push(`随段环境与动作声音：${params.sceneSound.trim().replace(/[。！？]$/u, '')}。只说引号里的台词，不读人名与动作。`);
-  } else {
-    headerParts.push('只说引号里的台词，不读人名与动作。录制干声，不加环境音、拟音或配乐。');
-  }
-
-  const lineParagraphs = params.lines.map((line) => {
-    const cleanDir = line.direction.trim().replace(/[。！？]$/u, '');
-    const cleanBody = line.body.trim();
-    return `${line.characterName}（${cleanDir}）：“${cleanBody}”`;
+  // Keep stage notes outside spoken text. Only the compiler may assign a reference slot.
+  const note = (value?: string|null) => (value??'').replace(/@voice\s*\d+/giu,'')
+    .replace(/["“”「」『』‘’《》\r\n]/gu,'').trim().replace(/[。！？]$/u,'');
+  const slots = new Map(params.roleSlots.map(item=>[item.characterName,item.slot]));
+  const headerParts = [
+    '按顺序连贯表演。每次换人严格切换到该行指定的参考音色，不沿用上一人的声线。',
+    '仅朗读每处参考编号后引号内的正文一次。方括号内都是无声演播指导，不朗读角色、编号、动作或提示。',
+    ...[params.sceneContext,params.carryIn,params.sceneDirection].map(note).filter(Boolean).map(v=>v+'。'),
+    params.sceneSound?.trim()? '随段环境与动作声音：'+note(params.sceneSound)+'。':'录制干声，不加环境音、拟音或配乐。'
+  ];
+  const lineParagraphs = params.lines.map(line => {
+    const slot=slots.get(line.characterName);
+    if(!slot || slot>MAX_NEXT_REFS) throw new Error('缺少角色的参考音色映射');
+    const body=line.body.trim().replace(/@voice(?=\s*\d)/giu,'＠voice').replace(/[\r\n]+/gu,' ');
+    return `【${note(line.characterName)} · 演法：${note(line.direction)}】\n@voice${slot} 说：“${body}”`;
   });
 
   return [headerParts.join(''), ...lineParagraphs].join('\n\n');
@@ -442,6 +470,7 @@ export const createEpisodeProductionService = (
   settings: Pick<SettingsService, 'speechConnection'>,
   deps: {
     readDetail: (workId: string, episodeId: string) => Promise<EpisodeStudioDetail | null>;
+    codec?: import('@/types').SecretCodec;
     speechTransport?: SpeechTransport;
     quoteTtlMs?: number;
   }
@@ -454,7 +483,78 @@ export const createEpisodeProductionService = (
   /**
    * 执行单个已进入 sending 状态的千问 Next 请求：发包、写 received、下载校验 WAV、落盘与记 ready/segment_picks。
    */
+  const persistRecording = async (workId:string, episodeId:string, scriptRev:number, segmentId:string, requestId:string,
+    compiled:{lines:Array<{lineId:string;body:string}>}, rawAudio:Buffer, duration?:number) => {
+    const root = rootOf(db);
+      const wav = normalizeQwenWav(rawAudio, duration);
+      const durationMs = Math.max(100, Math.round(waveInfo(wav).seconds * 1000));
+      const assetId = await storeAudio(db, root, `projects/recordings/${episodeId}`, wav, 'wav');
+
+      let createdAtMs = Date.now();
+      transaction(db, () => {
+        const ts = Date.now();
+        createdAtMs = ts;
+        db.prepare('INSERT INTO recordings(request_id, asset_id, duration_ms) VALUES (?, ?, ?)').run(
+          requestId,
+          assetId,
+          durationMs
+        );
+
+        const totalWeight = compiled.lines.reduce((sum, l) => sum + Math.max(1, l.body.trim().length), 0);
+        let cursorMs = 0;
+        const insMark = db.prepare(
+          "INSERT INTO marks(request_id, line_id, start_ms, end_ms, quality) VALUES (?, ?, ?, ?, 'estimated')"
+        );
+        for (let i = 0; i < compiled.lines.length; i++) {
+          const line = compiled.lines[i];
+          const remainingLines = compiled.lines.length - i - 1;
+          const weight = Math.max(1, line.body.trim().length);
+          const rawEnd =
+            i === compiled.lines.length - 1
+              ? durationMs
+              : Math.min(
+                  durationMs - remainingLines,
+                  Math.max(cursorMs + 1, Math.round(cursorMs + (durationMs * weight) / totalWeight))
+                );
+          const endMs = Math.max(cursorMs + 1, Math.min(durationMs, rawEnd));
+          insMark.run(requestId, line.lineId, cursorMs, endMs);
+          cursorMs = Math.min(endMs, durationMs - Math.max(0, remainingLines));
+        }
+
+        db.prepare("UPDATE requests SET state = 'ready', remote_receipt='downloaded' WHERE id = ? AND state = 'received'").run(requestId);
+
+        const currentEpRev = Number(
+          db.prepare('SELECT script_rev FROM episodes WHERE work_id = ? AND id = ?').get(workId, episodeId)?.script_rev ??
+            0
+        );
+        if (currentEpRev === scriptRev) {
+          db.prepare(
+            `INSERT INTO segment_picks(work_id, episode_id, script_rev, segment_id, request_id)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(work_id, episode_id, script_rev, segment_id) DO UPDATE SET request_id = excluded.request_id`
+          ).run(workId, episodeId, scriptRev, segmentId, requestId);
+        }
+
+        db.prepare('UPDATE episodes SET updated_at = ?, last_edited_at = ? WHERE work_id = ? AND id = ?').run(
+          ts,
+          ts,
+          workId,
+          episodeId
+        );
+        db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(ts, workId);
+        db.prepare("INSERT OR IGNORE INTO activity(work_id, episode_id, local_day, kind) VALUES (?, ?, ?, 'production')").run(
+          workId,
+          episodeId,
+          formatLocalDateKey(new Date(ts))
+        );
+      });
+
+
+    return {requestId,assetId,durationMs,createdAtMs};
+  };
+
   const executeSendingRequest = async (params: {
+    onProgress?:(label:string)=>void;
     workId: string;
     episodeId: string;
     scriptRev: number;
@@ -485,16 +585,19 @@ export const createEpisodeProductionService = (
       }
   > => {
     const { workId, episodeId, scriptRev, requestId, segmentId, speechConfig, compiled, referencesPayload } = params;
-    const root = rootOf(db);
     const ctrl = new AbortController();
     const activeKey = `${workId}:${episodeId}:${requestId}`;
     activeControllers.set(activeKey, ctrl);
     let providerRequestId: string | null = null;
 
     try {
+      const notify=params.onProgress??taskStatus;
+      notify('正在合成配音');
       const requestBody = {
         model: NEXT,
         input: {
+          // New approved takes use independent seeds. Download recovery never creates a new take.
+          seed:createHash('sha256').update(requestId).digest().readUInt32BE(0)>>>1,
           text_prompt: compiled.textPrompt,
           references: referencesPayload,
           format: compiled.format,
@@ -542,18 +645,22 @@ export const createEpisodeProductionService = (
         };
       }
 
+      const expires = parsedReply.expires;
+      const until = expires ? (expires > 1e12 ? expires : expires * 1000) : Date.now() + 86400000;
+      const sealed = await deps.codec?.encrypt(parsedReply.url!).catch(() => null);
       db.prepare(
         `UPDATE requests SET state = 'received', provider_request_id = ?, usage_json = ?, remote_receipt = ?
          WHERE id = ? AND state = 'sending'`
       ).run(
         providerRequestId,
         Object.keys(parsedReply.usage).length ? JSON.stringify(parsedReply.usage) : null,
-        parsedReply.expires ? `expires:${parsedReply.expires}` : 'received',
+        JSON.stringify({ until, sealed: sealed?.toString('base64'), duration: parsedReply.usage.duration }),
         requestId
       );
 
       let rawAudio: Buffer;
       try {
+        notify('正在下载录音');
         rawAudio = await transport.download(
           parsedReply.url!,
           speechConfig.proxyUrl,
@@ -569,76 +676,14 @@ export const createEpisodeProductionService = (
         };
       }
 
-      const wav = normalizeQwenWav(rawAudio, parsedReply.usage.duration);
-      const durationMs = Math.max(100, Math.round(waveInfo(wav).seconds * 1000));
-      const assetId = await storeAudio(db, root, `projects/recordings/${episodeId}`, wav, 'wav');
-
-      let createdAtMs = Date.now();
-      transaction(db, () => {
-        const ts = Date.now();
-        createdAtMs = ts;
-        db.prepare('INSERT INTO recordings(request_id, asset_id, duration_ms) VALUES (?, ?, ?)').run(
-          requestId,
-          assetId,
-          durationMs
-        );
-
-        const totalWeight = compiled.lines.reduce((sum, l) => sum + Math.max(1, l.body.trim().length), 0);
-        let cursorMs = 0;
-        const insMark = db.prepare(
-          "INSERT INTO marks(request_id, line_id, start_ms, end_ms, quality) VALUES (?, ?, ?, ?, 'estimated')"
-        );
-        for (let i = 0; i < compiled.lines.length; i++) {
-          const line = compiled.lines[i];
-          const remainingLines = compiled.lines.length - i - 1;
-          const weight = Math.max(1, line.body.trim().length);
-          const rawEnd =
-            i === compiled.lines.length - 1
-              ? durationMs
-              : Math.min(
-                  durationMs - remainingLines,
-                  Math.max(cursorMs + 1, Math.round(cursorMs + (durationMs * weight) / totalWeight))
-                );
-          const endMs = Math.max(cursorMs + 1, Math.min(durationMs, rawEnd));
-          insMark.run(requestId, line.lineId, cursorMs, endMs);
-          cursorMs = Math.min(endMs, durationMs - Math.max(0, remainingLines));
-        }
-
-        db.prepare("UPDATE requests SET state = 'ready' WHERE id = ? AND state = 'received'").run(requestId);
-
-        const currentEpRev = Number(
-          db.prepare('SELECT script_rev FROM episodes WHERE work_id = ? AND id = ?').get(workId, episodeId)?.script_rev ??
-            0
-        );
-        if (currentEpRev === scriptRev) {
-          db.prepare(
-            `INSERT INTO segment_picks(work_id, episode_id, script_rev, segment_id, request_id)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(work_id, episode_id, script_rev, segment_id) DO UPDATE SET request_id = excluded.request_id`
-          ).run(workId, episodeId, scriptRev, segmentId, requestId);
-        }
-
-        db.prepare('UPDATE episodes SET updated_at = ?, last_edited_at = ? WHERE work_id = ? AND id = ?').run(
-          ts,
-          ts,
-          workId,
-          episodeId
-        );
-        db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(ts, workId);
-        db.prepare("INSERT OR IGNORE INTO activity(work_id, episode_id, local_day, kind) VALUES (?, ?, ?, 'production')").run(
-          workId,
-          episodeId,
-          formatLocalDateKey(new Date(ts))
-        );
-      });
-
-      return {
-        ok: true,
-        recording: { requestId, assetId, durationMs, createdAtMs },
-        providerRequestId,
-      };
+      notify('正在校验并保存录音');
+      const recording = await persistRecording(workId, episodeId, scriptRev, segmentId, requestId, compiled, rawAudio, parsedReply.usage.duration);
+      return {ok: true, recording, providerRequestId};
     } catch {
       const latest = db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId);
+      if (latest?.state === 'received') {
+        return {ok:false,state:'received',code:'DOWNLOAD_FAILED',message:'音频校验或保存失败，请在导演台处理下载回执。',providerRequestId};
+      }
       if (latest?.state === 'sending') {
         db.prepare("UPDATE requests SET state = 'unknown', remote_receipt = 'NETWORK_UNKNOWN' WHERE id = ? AND state = 'sending'").run(
           requestId
@@ -659,22 +704,8 @@ export const createEpisodeProductionService = (
   /**
    * 依据当前已发布剧本的所有兼容段录音与已匹配素材，离线渲染 48 kHz 立体声母带并追加落盘新 mixes 版本。
    */
-  const renderAndCommitMix = async (params: {
-    workId: string;
-    episodeId: string;
-    scriptRev: number;
-  }): Promise<{ detail: EpisodeStudioDetail; mix: EpisodeMixSummary }> => {
-    const { workId, episodeId, scriptRev } = params;
-    const detail = await deps.readDetail(workId, episodeId);
-    if (!detail || detail.episode.scriptRev !== scriptRev) {
-      throw new WorkError('本集剧本在混音前发生了变动，请刷新后重试。');
-    }
-
-    const pendingCue = detail.soundCues.find((c) => c.decision === 'pending');
-    if (pendingCue) {
-      throw new WorkError(`声音安排「${pendingCue.label}」仍待匹配素材，请先匹配素材或选择略过后再混音。`);
-    }
-
+  const renderAudio = async (detail:EpisodeStudioDetail,scriptRev:number)=>{
+    const workId=detail.work.id,episodeId=detail.episode.id;
     const root = rootOf(db);
     const decodedCache = new Map<string, DecodedStereoPcm>();
     const loadDecoded = async (assetId: string): Promise<DecodedStereoPcm> => {
@@ -742,6 +773,27 @@ export const createEpisodeProductionService = (
     });
 
     const rendered = await renderMixPlanToAudio(plan, loadDecoded);
+    return {nextMixRev,plan,rendered};
+  };
+
+  const renderAndCommitMix = async (params: {
+    workId: string;
+    episodeId: string;
+    scriptRev: number;
+  }): Promise<{ detail: EpisodeStudioDetail; mix: EpisodeMixSummary }> => {
+    const { workId, episodeId, scriptRev } = params;
+    const detail = await deps.readDetail(workId, episodeId);
+    if (!detail || detail.episode.scriptRev !== scriptRev) {
+      throw new WorkError('本集剧本在混音前发生了变动，请刷新后重试。');
+    }
+
+    const pendingCue = detail.soundCues.find((c) => c.decision === 'pending');
+    if (pendingCue) {
+      throw new WorkError(`声音安排「${pendingCue.label}」仍待匹配素材，请先匹配素材或选择略过后再混音。`);
+    }
+
+    const root = rootOf(db);
+    const {nextMixRev,plan,rendered}=await renderAudio(detail,scriptRev);
     const masterAssetId = await storeAudio(db, root, `projects/mixes/${episodeId}`, rendered.masterWav, 'wav');
     const renderPlanJson = JSON.stringify(plan);
     const renderHash = hashJson(plan);
@@ -951,14 +1003,14 @@ export const createEpisodeProductionService = (
       // 5. 编译千问 Next 自然语言提示词与稳定 inputHash
       const firstScene = detail.scenes.find((s) => s.id === segLines[0].sceneId);
       const textPrompt = compileNextSegmentPrompt({
-        sceneContext: firstScene?.context ?? null,
+        sceneContext: [firstScene?.listener && '听众位置：' + firstScene.listener, firstScene?.context, firstScene?.turningPoint && '表演转折：' + firstScene.turningPoint].filter(Boolean).join('。'),
         sceneDirection: firstScene?.direction ?? null,
         carryIn: segment.carryIn,
         sceneSound: segment.sceneSound,
         roleSlots: roleSlots.map((item) => ({ characterName: item.characterName, slot: item.slot })),
         lines: segLines.map((line) => ({
           characterName: charById.get(line.characterId!)!.name,
-          direction: line.direction!.trim(),
+          direction: actingDirection(detail, line, line === segLines.at(-1)),
           body: line.body,
         })),
       });
@@ -981,7 +1033,7 @@ export const createEpisodeProductionService = (
           lineId: line.id,
           characterId: line.characterId!,
           body: line.body,
-          direction: line.direction!.trim(),
+          direction: actingDirection(detail, line, line === segLines.at(-1)),
           slot: voiceSlotMap.get(charById.get(line.characterId!)!.voiceId!)!,
         })),
         refs: resolvedRefs.map((r) => ({
@@ -998,8 +1050,8 @@ export const createEpisodeProductionService = (
 
       // 6. 检查是否有同输入在途或待核账请求（防止重复付费）
       const inFlight = db
-        .prepare("SELECT id, state, provider_request_id FROM requests WHERE input_hash = ? AND state IN ('sending','received','unknown') LIMIT 1")
-        .get(inputHash);
+        .prepare(PENDING_REQUEST_SQL)
+        .get(inputHash, input.workId, input.episodeId, segment.id, ADAPTER_VERSION);
       if (inFlight) {
         const msg =
           inFlight.state === 'unknown'
@@ -1226,6 +1278,7 @@ export const createEpisodeProductionService = (
       const requestId = String(reqRow.id);
       const segmentId = String(reqRow.segment_id);
       const compiled = JSON.parse(String(reqRow.compiled_input_json)) as {
+        adapterVersion:number;
         textPrompt: string;
         format: string;
         sampleRate: number;
@@ -1234,6 +1287,7 @@ export const createEpisodeProductionService = (
         refs: Array<{ slot: number; assetId: string; sha256: string; mime: string }>;
       };
 
+      if(compiled.adapterVersion!==ADAPTER_VERSION) return {state:'expired',code:'STALE',message:'试制方案已更新，请重新确认。',providerRequestId:null};
       // 发送瞬间从受管目录读取已授权参考音频并校验摘要（绝不传路径或占位符）
       const root = rootOf(db);
       const referencesPayload: Array<{ audio_data: string }> = [];
@@ -1346,6 +1400,18 @@ export const createEpisodeProductionService = (
       if (!row) {
         throw new WorkError('未找到该段的试制录音文件。');
       }
+      const detail=await deps.readDetail(workId,episodeId);
+      const seg=detail?.segments.find(item=>item.recording?.requestId===requestId);
+      if(detail&&seg&&detail.episode.scriptRev){
+        const ids=new Set(seg.lineIds);
+        const soundCues=detail.soundCues.filter(c=>c.kind!=='bgm'&&c.decision==='matched'&&ids.has(c.startLineId))
+          .map(c=>({...c,endLineId:c.endLineId&&!ids.has(c.endLineId)?seg.lastLineId:c.endLineId,waitBeforeLineId:null}));
+        if(soundCues.length){
+          const lines=detail.lines.filter(l=>ids.has(l.id)).map((l,i)=>({...l,position:i+1}));
+          const { rendered }=await renderAudio({...detail,lines,segments:[{...seg,firstPosition:1,lastPosition:lines.length}],soundCues}, detail.episode.scriptRev);
+          return new Uint8Array(rendered.masterWav);
+        }
+      }
       const bytes = await readAudio(db, rootOf(db), String(row.asset_id));
       return new Uint8Array(bytes);
     },
@@ -1416,7 +1482,12 @@ export const createEpisodeProductionService = (
         };
       }
 
-      const pendingCueLabels = detail.soundCues.filter((c) => c.decision === 'pending').map((c) => c.label);
+      const blocked=detail.segments.filter(s=>s.limit);
+      if(blocked.length){
+        const issues=blocked.map(s=>`第 ${s.firstPosition}–${s.lastPosition} 句：${s.limit!.reason}${s.limit!.cuts.length?'，请在段头按建议拆分。':''}`);
+        return {ok:false,code:'LIMIT',firstIssueLineId:blocked[0].firstLineId,issues,message:issues[0]};
+      }
+      const pendingCueLabels = detail.soundCues.filter((c) => c.decision === 'pending'&&!c.autoGenerate).map((c) => c.label);
       const lineById = new Map(detail.lines.map((l) => [l.id, l]));
 
       // 2. 若所有段均已有当前音色与台词兼容录音，且没有在途录制任务，则直接走纯本地更新混音（零新增人声请求）
@@ -1434,6 +1505,7 @@ export const createEpisodeProductionService = (
             sceneSound: seg.sceneSound,
             characterNames: names,
             reused: true,
+            legacyMultiVoice:seg.recording?.legacyMultiVoice,
             reusedDurationMs: seg.recording?.durationMs ?? null,
           };
         });
@@ -1536,6 +1608,7 @@ export const createEpisodeProductionService = (
             sceneSound: seg.sceneSound,
             characterNames: names,
             reused: true,
+            legacyMultiVoice:seg.recording?.legacyMultiVoice,
             reusedDurationMs: seg.recording.durationMs,
           });
           continue;
@@ -1619,14 +1692,14 @@ export const createEpisodeProductionService = (
 
         const firstScene = detail.scenes.find((s) => s.id === segLines[0].sceneId);
         const textPrompt = compileNextSegmentPrompt({
-          sceneContext: firstScene?.context ?? null,
+          sceneContext: [firstScene?.listener && '听众位置：' + firstScene.listener, firstScene?.context, firstScene?.turningPoint && '表演转折：' + firstScene.turningPoint].filter(Boolean).join('。'),
           sceneDirection: firstScene?.direction ?? null,
           carryIn: seg.carryIn,
           sceneSound: seg.sceneSound,
           roleSlots: roleSlots.map((item) => ({ characterName: item.characterName, slot: item.slot })),
           lines: segLines.map((line) => ({
             characterName: charById.get(line.characterId!)!.name,
-            direction: line.direction!.trim(),
+            direction: actingDirection(detail, line, line === segLines.at(-1)),
             body: line.body,
           })),
         });
@@ -1649,7 +1722,7 @@ export const createEpisodeProductionService = (
             lineId: line.id,
             characterId: line.characterId!,
             body: line.body,
-            direction: line.direction!.trim(),
+            direction: actingDirection(detail, line, line === segLines.at(-1)),
             slot: voiceSlotMap.get(charById.get(line.characterId!)!.voiceId!)!,
           })),
           refs: segResolvedRefs.map((r) => ({
@@ -1665,8 +1738,8 @@ export const createEpisodeProductionService = (
         const inputHash = hashJson(compiledInput);
 
         const inFlight = db
-          .prepare("SELECT id, state FROM requests WHERE input_hash = ? AND state IN ('sending','received','unknown') LIMIT 1")
-          .get(inputHash);
+          .prepare(PENDING_REQUEST_SQL)
+          .get(inputHash, workId, episodeId, seg.id, ADAPTER_VERSION);
         if (inFlight) {
           const msg =
             inFlight.state === 'unknown'
@@ -2043,6 +2116,7 @@ export const createEpisodeProductionService = (
           requestId: String(row.id),
           segmentId: String(row.segment_id),
           compiled: JSON.parse(String(row.compiled_input_json)) as {
+            adapterVersion:number;
             textPrompt: string;
             format: string;
             sampleRate: number;
@@ -2051,6 +2125,8 @@ export const createEpisodeProductionService = (
             refs: Array<{ slot: number; assetId: string; sha256: string; mime: string }>;
           },
         }));
+        if(parsedJobs.some(j=>j.compiled.adapterVersion!==ADAPTER_VERSION)) return {
+          state:'expired',code:'STALE',message:'配音方案已更新，请重新确认制作范围。',completedSegments:0,totalSegments:0,providerRequestId:null,detail:current};
         const totalLines = parsedJobs.reduce((sum, j) => sum + j.compiled.lines.length, 0);
 
         report({
@@ -2179,6 +2255,8 @@ export const createEpisodeProductionService = (
           }));
 
           const outcome = await executeSendingRequest({
+            onProgress:label=>report({workId,episodeId,mode:'record_and_mix',step:'record',stepIndex:1,
+              doneSegments,totalSegments,doneLines,totalLines,message:`第 ${i+1} / ${totalSegments} 段 · ${label}`}),
             workId,
             episodeId,
             scriptRev: baseScriptRev,
@@ -2263,6 +2341,67 @@ export const createEpisodeProductionService = (
       } finally {
         activeProduceLocks.delete(lockKey);
       }
+    },
+
+    async recover(raw) {
+      const common = {workId:idSchema, episodeId:idSchema};
+      const input = z.union([
+        z.strictObject({...common, action:z.literal('restore'), mixRev:z.int().positive(),baseMixRev:z.int().positive(),baseScriptRev:z.int().positive()}),
+        z.strictObject({...common, action:z.enum(['download','acknowledge']), requestId:idSchema})
+      ]).parse(raw);
+      const {workId,episodeId} = input;
+      if (input.action === 'restore') {
+        const target = db.prepare(`SELECT m.script_rev, m.master_asset_id FROM mixes m
+          JOIN scripts s ON s.work_id=m.work_id AND s.episode_id=m.episode_id AND s.rev=m.script_rev
+          WHERE m.work_id=? AND m.episode_id=? AND m.rev=? AND s.source_rev=(
+            SELECT max(rev) FROM sources WHERE work_id=m.work_id AND episode_id=m.episode_id)`).get(workId,episodeId,input.mixRev);
+        if (!target) throw new WorkError('录音与当前原稿不一致，仍可回听。');
+        await readAudio(db,rootOf(db),String(target.master_asset_id));
+        transaction(db, () => {
+          const now = Date.now();
+          const result = db.prepare(`UPDATE episodes SET script_rev=?,mix_rev=?,updated_at=?,last_edited_at=?
+          WHERE work_id=? AND id=? AND script_rev=? AND mix_rev=? AND archived_at IS NULL`)
+          .run(Number(target.script_rev),input.mixRev,now,now,workId,episodeId,input.baseScriptRev,input.baseMixRev);
+          if (!result.changes) throw new WorkError('当前版本已变化，请刷新后重试。');
+          db.prepare(`INSERT INTO segment_picks(work_id,episode_id,script_rev,segment_id,request_id)
+            SELECT work_id,episode_id,?,segment_id,request_id FROM mix_items WHERE work_id=? AND episode_id=? AND mix_rev=?
+            ON CONFLICT(work_id,episode_id,script_rev,segment_id) DO UPDATE SET request_id=excluded.request_id`)
+            .run(Number(target.script_rev),workId,episodeId,input.mixRev);
+          db.prepare('UPDATE works SET updated_at=? WHERE id=?').run(now,workId);
+        });
+      } else {
+        const requestId = input.requestId;
+        const key = [workId,episodeId,requestId].join(':');
+        if (activeControllers.has(key)) throw new WorkError('正在处理该录音，请稍候。');
+        const row = db.prepare(`SELECT r.*, q.script_rev, q.workspace_id FROM requests r JOIN quotes q ON q.id=r.quote_id
+          WHERE r.id=? AND q.work_id=? AND q.episode_id=? AND r.state IN ('received','unknown')`).get(requestId,workId,episodeId);
+        if (!row) throw new WorkError('回执已处理或不存在。');
+        if (input.action === 'acknowledge') {
+          db.prepare("UPDATE requests SET state='failed',remote_receipt=? WHERE id=? AND state IN ('received','unknown')")
+            .run('USER_CLOSED_'+String(row.state), requestId);
+        } else {
+          const ctrl = new AbortController();
+          activeControllers.set(key,ctrl);
+          try {
+            const receipt = JSON.parse(String(row.remote_receipt));
+            if (row.state!=='received' || !receipt.sealed || !deps.codec || receipt.until <= Date.now()) {
+              throw new WorkError('没有有效下载地址，请先核对账单。');
+            }
+            const config = await settings.speechConnection();
+            if (row.workspace_id!==config.workspaceId) throw new WorkError('请切回原百炼业务空间后重试下载。');
+            const url = await deps.codec.decrypt(Buffer.from(receipt.sealed,'base64'));
+            const audio = await transport.download(url,config.proxyUrl,AbortSignal.any([ctrl.signal,AbortSignal.timeout(120000)]));
+            await persistRecording(workId,episodeId,Number(row.script_rev),String(row.segment_id),requestId,
+              JSON.parse(String(row.compiled_input_json)),audio,receipt.duration);
+          } catch (error) {
+            if (error instanceof WorkError) throw error;
+            throw new WorkError('下载或保存未完成，旧回执仍保留，未重新合成。');
+          } finally { activeControllers.delete(key); }
+        }
+      }
+      const updated = await deps.readDetail(workId, episodeId);
+      if (!updated) throw new WorkError('该集已移除。');
+      return updated;
     },
 
     async readMixAudio(rawInput: ReadMixAudioInput): Promise<Uint8Array> {

@@ -21,12 +21,12 @@
     :file-name="fileName"
     :body="raw"
     :mode="mode"
-    :outline-md="adoptedOutlineMd"
+    :outline-md="[adoptedOutlineMd, synopsis].filter(Boolean).join('\n')"
     :submitting="isSubmitting"
     @back="reviewingBook = false"
     @skip="handleImportBook('skip')"
     @first="handleImportBook('first')"
-    @confirm="handleImportBook('confirm', $event)"
+    @confirm="(cast, opening) => handleImportBook('confirm', cast, opening)"
   />
 
   <base-page v-else>
@@ -336,7 +336,7 @@
       <div v-else-if="researching" class="work-fields" role="status">
         <div style="display: flex; align-items: center; gap: 10px; padding: 14px 0">
           <base-loading :size="16" />
-          <span>正在按《{{ title.trim() }}》· {{ author.trim() }} 检索公开资料（不上传原稿）…</span>
+          <task-time :task-id="researchOp" :key="researchOp" fallback="正在检索公开书目（不上传原稿）" />
         </div>
       </div>
       <div v-else-if="researchError" class="work-fields" role="alert">
@@ -404,6 +404,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import BookReview from '@/components/business/book-review/index.vue';
 import CoverPicker from '@/components/business/cover-picker/index.vue';
 import RoleReview from '@/components/business/role-review/index.vue';
@@ -466,6 +467,7 @@ const dragging = ref(false);
 const researchOpen = ref(false);
 const missingAuthor = ref(false);
 const researchAuthorDraft = ref('');
+const researchOp=ref('');
 const researching = ref(false);
 const researchError = ref('');
 const researchErrorCode = ref('');
@@ -523,7 +525,16 @@ const handleTitleEnter = (event: KeyboardEvent): void => {
   void handleCreateEmpty();
 };
 
+let searchId = 0;
+watch([title, author, researchOpen], () => {
+  searchId++;
+  researching.value = false;
+  researchResult.value = null;
+}, {flush: 'sync'});
+
 const runResearch = async (): Promise<void> => {
+  const id = ++searchId;
+  researchOp.value=crypto.randomUUID();
   researching.value = true;
   researchError.value = '';
   researchErrorCode.value = '';
@@ -531,16 +542,14 @@ const runResearch = async (): Promise<void> => {
   try {
     const active = settingsStore.activeModel;
     const res = await getWorksService().researchBook({
-      operationId:
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `res-${Date.now()}`,
+      operationId:researchOp.value,
       title: title.value.trim(),
       author: author.value.trim(),
       providerId: active?.id,
       model: active?.model,
       effort: active?.effort ?? null,
     });
+    if (id !== searchId) return;
     if (!res.ok) {
       researchErrorCode.value = res.code;
       researchError.value = res.message;
@@ -553,9 +562,10 @@ const runResearch = async (): Promise<void> => {
       sourceNote: res.sourceNote,
     };
   } catch (error) {
+    if (id !== searchId) return;
     researchError.value = extractWorkErrorMessage(error, '联网搜索失败，请重试或手动填写作品资料。');
   } finally {
-    researching.value = false;
+    if (id === searchId) researching.value = false;
   }
 };
 
@@ -587,7 +597,8 @@ const handleConfirmAuthorAndSearch = (): void => {
 
 const handleConfirmAdoptResearch = (): void => {
   if (!researchResult.value || !researchResult.value.found) return;
-  handleAdoptResearch(researchResult.value.summary, researchResult.value.outlineMd);
+  const {summary, outlineMd, sourceNote} = researchResult.value;
+  handleAdoptResearch(summary, [outlineMd || summary, sourceNote].join('\n\n'));
   researchOpen.value = false;
   toast.success('已采用作品资料，建剧时将带入第一版故事档案');
 };

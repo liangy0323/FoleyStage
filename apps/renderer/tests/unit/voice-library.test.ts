@@ -85,7 +85,7 @@ describe('音色设计：规则校验、AI 提示词整理与参考干声校验'
   });
 });
 
-describe('音色库 Store：试听复用、删除影响、同名隔离、内置保护与工作台同步', () => {
+describe('音色库 Store：试听复用、删除影响、同名隔离、旧音色兼容与工作台同步', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     setVoiceLibraryService(createDemoVoiceLibraryService({ trialDelayMs: 0 }));
@@ -133,12 +133,12 @@ describe('音色库 Store：试听复用、删除影响、同名隔离、内置�
     expect(voiceStore.personalVoiceCount).toBe(7);
     expect(workbenchStore.stats.voiceCount).toBe(7);
 
-    // 内置声音受保护不可删除、不可编辑
+    // 已退役的旧音色不会再出现在目录中，也不能通过旧 ID 编辑或删除
     const presetEdit = await voiceStore.updateVoiceProfile('voice-narrator-deep', { label: '试图篡改内置' });
     expect(presetEdit).toBeUndefined();
     const presetDelete = await voiceStore.deletePersonalVoices(['voice-narrator-deep']);
     expect(presetDelete.deletedIds).toEqual([]);
-    expect(voiceStore.getVoiceById('voice-narrator-deep')).toBeDefined();
+    expect(voiceStore.getVoiceById('voice-narrator-deep')).toBeUndefined();
 
     // 删除有 4 处绑定的音色后同步解除绑定并更新工作台数量
     const deleteResult = await voiceStore.deletePersonalVoices(['voice-design-innkeeper']);
@@ -243,7 +243,8 @@ describe('音色列表与克隆向导：action=design 一次消费、18/36 分�
     expect(result.allSelected.value).toBe(false);
 
     // 切换页签退出批量模式并清空选择
-    result.activeTab.value = 'preset';
+    expect(result.tabs.value.map((tab) => tab.value)).toEqual(['design', 'clone']);
+    result.activeTab.value = 'clone';
     await nextTick();
     expect(result.batching.value).toBe(false);
     expect(result.selected.value).toHaveLength(0);
@@ -270,7 +271,7 @@ describe('音色列表与克隆向导：action=design 一次消费、18/36 分�
     expect(req).not.toBeNull();
     expect(req?.message).toContain('共 4 处角色绑定');
     expect(req?.message).toContain('等');
-    expect(req?.message).toContain('不会删除云端音色');
+    expect(req?.message).toContain('云端删除不可撤销');
 
     await confirmHost.handleConfirm();
     await pendingDelete;

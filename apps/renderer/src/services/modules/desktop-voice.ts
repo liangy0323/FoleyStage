@@ -31,6 +31,7 @@ export const savedVoice = (item: SavedVoice): VoiceActorOption => {
     ageGroup: item.age,
     style: item.style,
     workspaceId: item.workspaceId,
+    previewOnly: item.previewOnly,
     source: item.clone ? 'clone' : 'design',
     remoteVoiceId: item.remoteId,
     ...(item.clone
@@ -94,11 +95,13 @@ export async function generateTrial(
   api: SpeechAPI,
   prompt: string,
   previewText: string,
-  approve: typeof confirmDialog = confirmDialog
+  approve: typeof confirmDialog = confirmDialog,
+  onJob?:(id:string)=>void
 ): Promise<VoiceTrialResult> {
   const input = { kind: 'design' as const, prompt, previewText };
   const plan = await api.plan(input);
   let job = plan.job;
+  onJob?.(job.id);
   if (job.state === 'planned') {
     const audition = job.kind === 'audition';
     const ok = await approve({
@@ -152,21 +155,9 @@ export const createDesktopVoiceService = (): VoiceLibraryService => {
   return {
     readOnlyProfiles: false,
     async fetchCatalog() {
-      const { speech, library } = desktopBridge();
-      const [builtins, { items, bindings: refs }] = await Promise.all([speech.builtins(), library.voices()]);
+      const { items, bindings: refs } = await desktopBridge().library.voices();
       count = items.length;
-      const voices: VoiceActorOption[] = items.map(savedVoice);
-      for (const item of builtins)
-        voices.push({
-          id: item.id,
-          label: item.name,
-          remoteVoiceId: item.remoteId,
-          source: 'preset',
-          provider: '百炼千问',
-          gender: item.gender,
-          style: '千问 Plus · 官方样音',
-          language: 'zh',
-        });
+      const voices = items.map(savedVoice);
       const bindings: Awaited<ReturnType<VoiceLibraryService['fetchCatalog']>>['bindings'] = {};
       for (const { voiceId, ...ref } of refs) (bindings[voiceId] ??= []).push(ref);
       return { voices, bindings };
@@ -175,7 +166,7 @@ export const createDesktopVoiceService = (): VoiceLibraryService => {
       /* 筛选和分页使用当前目录快照。 */
     },
     getPersonalVoiceCount: () => count,
-    generateDesignTrial: ({ prompt, previewText }) => generateTrial(desktopBridge().speech, prompt, previewText),
+    generateDesignTrial: ({ prompt, previewText, onJob }) => generateTrial(desktopBridge().speech, prompt, previewText,confirmDialog,onJob),
     async ensurePlayableAudioUrl(voice) {
       return audioUrl(await desktopBridge().speech.sample({ voiceId: voice.id }));
     },

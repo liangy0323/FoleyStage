@@ -37,7 +37,6 @@
       <div class="library-hub__tools">
         <div class="library-hub__filters">
           <base-select
-            v-if="activeTab !== 'preset'"
             v-model="age"
             class="library-hub__filter"
             :class="{ 'library-hub__filter--active': age !== 'all' }"
@@ -82,7 +81,7 @@
       <base-empty
         v-else-if="!voices.length"
         class="library-hub__empty"
-        :title="activeTab === 'clone' ? '还没有克隆音色' : activeTab === 'design' ? '还没有设计音色' : '暂无内置声音'"
+        :title="activeTab === 'clone' ? '还没有克隆音色' : '还没有设计音色'"
       />
       <base-empty v-else-if="!rows.length" class="library-hub__empty" size="sm" title="没有找到匹配的音色">
         <base-button variant="secondary" size="sm" @click="reset">清空筛选</base-button>

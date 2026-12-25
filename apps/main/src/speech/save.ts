@@ -57,6 +57,8 @@ export const saveCandidate = async (ledger: SpeechLedger, raw: unknown): Promise
     if (!profile || !parent.remote_id) throw new SpeechError('请填写音色资料。');
     const old = db.prepare('SELECT id,archived_at FROM voices WHERE job_id=?').get(parent.id);
     if (old) {
+      if (db.prepare('SELECT 1 FROM voice_cloud_deletions WHERE voice_id=?').get(old.id))
+        throw new SpeechError('该音色已从云端删除，请重新设计。');
       if (old.archived_at !== null) {
         // 同样的设计或克隆与台词会命中已有回执。仅在作者再次保存时恢复本地条目，不恢复旧角色绑定。
         db.prepare(

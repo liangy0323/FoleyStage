@@ -50,15 +50,7 @@ export interface SpeechSave {
   profile?: { gender: 'male' | 'female' | 'neutral'; age: 'youth' | 'young' | 'middle' | 'elder'; style: string };
   effect?: { category: string; loop: boolean; keywords: string[] };
 }
-export interface SpeechBuiltin {
-  id: string;
-  remoteId: string;
-  name: string;
-  gender: 'male' | 'female';
-  model: string;
-}
 export interface SpeechAPI {
-  builtins: () => Promise<SpeechBuiltin[]>;
   plan: (input: SpeechInput, regenerate?: boolean | { retryJobId: string }) => Promise<SpeechPlan>;
   confirm: (confirmation: SpeechConfirmation) => Promise<SpeechJob>;
   cancel: (jobId: string) => Promise<boolean>;

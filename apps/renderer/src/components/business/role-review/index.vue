@@ -24,7 +24,7 @@
 
       <div v-if="extractStatus === 'loading'" class="role-review__banner" role="status">
         <base-loading :size="16" />
-        <span>正在从原稿开头提取角色候选与旁白建议…</span>
+        <task-time :key="castOp" :task-id="castOp" fallback="正在检查原稿片段" />
       </div>
 
       <div v-else-if="extractStatus === 'config'" class="role-review__banner role-review__banner--warn" role="status">
@@ -78,6 +78,7 @@
       <voice-dialogs
         ref="voicesDialog"
         :work-id="props.workId || ''"
+        :review="{ outline: props.outlineMd || opening, excerpt: props.excerpts[0] || props.excerpt || '' }"
         :title="props.title"
         @bind="handleBindVoice"
       />
@@ -91,7 +92,7 @@
         <span class="u-tabular">
           已选 {{ selectedRoles.length }} 位角色 · {{ selectedRoles.filter((role) => Boolean(role.voiceId)).length }} 位已选声
         </span>
-        <base-button v-if="!props.retry" :disabled="props.submitting" @click="emits('confirm', [])">跳过本步</base-button>
+        <base-button v-if="!props.retry" :disabled="props.submitting" @click="emits('confirm', [], opening)">跳过本步</base-button>
         <base-button variant="primary" :loading="props.submitting" @click="handleConfirm">
           {{ props.action }}
         </base-button>
@@ -151,6 +152,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import RoleCard from '@/components/business/role-card/index.vue';
 import NarratorFields from '@/components/business/role-card/narrator-fields.vue';
 import VoiceDialogs from '@/components/business/role-card/voice-dialogs.vue';
@@ -183,7 +185,7 @@ interface Props {
 
 interface Emits {
   back: [];
-  confirm: [cast: DraftCastCharacter[]];
+  confirm: [cast: DraftCastCharacter[], opening?: string];
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -210,11 +212,12 @@ const narrator = ref<WorkCharacterSummary>({
   roleType: 'narrator',
   storyProfile: existingNarrator.value?.storyProfile || '',
   aliases: [...(existingNarrator.value?.aliases ?? [])],
+  voiceAdvice: existingNarrator.value?.voiceAdvice,
   gender: existingNarrator.value?.gender ?? null,
   ageBand: existingNarrator.value?.ageBand ?? null,
   avatarUrl: undefined,
   hasCustomAvatar: false,
-  voiceId: existingNarrator.value?.voiceId ?? null,
+  voiceId: existingNarrator.value?.voiceSource === 'preset' ? null : existingNarrator.value?.voiceId ?? null,
   voiceName: existingNarrator.value?.voiceName ?? null,
   voiceSource: existingNarrator.value?.voiceSource ?? null,
 });
@@ -250,8 +253,12 @@ const createTempRoleId = (): string =>
     ? `draft-${crypto.randomUUID()}`
     : `draft-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 
+const castOp=ref('');
+const opening = ref('');
 const runExtract = async (): Promise<void> => {
+  opening.value = '';
   const seq = ++extractSeq;
+  castOp.value=crypto.randomUUID();
   extractStatus.value = 'loading';
   extractMessage.value = '';
   try {
@@ -263,10 +270,7 @@ const runExtract = async (): Promise<void> => {
           ? [props.excerpt.slice(0, 4000)]
           : [];
     const result = await getEpisodesService().extractCast({
-      operationId:
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `cast-${Date.now()}`,
+      operationId:castOp.value,
       workId: props.workId || undefined,
       workTitle: props.title || '未命名作品',
       mode: props.mode,
@@ -285,6 +289,12 @@ const runExtract = async (): Promise<void> => {
       return;
     }
 
+    opening.value = result.openingOutline || '';
+    if(!narrator.value.voiceId && result.narrator){
+      narrator.value.voiceAdvice ??= result.narrator.voiceAdvice;
+      narrator.value.gender ??= result.narrator.gender ?? null;
+      narrator.value.ageBand ??= result.narrator.ageBand ?? null;
+    }
     if (!narrator.value.storyProfile.trim() && result.narratorStyle) {
       narrator.value = { ...narrator.value, storyProfile: result.narratorStyle };
     }
@@ -305,6 +315,8 @@ const runExtract = async (): Promise<void> => {
           name: item.name,
           roleType: item.roleType,
           storyProfile: item.storyProfile,
+          voiceAdvice:item.voiceAdvice,
+          evidence:item.evidence,
           aliases: item.aliases,
           gender: item.gender,
           ageBand: item.ageBand,
@@ -419,6 +431,7 @@ const handleConfirm = (): void => {
       name: role.name,
       roleType: role.roleType,
       storyProfile: role.storyProfile,
+      ...(role.voiceAdvice?{voiceAdvice:{...role.voiceAdvice}}:{}),
       ...(aliases.length ? { aliases } : {}),
       gender: role.gender ?? null,
       ageBand: role.ageBand ?? null,
@@ -426,7 +439,7 @@ const handleConfirm = (): void => {
       ...(evidence ? { evidence } : {}),
     };
   });
-  emits('confirm', draftCast);
+  emits('confirm', draftCast, opening.value);
 };
 
 // 用户从设置页配好模型返回后，若之前因缺少配置停住，自动重新提取

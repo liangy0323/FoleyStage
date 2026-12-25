@@ -1,3 +1,4 @@
+import { withTaskStatus } from '@/core/task-status';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app, dialog } from 'electron';
@@ -23,18 +24,16 @@ const safe = async <T>(run: () => T | Promise<T>) => {
 };
 export const registerSpeechHandlers = (settings: SettingsService): void => {
   const service = new SpeechService(getDatabase(), settings, systemSecretCodec);
-  service.builtins();
   app.once('will-quit', () => service.dispose());
-  handleRendererRequest(IPC_CHANNELS.SPEECH_BUILTINS, () => safe(() => service.builtins()));
   handleRendererRequest(IPC_CHANNELS.SPEECH_PLAN, (_win, input: unknown, regenerate?: unknown) =>
     safe(() => service.plan(input, regenerate))
   );
   handleRendererRequest(IPC_CHANNELS.SPEECH_CONFIRM, (_win, confirmation: unknown) =>
-    safe(() => service.confirm(confirmation))
+    safe(() => withTaskStatus(_win,(confirmation as {jobId?:unknown})?.jobId,()=>service.confirm(confirmation)))
   );
   handleRendererRequest(IPC_CHANNELS.SPEECH_CANCEL, (_win, id: unknown) => safe(() => service.cancel(id)));
   handleRendererRequest(IPC_CHANNELS.SPEECH_HISTORY, () => safe(() => service.history()));
-  handleRendererRequest(IPC_CHANNELS.SPEECH_RECOVER, (_win, id: unknown) => safe(() => service.recover(id)));
+  handleRendererRequest(IPC_CHANNELS.SPEECH_RECOVER, (_win, id: unknown) => safe(() => withTaskStatus(_win,id,()=>service.recover(id))));
   handleRendererRequest(IPC_CHANNELS.SPEECH_SAMPLE, (_win, target: unknown) => safe(() => service.sample(target)));
   handleRendererRequest(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX, (win, raw: unknown) =>
     safe(async () => {

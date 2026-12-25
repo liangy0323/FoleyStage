@@ -149,10 +149,13 @@ if (!process.versions.electron) {
       }
 
       const buildCastResponse = () => ({
+        narratorVoice: {gender:'male',ageBand:'middle',prompt:'中低音区，气声轻，尾字收稳',preview:'午夜十二点，旧挂钟突然响了一声。'},
         narratorStyle: '压低声线、节奏沉稳，像深夜旧宅里贴近耳边的讲述',
         candidates: [
           {
             name: '林夏',
+            prompt: '清亮偏细，气息短，收尾轻',
+            preview: '你听见了吗？',
             roleType: 'lead',
             storyProfile: '警觉冷静，紧张时会下意识放轻呼吸',
             aliases: ['夏夏'],
@@ -566,7 +569,7 @@ if (!process.versions.electron) {
               resolve();
             };
           });
-          await sendSseJson(res, buildEp1Response(), 80);
+          await sendSseJson(res, buildEp1Response(), 900);
           return;
         }
 
@@ -770,15 +773,32 @@ if (!process.versions.electron) {
           assertNoDevJargon('选角页完成提取');
           await shot('01-role-review-1366x768.png');
 
-          // 给旁白和周远绑定内置声音「许南川」，故意留林夏不绑声，并添加未出场且不绑声的「门房老吴」
-          const bindBuiltinForCard = async (cardName, voiceLabel) => {
+          for (const [role, desc, sample] of [
+            ['旁白', '中低音区，气声轻，尾字收稳', '午夜十二点，旧挂钟突然响了一声。'],
+            ['林夏', '清亮偏细，气息短，收尾轻', '你听见了吗？'],
+          ]) {
+            find('.role-card', role).querySelector('button[aria-label="' + role + '设计音色"]').click();
+            const design = await wait(() => find('.voice-design-form'), '首集候选可直接设计声线');
+            assertOk(design.querySelector('#voice-design-prompt')?.value === desc, '错误沿用了小传或风格');
+            assertOk(design.querySelector('#voice-design-preview')?.value === sample, '应按角色预填试镜词');
+            if (role === '旁白') {
+              const row = design.querySelector('.voice-design-form__row').innerText;
+              assertOk(row.includes('男声') && row.includes('中年'), '旁白未按本次建议回填性别或年龄');
+            }
+            await click('.voice-design-form__footer button', '取消');
+            await wait(() => !find('.voice-design-form'), '关闭候选声线设置');
+          }
+
+          // 先核对内置样音仅供试听，再给旁白和周远绑定个人音色，故意留林夏不绑声，并添加未出场且不绑声的「门房老吴」
+          const bindLicensedForCard = async (cardName, voiceLabel) => {
             const card = find('.role-card', cardName);
             assertOk(Boolean(card), `找不到角色卡 ${cardName}`);
             card.querySelector(`button[aria-label="${cardName}选择音色"]`).click();
-            await wait(() => find('.voice-picker__tab', '内置声音'), `打开 ${cardName} 音色选择器`);
-            await click('.voice-picker__tab', '内置声音');
-            await wait(() => find('.voice-item', voiceLabel), `内置声音包含 ${voiceLabel}`);
-            find('.voice-item', voiceLabel).querySelector('.voice-item__select').click();
+            await wait(() => find('.voice-picker__tab', '我的音色'), `打开 ${cardName} 音色选择器`);
+            assertOk(!find('.voice-picker__tab','内置声音'),'无授权样音不应进入选角');
+            await click('.voice-picker__tab', '我的音色');
+            const licensed = await wait(() => find('.voice-item', voiceLabel), '个人音色可用');
+            licensed.querySelector('.voice-item__select').click();
             await delay(60);
             await click('.voice-picker__actions button', '确认选择');
             await wait(() => !find('.voice-picker'), `关闭 ${cardName} 音色选择器`);
@@ -788,8 +808,8 @@ if (!process.versions.electron) {
             );
           };
 
-          await bindBuiltinForCard('旁白', '许南川');
-          await bindBuiltinForCard('周远', '许南川');
+          await bindLicensedForCard('旁白', '清冷女声');
+          await bindLicensedForCard('周远', '清冷女声');
 
           await click('.role-review__header-actions button', '添加角色');
           const addRoleDialog = await wait(() => findDialog('添加角色'), '打开首集添加角色弹窗');
@@ -808,6 +828,9 @@ if (!process.versions.electron) {
           assertNoDevJargon('5步准备页');
           await shot('02-studio-progress-1366x768.png');
           await fetch('/__test/release-ep1', { method: 'POST' });
+          await wait(() => find('.prepare__status','草稿') && find('.prepare__speaker'), '首段还在流式生成时就有可读摘录');
+          assertOk(find('.prepare__track').getAttribute('aria-valuenow') === '0','未校验草稿误计为已验收');
+          assertOk(!find('.prepare__detail').innerText.includes('speakerType'), '不可展示原始 JSON');
 
           await wait(() => find('.episode-stage') && list('.episode-stage__line').length === 5, '第 1 集准备完成进入导演台');
           assertNoDevJargon('第1集导演台');
@@ -817,7 +840,7 @@ if (!process.versions.electron) {
           assertOk(Boolean(find('.episode-stage__soundscape', '旧宅木地板细微回响')), '应展示随段合成提示');
           assertOk(Boolean(find('.episode-stage__sound', '旧挂钟敲响')), '应展示已匹配本地音效');
           assertOk(Boolean(find('.episode-stage__sound button[aria-label*="旧挂钟敲响"]')), '已匹配音效应可试听');
-          assertOk(Boolean(find('.episode-stage__sound', '木门轻响') && find('.episode-stage__sound', '待匹配')), '未匹配音效标注待匹配');
+          assertOk(Boolean(find('.episode-stage__sound', '木门轻响') && find('.episode-stage__sound', 'AI 生成') && find('.episode-stage__sound','移除音效')), '未匹配音效标注待匹配');
           assertOk(Boolean(find('.episode-stage__music', '雨夜悬疑弦乐')), '应展示配乐条');
 
           const noticeText = find('.episode-stage__notice')?.innerText || '';
@@ -866,7 +889,7 @@ if (!process.versions.electron) {
           await wait(
             () =>
               document.querySelector('article[data-line="3"]')?.innerText.includes('可配音') &&
-              !find('.episode-stage__notice')?.innerText.includes('未选音色'),
+              !find('.episode-stage__notice:not(.episode-stage__cue-nav)')?.innerText.includes('未选音色'),
             '林夏绑声后 L04 立刻变可配音且未选音色清零'
           );
           assertOk(
@@ -891,6 +914,7 @@ if (!process.versions.electron) {
           );
 
           // 在 L05 点「确认说话人」归属给周远 -> 待处理清零、顶部问题条收起
+          await wait(() => find('.base-page-header button','生成配音')?.disabled === false,'演播指导保存完毕');
           find('article[data-line="4"] button', '确认说话人').click();
           const speakerPop = await wait(
             () => document.querySelector('.line-editor--speaker:popover-open'),
@@ -899,21 +923,22 @@ if (!process.versions.electron) {
           [...speakerPop.querySelectorAll('.line-editor__option')].find((el) => el.innerText.includes('周远')).click();
           await wait(
             () =>
-              !find('.episode-stage__notice') &&
+              !find('.episode-stage__notice:not(.episode-stage__cue-nav)') &&
               document.querySelector('article[data-line="4"]')?.classList.contains('episode-stage__line--ready') &&
               document.querySelector('article[data-line="4"]')?.innerText.includes('周远'),
             'L05 归属周远后全部待处理清零、问题条收起'
           );
 
-          // 再次点击「生成配音」：未出场且未选音色的「门房老吴」不阻塞，进入 S7.6 真实「确认制作范围」弹窗且语音请求恒为 0
+          // 再次点击「生成配音」：未出场且未选音色的「门房老吴」不阻塞，进入 S7.6 真实「确认整集配音范围」弹窗且语音请求恒为 0
+          await wait(() => find('.base-page-header button','生成配音')?.disabled === false,'说话人保存完毕');
           await click('.base-page-header button', '生成配音');
           const produceDlg = await wait(
-            () => visible('.base-dialog').find((el) => el.innerText.includes('确认制作范围')),
-            '全部出场角色就绪后进入确认制作范围弹窗（未出场门房老吴不阻塞）'
+            () => visible('.base-dialog').find((el) => el.innerText.includes('确认整集配音范围')),
+            '全部出场角色就绪后进入确认整集配音范围弹窗（未出场门房老吴不阻塞）'
           );
           assertOk(!produceDlg.innerText.includes('门房老吴'), '未出场角色门房老吴不应出现在配音前拦截中');
-          [...produceDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '关闭').click();
-          await wait(() => !visible('.base-dialog').some((el) => el.innerText.includes('确认制作范围')), '关闭确认制作范围弹窗');
+          [...produceDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '取消').click();
+          await wait(() => !visible('.base-dialog').some((el) => el.innerText.includes('确认整集配音范围')), '关闭确认整集配音范围弹窗');
           c = await counters();
           assertOk(c.voicePosts === 0 && c.voiceDownloads === 0, '复检与确认弹窗拦截后语音请求依然恒为 0');
 
@@ -1051,7 +1076,7 @@ if (!process.versions.electron) {
           () => find('.episode-stage') && list('.episode-stage__line').length === 5 && document.body.innerText.includes('午夜敲门'),
           '重启后打开第 1 集直接恢复剧本'
         );
-        assertOk(!find('.episode-stage__notice'), '重启后第 1 集全部台词保持就绪无待处理');
+        assertOk(!find('.episode-stage__notice:not(.episode-stage__cue-nav)'), '重启后第 1 集全部台词保持就绪无待处理');
         assertOk(
           document.querySelector('article[data-line="1"]')?.innerText.includes('压低声音，带着一丝迟疑看向楼梯口'),
           '重启后 L02 自定义演播指导持久化完整'

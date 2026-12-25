@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DraftCastCharacter } from '@foleystage/shared';
-import { RESERVED_NARRATOR_NAME, WorkError, ensureBuiltinVoiceRegisteredInTx, rootOf } from '@/core/works';
+import { RESERVED_NARRATOR_NAME, WorkError, assertBindableVoice, rootOf } from '@/core/works';
 
 const safeWorkDir = (workRoot: string, workId: string): string => {
   if (!workId || workId.includes('..') || /[\\/:*?"<>|]/.test(workId)) {
@@ -67,12 +67,6 @@ export const removeWorkBookMdCopy = async (workRoot: string, workId: string): Pr
   }
 };
 
-const isVoiceValidForCharacter = (db: DatabaseSync, voiceId: string): boolean => {
-  ensureBuiltinVoiceRegisteredInTx(db, voiceId);
-  const row = db.prepare('SELECT id, archived_at FROM voices WHERE id = ?').get(voiceId);
-  return Boolean(row && row.archived_at === null);
-};
-
 /**
  * 在已有事务内应用已确认的角色与音色草稿（绝不新增第二位旁白，按姓名/ID 增量合并，保留既有角色）。
  */
@@ -91,14 +85,23 @@ export const applyDraftCastInTx = (
   const existingByName = new Map(existingChars.map((c) => [c.name, c.id]));
 
   for (const role of cast) {
+    const saveAdvice=(id:string)=>{
+      if(role.voiceAdvice) db.prepare(`INSERT INTO character_voice_advice(work_id,character_id,prompt,preview,used_outline)
+        VALUES(?,?,?,?,?) ON CONFLICT(work_id,character_id) DO NOTHING`)
+        .run(workId,id,role.voiceAdvice.prompt,role.voiceAdvice.preview,Number(role.voiceAdvice.usedOutline));
+    };
     const aliases = [...new Set((role.aliases ?? []).map((a) => a.trim()).filter(Boolean))];
-    const voiceId = role.voiceId && isVoiceValidForCharacter(db, role.voiceId) ? role.voiceId : null;
+    const voiceId = role.voiceId || null;
+    if (voiceId) assertBindableVoice(db, voiceId);
 
     if (role.roleType === 'narrator' || role.id === 'narrator') {
       db.prepare(
         `UPDATE characters SET name = ?, story_profile = coalesce(?, story_profile), voice_id = coalesce(?, voice_id)
          WHERE work_id = ? AND id = 'narrator'`
       ).run(role.name.trim() || '旁白', role.storyProfile.trim() || null, voiceId, workId);
+      db.prepare("UPDATE characters SET gender=coalesce(gender,?),age_band=coalesce(age_band,?) WHERE work_id=? AND id='narrator'")
+        .run(role.gender??null,role.ageBand??null,workId);
+      saveAdvice('narrator');
       if (aliases.length > 0) {
         db.prepare("DELETE FROM character_aliases WHERE work_id = ? AND character_id = 'narrator'").run(workId);
         const insAlias = db.prepare(
@@ -119,6 +122,7 @@ export const applyDraftCastInTx = (
       (role.id && existingById.has(role.id) ? role.id : undefined) ?? existingByName.get(cleanName);
 
     if (matchedId) {
+      saveAdvice(matchedId);
       db.prepare(
         `UPDATE characters
          SET name = ?, role_type = ?, story_profile = coalesce(?, story_profile),
@@ -157,6 +161,7 @@ export const applyDraftCastInTx = (
         role.evidence?.trim() || null,
         voiceId
       );
+      saveAdvice(newCharId);
       existingById.add(newCharId);
       existingByName.set(cleanName, newCharId);
       if (aliases.length > 0) {

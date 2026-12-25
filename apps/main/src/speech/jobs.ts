@@ -80,7 +80,12 @@ export const publicJob = (row: SpeechRow): SpeechJob => {
     estimatedMicros: row.estimated_micros,
     actualMicros: row.actual_micros,
     usage: receipt.usage ?? {},
-    reason: receipt.reason ?? null,
+    reason:
+      row.kind === 'sfx' &&
+      row.state === 'received' &&
+      (!receipt.sealed || (receipt.expires && receipt.expires * 1000 <= Date.now()))
+        ? 'DOWNLOAD_EXPIRED'
+        : (receipt.reason ?? null),
   };
 };
 
@@ -141,6 +146,7 @@ export class SpeechLedger {
         `SELECT * FROM generation_jobs WHERE workspace_id=? AND model=? AND kind=?
    AND (input_hash=? OR (kind='sfx' AND json_extract(manifest_json,'$.requestHash')=?))
    AND state IN ('sending','received','unknown','ready')
+   AND NOT EXISTS(SELECT 1 FROM voices v JOIN voice_cloud_deletions d ON d.voice_id=v.id WHERE v.job_id=generation_jobs.id)
    ORDER BY state='sending' DESC,rowid DESC LIMIT 1`
       )
       .get(this.settings().workspace, kind === 'sfx' ? NEXT : PLUS, kind, digest, digest);

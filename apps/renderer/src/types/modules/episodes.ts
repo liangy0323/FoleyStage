@@ -1,3 +1,4 @@
+import type { SpeechJob } from '@foleystage/shared';
 import type { ComputedRef, Ref } from 'vue';
 import type {
   BatchAssignSpeakerInput,
@@ -160,6 +161,8 @@ export interface RoleReviewCandidate {
  * 导演台 5 步准备进度视图状态
  */
 export interface StudioPrepareViewState {
+  draft?: { speaker: string; excerpt: string; count: number };
+  updatedAt?: number;
   operationId: string;
   attempt: number;
   stepIndex: number;
@@ -177,7 +180,7 @@ export interface StudioIssueGroup {
   kind: EpisodeIssueKind;
   label: string;
   count: number;
-  unit: '句' | '人';
+  unit: '句' | '人' | '段';
   first: number;
 }
 
@@ -218,6 +221,9 @@ export interface MixDialogSavePayload {
 /**
  * 单段试制弹框当前状态
  */
+type EffectInput = { kind: 'sfx'; prompt: string; seconds: number };
+export type StudioEffectEntry = { cue: EpisodeSoundCue; input: EffectInput; job: SpeechJob; retryJobId?: string };
+
 export interface StudioTrialState {
   segment: SegmentHeadView;
   forceRerecord: boolean;
@@ -271,6 +277,23 @@ export interface UseEpisodeStudioReturn {
   segmentHeads: ComputedRef<Map<number, SegmentHeadView>>;
   soundSummary: ComputedRef<{ effects: number; segments: number }>;
   cuesByLineIndex: ComputedRef<Map<number, EpisodeSoundCue[]>>;
+  pendingSounds: ComputedRef<EpisodeSoundCue[]>;
+  pendingEffects: ComputedRef<EpisodeSoundCue[]>;
+  scheduledEffects: ComputedRef<EpisodeSoundCue[]>;
+  focusedCueId: Ref<string>;
+  cuePosition: ComputedRef<number>;
+  focusSound: (step: number) => void;
+  setSoundChoice: (cues: EpisodeSoundCue[], remove?: boolean) => Promise<void>;
+  goToSounds: () => Promise<void>;
+  effectBatch: Ref<{
+    count: number;
+    requests: number;
+    message: string;
+    running: boolean;
+    retries: number;
+    task: string;
+  }>;
+  stopEffects: () => void;
   cueEndIndex: (cue: EpisodeSoundCue) => number;
   currentSceneIndex: ComputedRef<number>;
   currentSceneNotes: ComputedRef<string[]>;
@@ -290,7 +313,7 @@ export interface UseEpisodeStudioReturn {
   directorDraft: Ref<string>;
   directorMessages: ComputedRef<EpisodeDirectorMessage[]>;
   directorBusy: Ref<boolean>;
-  directorPhase: Ref<'' | 'thinking' | 'streaming'>;
+  directorPhase: Ref<'' | 'thinking' | 'streaming' | 'validating'>;
   directorProposal: Ref<DirectorProposal | null>;
   proposalIsStale: ComputedRef<boolean>;
   proposalRangeLabel: ComputedRef<string>;
@@ -332,6 +355,7 @@ export interface UseEpisodeStudioReturn {
   handleConfirmProduce: (approveCost: boolean, consentToUpload: boolean) => Promise<void>;
   handleToggleMixPlay: () => Promise<void>;
   handleSeekMix: (seconds: number) => void;
+  handleRecovery: (action: 'restore' | 'download' | 'acknowledge', requestId?: string) => Promise<void>;
   handleSelectMixVersion: (mixRev: number) => void;
   handleExportCompleted: (detail: EpisodeStudioDetail) => Promise<void>;
   handleStopPrepare: () => Promise<void>;
@@ -347,7 +371,7 @@ export interface UseEpisodeStudioReturn {
   closeMixEditor: () => void;
   handleSaveMixCue: (payload: MixDialogSavePayload) => Promise<void>;
   handleRemoveMixCue: () => Promise<void>;
-  handleToggleSegmentBreak: () => Promise<void>;
+  handleToggleSegmentBreak: (fitLimits?: boolean) => Promise<void>;
   openSceneSoundDialog: (seg: SegmentHeadView) => void;
   handleSaveSceneSound: () => Promise<void>;
   openSegmentTrial: (seg: SegmentHeadView, forceRerecord?: boolean) => Promise<void>;

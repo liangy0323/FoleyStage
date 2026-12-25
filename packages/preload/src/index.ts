@@ -23,6 +23,11 @@ const syncCloseSubscription = (): void => {
  * 仅桥接约定好的操作，订阅回调不向页面传递原始事件或发送方。
  */
 const bridge: IpcBridge = {
+  onTaskStatus(listener){
+    const handler=(_event:Electron.IpcRendererEvent,id:string,message:string)=>listener(id,message);
+    ipcRenderer.on(IPC_CHANNELS.TASK_STATUS,handler);
+    return ()=>ipcRenderer.off(IPC_CHANNELS.TASK_STATUS,handler);
+  },
   library: {
     audio: (id) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_AUDIO, id),
     voices: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_VOICES),
@@ -113,11 +118,11 @@ const bridge: IpcBridge = {
         ipcRenderer.off(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, handler);
       };
     },
+    recover: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_RECOVER, input),
     readMixAudio: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_MIX_AUDIO, input),
     exportMix: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_EXPORT_MIX, input),
   },
   speech: {
-    builtins: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_BUILTINS, ...args),
     plan: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_PLAN, ...args),
     confirm: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_CONFIRM, ...args),
     cancel: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_CANCEL, ...args),

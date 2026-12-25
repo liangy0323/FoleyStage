@@ -18,6 +18,7 @@
       v-model:busy="assistantBusy"
       v-model:has-suggestion="hasSuggestion"
       :work-id="props.novelId"
+      :role-draft="props.roleDraft"
       :character-id="props.characterId"
       :name="props.characterName || label"
       :work="props.novelTitle"
@@ -30,7 +31,7 @@
         <base-icon icon="Users" :size="15" aria-hidden="true" />
         <span>
           正在为<strong>《{{ props.novelTitle || '当前作品' }}》· {{ props.characterName }}</strong>
-          设计专属声线，保存后将同步入库「我的音色」并自动建立绑定关系。
+          设计专属声线。{{ props.adviceSource ? props.adviceSource + '，可调整。' : '' }}保存后加入「我的音色」并绑定。
         </span>
       </div>
 
@@ -51,6 +52,7 @@
           <span class="voice-design-form__label">声线性别</span>
           <base-select
             v-model="gender"
+            placeholder="未指定"
             size="sm"
             :disabled="isSaving || isGeneratingTrial"
             :options="genderOptions"
@@ -62,6 +64,7 @@
           <span class="voice-design-form__label">年龄段</span>
           <base-select
             v-model="ageGroup"
+            placeholder="未指定"
             size="sm"
             :disabled="isSaving || isGeneratingTrial"
             :options="ageOptions"
@@ -140,13 +143,9 @@
         </template>
       </div>
 
-      <!-- 仅在「生成并保存」执行时覆盖表单范围，不遮挡弹窗页脚或整个应用窗口。 -->
-      <base-crystal-loading
-        v-if="isGeneratingForSave"
-        background-color="color-mix(in srgb, var(--bg-panel) 88%, transparent)"
-        :canvas-size="220"
-        label="正在生成并保存音色…"
-      />
+      <div v-if="isGeneratingTrial || isSaving">
+        <task-time :task-id="jobId" :fallback="isSaving && !isGeneratingForSave?'正在保存音色':'正在核对生成条件'" />
+      </div>
     </div>
 
     <template #footer="{ close }">
@@ -195,6 +194,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import { toast, useAudioPlayer } from '@/composables';
 import { CancelledSpeech, speechError } from '@/services/modules/desktop-voice';
 import { useAppStore, useSettingsStore, useVoiceLibraryStore } from '@/stores';
@@ -215,6 +215,7 @@ const isOpen = defineModel<boolean>({ default: false });
  * 父组件传入的预填人设与预留角色绑定上下文
  */
 interface Props {
+  roleDraft?: {workId?:string;title:string;profile:string;evidence:string;outline:string};
   /**
    * 预填音色名称
    */
@@ -233,12 +234,13 @@ interface Props {
   /**
    * 预填声线性别
    */
-  initialGender?: CharacterGender;
+  adviceSource?: string;
+  initialGender?: CharacterGender | null;
 
   /**
    * 预填声线年龄段
    */
-  initialAgeGroup?: CharacterAgeGroup;
+  initialAgeGroup?: CharacterAgeGroup | null;
 
   /**
    * 预留关联作品标识
@@ -309,10 +311,11 @@ const trialTrackId = 'voice-design-trial-preview';
 const label = ref('');
 const prompt = ref('');
 const previewText = ref('');
-const gender = ref<CharacterGender>('female');
-const ageGroup = ref<CharacterAgeGroup>('young');
+const gender = ref<CharacterGender|null>('female');
+const ageGroup = ref<CharacterAgeGroup|null>('young');
 const hasError = ref(false);
 const errorMessage = ref('');
+const jobId=ref('');
 const isGeneratingTrial = ref(false);
 const trialResult = shallowRef<VoiceTrialResult | null>(null);
 const isSaving = ref(false);
@@ -385,6 +388,7 @@ const validateForm = (): string | null => {
   if (promptLen < 1 || promptLen > maxPromptChars) {
     return '请填写 1 至 500 字的声音描述';
   }
+  if(!gender.value || !ageGroup.value) return '请确认声线性别和听感年龄';
   const previewLen = [...previewText.value.trim()].length;
   if (previewLen < minPreviewChars || previewLen > maxPreviewChars) {
     return '请填写 15 至 200 字的试镜台词';
@@ -423,10 +427,11 @@ const handleGenerateTrial = async (): Promise<void> => {
 
   try {
     const result = await voiceStore.generateDesignTrial({
+        onJob:id=>{jobId.value=id;},
       prompt: prompt.value.trim(),
       previewText: previewText.value.trim(),
-      gender: gender.value,
-      ageGroup: ageGroup.value,
+      gender: gender.value!,
+      ageGroup: ageGroup.value!,
     });
     if (seq !== trialSeq) {
       revokeTrialUrl(result);
@@ -474,21 +479,24 @@ const handleSave = async (): Promise<void> => {
     let resolvedTrial = existingTrial;
     if (!resolvedTrial) {
       resolvedTrial = await voiceStore.generateDesignTrial({
+        onJob:id=>{jobId.value=id;},
         prompt: prompt.value.trim(),
         previewText: previewText.value.trim(),
-        gender: gender.value,
-        ageGroup: ageGroup.value,
+        gender: gender.value!,
+        ageGroup: ageGroup.value!,
       });
     }
 
     trialResult.value = resolvedTrial;
+    isGeneratingForSave.value=false;
+    jobId.value='';
     const created = await voiceStore.createDesignedVoice({
       jobId: resolvedTrial.jobId,
       label: label.value.trim(),
       prompt: prompt.value.trim(),
       previewText: previewText.value.trim(),
-      gender: gender.value,
-      ageGroup: ageGroup.value,
+      gender: gender.value!,
+      ageGroup: ageGroup.value!,
       remoteVoiceId: resolvedTrial.remoteVoiceId,
       previewAudioUrl: resolvedTrial.previewAudioUrl,
       previewDurationSec: resolvedTrial.previewDurationSec,
@@ -535,7 +543,7 @@ watch(
     if (!open) return;
     label.value = props.initialLabel || (props.characterName ? `${props.characterName} · 定制声线` : '');
     prompt.value = props.initialPrompt || '';
-    previewText.value = props.initialPreviewText || DEFAULT_PREVIEW_TEXT;
+    previewText.value = props.initialPreviewText || (props.characterName ? '' : DEFAULT_PREVIEW_TEXT);
     gender.value = props.initialGender;
     ageGroup.value = props.initialAgeGroup;
   },

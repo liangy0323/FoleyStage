@@ -83,11 +83,17 @@ if (!process.versions.electron) {
       let downloads = 0;
 
       qwenTransport.post = async (_config, action, body) => {
+        if(body.input.action==='delete_voice'){
+          assert.equal(phase,'restart-and-voice-delete');
+          assert.equal(_config.workspaceId,'ws-s72');
+          assert.match(body.input.voice_id,/^remote-/);
+          return {status:200,body:{request_id:'del',output:{}}};
+        }
         posts += 1;
         assert.equal(phase, 'cast-and-bind', '重启阶段不应发起任何云端请求');
         assert.equal(action, 'customization');
         assert.equal(body.input.voice_prompt, '语速偏慢，尾音微沉，像在雨夜炉边娓娓道来');
-        assert.equal(body.input.preview_text, '欢迎收听《停摆的钟》。故事，就从这里开始。');
+        assert.equal(body.input.preview_text, '旧钟停下的时候，窗外的雨声也跟着停了。');
         return {
           status: 200,
           body: {
@@ -119,19 +125,20 @@ if (!process.versions.electron) {
           },
         });
         const sampleAssetId = await storeAudio(db, root, 'voices', wavBytes, 'wav');
-        const voiceId = randomUUID();
-        db.exec(`
-          INSERT INTO generation_jobs(id, kind, workspace_id, model, input_hash, manifest_json, result_asset_id, receipt_json, created_at, expires_at)
-            VALUES ('job-s72-seed', 'design', 'ws-s72', '${PLUS}', 'hash-s72-seed', '{"schemaVersion":1}', '${sampleAssetId}', '{"durationMs":1000}', 1, unixepoch()*1000+60000);
-          UPDATE generation_jobs SET approved_at = 2, state = 'sending' WHERE id = 'job-s72-seed';
-          UPDATE generation_jobs SET state = 'received', provider_request_id = 'req-s72-seed' WHERE id = 'job-s72-seed';
-          UPDATE generation_jobs SET state = 'ready', remote_id = 'remote-s72-seed' WHERE id = 'job-s72-seed';
-        `);
-        db.prepare(
-          `INSERT INTO voices(id, kind, name, model, remote_id, version, workspace_id, job_id, gender, age_band, style, original_prompt, preview_text, sample_asset_id, created_at)
-           VALUES (?, 'designed', '清冷女声', ?, 'remote-s72-seed', '1', 'ws-s72', 'job-s72-seed', 'female', 'young', '清冷克制、理性沉着', '清冷克制，语速平稳，适合理性角色', '门外响了两下，屋里忽然安静下来。', ?, 5000)`
-        ).run(voiceId, PLUS, sampleAssetId);
-
+        for (const [label, sex] of [['清冷女声', 'female'], ['沉稳男声', 'male']]) {
+          const voiceId = randomUUID();
+          db.exec(`
+            INSERT INTO generation_jobs(id, kind, workspace_id, model, input_hash, manifest_json, result_asset_id, receipt_json, created_at, expires_at)
+              VALUES ('job-${voiceId}', 'design', 'ws-s72', '${PLUS}', 'hash-${voiceId}', '{"schemaVersion":1}', '${sampleAssetId}', '{"durationMs":1000}', 1, unixepoch()*1000+60000);
+            UPDATE generation_jobs SET approved_at = 2, state = 'sending' WHERE id = 'job-${voiceId}';
+            UPDATE generation_jobs SET state = 'received', provider_request_id = 'req-${voiceId}' WHERE id = 'job-${voiceId}';
+            UPDATE generation_jobs SET state = 'ready', remote_id = 'remote-${voiceId}' WHERE id = 'job-${voiceId}';
+          `);
+          db.prepare(
+            `INSERT INTO voices(id, kind, name, model, remote_id, version, workspace_id, job_id, gender, age_band, style, original_prompt, preview_text, sample_asset_id, created_at)
+             VALUES (?, 'designed', ?, ?, 'remote-${voiceId}', '1', 'ws-s72', 'job-${voiceId}', ?, 'young', '清冷克制、理性沉着', '清冷克制，语速平稳，适合理性角色', '门外响了两下，屋里忽然安静下来。', ?, 5000)`
+          ).run(voiceId, label, PLUS, sex, sampleAssetId);
+        }
         const worksService = createWorksService(db);
         await worksService.create({ title: '停摆的钟', author: '幕声', synopsis: '旧宅雨夜钟声骤响' });
         await worksService.create({ title: '夜雨茶馆', author: '林青', synopsis: '江南雨夜茶馆旧账' });
@@ -287,7 +294,7 @@ if (!process.versions.electron) {
         if (mode === 'cast-and-bind') {
           await click('.startup-check__actions button', '跳过');
           await wait(() => !find('.startup-check'), '关闭启动检测');
-          await wait(() => statDramaCount() === 2 && statVoiceCount() === 1, '初始已有 2 部作品和 1 个个人音色');
+          await wait(() => statDramaCount() === 2 && statVoiceCount() === 2, '初始已有 2 部作品和 2 个个人音色');
 
           // 进入有声剧列表 -> 打开《停摆的钟》作品空间
           await click('.app-sidebar__item', '有声剧');
@@ -383,22 +390,22 @@ if (!process.versions.electron) {
           );
           assertOk(!linCard().innerText.includes('设计音色'), '已选音色后隐藏设计音色入口，保留更换入口');
 
-          // 周远：打开音色选择器 -> 切到内置声音 -> 双击「许南川」完成绑定并卡片直听
+          // 周远：打开音色选择器 -> 使用个人音色 -> 双击「沉稳男声」完成绑定并卡片直听
           const zhouCard = () => find('.role-card', '周远');
           zhouCard().querySelector('button[aria-label="周远选择音色"]').click();
-          await wait(() => find('.voice-picker__tab', '内置声音'), '打开周远音色选择器');
-          await click('.voice-picker__tab', '内置声音');
-          await wait(() => find('.voice-item', '许南川'), '内置声音列表展示许南川');
-          find('.voice-item', '许南川')
+          await wait(() => find('.voice-picker__tab', '我的音色'), '打开周远音色选择器');
+          assertOk(!find('.voice-picker__tab', '内置声音'), '选角不应展示内置声音');
+          await wait(() => find('.voice-item', '沉稳男声'), '个人音色列表展示沉稳男声');
+          find('.voice-item', '沉稳男声')
             .querySelector('.voice-item__select')
             .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-          await wait(() => !find('.voice-picker'), '双击内置声音直接确认绑定');
+          await wait(() => !find('.voice-picker'), '双击个人音色直接确认绑定');
           await wait(
-            () => Boolean(zhouCard().querySelector('.role-card__voice.has-voice')?.innerText.includes('许南川')),
-            '周远绑定许南川成功'
+            () => Boolean(zhouCard().querySelector('.role-card__voice.has-voice')?.innerText.includes('沉稳男声')),
+            '周远绑定沉稳男声成功'
           );
           zhouCard().querySelector('.role-card__voice.has-voice').click();
-          await wait(() => Boolean(find('.global-audio-player', '许南川')), '卡片上可直接试听内置声音');
+          await wait(() => Boolean(find('.global-audio-player', '沉稳男声')), '卡片上可直接试听个人音色');
           document.querySelector('.global-audio-player .audio-actions button:last-child')?.click();
           await delay(100);
 
@@ -415,8 +422,8 @@ if (!process.versions.electron) {
             '旁白设计音色应预填本剧旁白风格'
           );
           assertOk(
-            designDialog.querySelector('#voice-design-preview')?.value === '欢迎收听《停摆的钟》。故事，就从这里开始。',
-            '旁白设计音色应预填标准开场白试镜台词'
+            designDialog.querySelector('#voice-design-preview')?.value === '',
+            '无原稿时不应自动填入无关试镜台词'
           );
           // 先点取消 -> 确认零云端请求、旁白仍未绑定
           [...designDialog.querySelectorAll('button')].find((b) => b.innerText.trim() === '取消').click();
@@ -427,6 +434,17 @@ if (!process.versions.electron) {
           // 再次打开并确认保存并绑定角色（走本地隔离 mock，无真实云端扣费）
           narratorCard().querySelector('button[aria-label="旧宅说书人设计音色"]').click();
           await wait(() => findDialog('为「旧宅说书人」设计专属声音'), '再次打开设计音色弹窗');
+          const form=findDialog('为「旧宅说书人」设计专属声音');
+          const preview=form.querySelector('#voice-design-preview');
+          preview.value='旧钟停下的时候，窗外的雨声也跟着停了。';
+          preview.dispatchEvent(new Event('input',{bubbles:true}));
+          for(const [idx,selector] of [...form.querySelectorAll('.voice-design-form__row [role="combobox"]')].entries()){
+            selector.click();
+            const option=await wait(()=>find('.base-select-dropdown__option', idx===0?'男声':'中年'),'可指定旁白声线');
+            option.click();
+            await wait(()=>selector.innerText.includes(idx===0?'男声':'中年'),'声线选择生效');
+            await delay(220);
+          }
           await shot('05-design-voice-1366x768.png');
           await click('.voice-design-form__footer button', '保存并绑定角色');
           await wait(() => find('.base-confirm', '确认创建千问音色'), '弹出付费二次确认框');
@@ -502,7 +520,7 @@ if (!process.versions.electron) {
         }
 
         // Phase 2: 完全退出重启后验证持久化 + 在音色设计查看跨剧绑定、取消删除、确认删除自动解绑
-        await wait(() => statDramaCount() === 2 && statVoiceCount() === 2, '重启后恢复 2 部剧和 2 个个人音色');
+        await wait(() => statDramaCount() === 2 && statVoiceCount() === 3, '重启后恢复 2 部剧和 3 个个人音色');
 
         // 校验停摆的钟角色与绑定重启保留
         await click('.app-sidebar__item', '有声剧');
@@ -514,7 +532,7 @@ if (!process.versions.electron) {
         assertOk(
           find('.role-card', '旧宅说书人')?.innerText.includes('停摆的钟 · 旧宅说书人') &&
             find('.role-card', '林夏')?.innerText.includes('清冷女声') &&
-            find('.role-card', '周远')?.innerText.includes('许南川'),
+            find('.role-card', '周远')?.innerText.includes('沉稳男声'),
           '重启后 3 位角色的音色绑定未完整恢复'
         );
         assertOk(
@@ -571,7 +589,7 @@ if (!process.versions.electron) {
 
         // 核对工作台音色总数同步回落为 1，作品总数不变
         await click('.app-sidebar__brand');
-        await wait(() => statVoiceCount() === 1 && statDramaCount() === 2, '工作台音色总数同步减 1 且作品数不变');
+        await wait(() => statVoiceCount() === 2 && statDramaCount() === 2, '工作台音色总数同步减 1 且作品数不变');
 
         // 回到《停摆的钟》与《夜雨茶馆》核对：林夏与夜雨茶馆旁白已自动解绑，其余角色音色不变
         await click('.app-sidebar__item', '有声剧');
@@ -587,7 +605,7 @@ if (!process.versions.electron) {
         );
         assertOk(
           find('.role-card', '旧宅说书人')?.innerText.includes('停摆的钟 · 旧宅说书人') &&
-            find('.role-card', '周远')?.innerText.includes('许南川'),
+            find('.role-card', '周远')?.innerText.includes('沉稳男声'),
           '删除清冷女声不应影响其他角色的音色绑定'
         );
         findDialog('角色管理')?.querySelector('.base-dialog__close')?.click();
@@ -616,15 +634,15 @@ if (!process.versions.electron) {
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       if (phase === 'cast-and-bind') {
         assert.equal(posts, 1);
-        assert.equal(downloads, 1);
+        assert.equal(downloads, 0);
         assert.equal(db.prepare('SELECT count(*) AS n FROM characters').get().n, 4);
       } else {
         assert.equal(posts, 0);
         assert.equal(downloads, 0);
-        assert.equal(db.prepare('SELECT count(*) AS n FROM billing_records').get().n, 2);
+        assert.equal(db.prepare('SELECT count(*) AS n FROM billing_records').get().n, 3);
         assert.equal(
           db.prepare("SELECT count(*) AS n FROM voices WHERE archived_at IS NULL AND kind = 'designed'").get().n,
-          1
+          2
         );
       }
 

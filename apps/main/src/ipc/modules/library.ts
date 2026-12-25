@@ -6,8 +6,9 @@ import { getDatabase } from '@/core/database';
 import { createLibrary } from '@/core/library';
 import { handleRendererRequest } from '../renderer';
 
-export const registerLibraryHandlers = (): void => {
-  const library = createLibrary(getDatabase());
+import type { SettingsService } from '@/core/settings-service';
+export const registerLibraryHandlers = (settings: SettingsService): void => {
+  const library = createLibrary(getDatabase(), settings);
   const read = async <T>(fn: () => Promise<T>) => {
     try {
       return await fn();

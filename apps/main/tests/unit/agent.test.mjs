@@ -415,3 +415,25 @@ test('逐个预设经过本地代理发送讨论工具声明，响应前停止�
     assert.equal(failed.receipt.total, null);
   }
 });
+
+test('候选角色直接整理声线并多轮微调，过期正式角色仍拒绝',async t=>{
+ const {service,db,children}=fixture(t);
+ db.exec("UPDATE works SET outline_md='深海探险',book_rev=1 WHERE id='w'");
+ const {workId:_,...input}=request({kind:'voice_prompt',draft:'',preview:'',name:'角色甲',age:'青年',gender:'未指定'});
+ for(const draft of ['', '建议']){
+   const job=service.run({...input,operationId:randomUUID(),draft,roleDraft:{workId:'w',title:'本剧',profile:'谨慎',evidence:'放慢些',outline:''}},()=>{});
+   await tick();
+   const child=children.at(-1);
+   const context=JSON.parse(child.messages[0].context);
+   assert.equal(context.角色.profile,'谨慎');
+   assert.equal(context.角色.evidence,'放慢些');
+   assert.equal(context.故事档案,'深海探险');
+   assert.equal(context.当前描述,draft);
+   child.send(begin,receipt,complete);
+   assert.equal((await job).state,'succeeded');
+ }
+ assert.equal(db.prepare("select count(*) as n from characters where work_id='w'").get().n,1);
+ const gone=await service.run({...input,character:{workId:'w',id:'deleted'}},()=>{});
+ assert.equal(gone.state,'stale');
+ assert.equal(children.length,2);
+});

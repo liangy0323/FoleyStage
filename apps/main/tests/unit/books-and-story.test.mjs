@@ -156,6 +156,7 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   });
 
   const works = createWorksService(db, {
+    lookupBook: async (title, author) => title === '停摆的钟' && author === '幕声' ? {url:'https://openlibrary.org/works/OL1W',excerpt:'停摆的钟'} : null,
     settings,
     launchWorker: createInProcessWorkerLauncher(),
   });
@@ -171,12 +172,14 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   const hit = await works.researchBook({ operationId: randomUUID(), title: '停摆的钟', author: '幕声' });
   assert.equal(hit.ok, true);
   assert.equal(hit.found, true);
-  assert.deepEqual(Object.keys(capturedContexts[0]).sort(), ['author', 'title']);
+  assert.deepEqual(Object.keys(capturedContexts[0]).sort(), ['author', 'evidence', 'title']);
+  assert.match(hit.sourceNote, /openlibrary/);
 
   const miss = await works.researchBook({ operationId: randomUUID(), title: '无名孤本', author: '佚名' });
   assert.equal(miss.ok, true);
   assert.equal(miss.found, false);
   assert.equal(miss.outlineMd, '');
+  assert.equal(capturedContexts.length, 1);
 
   // 2. 192 项全选预建未开始剧集（含幂等 operationId 防连点、不点亮 activity）
   const parts192 = [];
@@ -336,11 +339,14 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
       receivedCastPayload = ctx;
       return {
         narratorStyle: '沉稳克制的古风奇幻叙事腔',
+        narratorVoice:{gender:'male',ageBand:'middle',prompt:'中年男声，胸腔共鸣饱满，尾音舒缓。',preview:'院子里只剩一声叹息，夜色慢慢沉了下来。'},
         candidates: [
           {
             name: '罗一凡',
             roleType: 'lead',
             storyProfile: '专注沉着，做事极有耐心',
+            prompt:'青年男声，中音区清亮，轻声咬字利落，尾音短收。',
+            preview:'雨露姐，你先别急，这一步快收尾了。',
             aliases: [],
             gender: 'male',
             ageBand: 'young',
@@ -427,11 +433,12 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
       { startOffset: splitIdx, endOffset: body.length, title: '第二章 坊间', excluded: false },
     ],
     cast: [
-      { name: '旁白', roleType: 'narrator', storyProfile: castRes.narratorStyle },
+      { name: '旁白', roleType: 'narrator', storyProfile: castRes.narratorStyle,...castRes.narrator },
       ...castRes.candidates.map((c) => ({
         name: c.name,
         roleType: c.roleType,
         storyProfile: c.storyProfile,
+        voiceAdvice:c.voiceAdvice,
         aliases: c.aliases,
       })),
     ],
@@ -445,6 +452,13 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
   const d2 = await episodes.get(imported.workId, ep2Id);
   const luoChar = d2.work.characters.find((c) => c.name === '罗一凡');
   assert.ok(luoChar);
+  assert.equal(luoChar.voiceAdvice.prompt, '青年男声，中音区清亮，轻声咬字利落，尾音短收。');
+  assert.equal(luoChar.voiceAdvice.usedOutline,true);
+  assert.notEqual(luoChar.voiceAdvice.prompt,luoChar.storyProfile);
+  const narrator=d2.work.characters.find(c=>c.roleType==='narrator');
+  assert.equal(narrator.gender,'male');
+  assert.equal(narrator.ageBand,'middle');
+  assert.equal(narrator.voiceAdvice.preview,castRes.narrator.voiceAdvice.preview);
   // 关键回归：叫“雨露姐”的那句归罗一凡，后续“那罗一凡依旧做着……”归旁白！
   assert.equal(d2.lines[0].characterId, luoChar.id);
   assert.equal(d2.lines[1].characterId, 'narrator');
@@ -479,4 +493,12 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
   assert.notEqual(await works.get(twinWork.id), null, '同名另一部作品必须完整保留');
   assert.equal(existsSync(externalExport), true, '外部导出文件必须完整保留');
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+it('查书只采信标题和作者都吻合、有摘要的公开书目，来源由书目编号生成', () => {
+  const {matchPublishedBook} = require('../../dist/core/book-search.js');
+  const item = {id:'ABC_1',volumeInfo:{title:'《旧钟》',authors:['小舟'],description:'深夜，一座无人居住的钟楼突然响起报时声。守门人决定走上楼梯一探究竟。'}};
+  assert.equal(matchPublishedBook({items:[item]},'旧钟','同名作者'),null);
+  assert.equal(matchPublishedBook({items:[item]},'旧钟','小舟').url,'https://books.google.com/books?id=ABC_1');
+  assert.equal(matchPublishedBook({items:[{...item,id:'../unexpected'}]},'旧钟','小舟'),null);
 });

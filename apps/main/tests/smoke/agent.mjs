@@ -155,15 +155,14 @@ if (!process.versions.electron) {
       console.log('Electron 隔离窗口、设置、预加载、执行进程、流式请求与中途停止验证通过');
       const speechResult = await win.webContents.executeJavaScript(
         '(' +
-          (async (directory) => {
+          (async (directory, sampleBase64) => {
             const { speech, settings } = window.electronAPI;
             await settings.apply({ type: 'preferences', patch: { workRoot: directory } });
             await settings.apply({
               type: 'saveSpeech',
               draft: { workspaceId: 'ws-test', apiKey: crypto.randomUUID(), proxyMode: 'direct', customProxyUrl: '' },
             });
-            const voices = await speech.builtins();
-            const audio = await speech.sample({ voiceId: voices[0].id });
+            const audio = Uint8Array.from(atob(sampleBase64), ch => ch.charCodeAt(0));
             const input = { kind: 'clone', fileName: 'sample.wav', normalize: true, audio, previewText: '你好。' };
             const quote = await speech.plan(input);
             const result = await speech.confirm({
@@ -180,7 +179,7 @@ if (!process.versions.electron) {
               profile: { gender: 'neutral', age: 'young', style: '' },
             });
             return [
-              voices.length,
+              'builtins' in speech,
               quote.needsConsent,
               result.state,
               sample.byteLength,
@@ -189,10 +188,10 @@ if (!process.versions.electron) {
             ];
           }).toString() +
           ')(' +
-          JSON.stringify(root) +
+          JSON.stringify(root) + ',' + JSON.stringify(bytes.toString('base64')) +
           ')'
       );
-      assert.deepEqual(speechResult, [4, true, 'ready', bytes.length, true, 2]);
+      assert.deepEqual(speechResult, [false, true, 'ready', bytes.length, true, 2]);
       assert.deepEqual(speechCalls, ['customization', 'SpeechSynthesizer']);
       console.log('Electron 千问语音桥、克隆授权、样音回放与显式保存验证通过');
       win.destroy();

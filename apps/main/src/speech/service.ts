@@ -1,4 +1,4 @@
-import { readPreview, cachePreview } from '@/core/local-maintenance';
+import { taskStatus } from '@/core/task-status';
 import { z } from 'zod';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SpeechInput, SpeechPlan, SpeechJob } from '@foleystage/shared';
@@ -6,7 +6,7 @@ import type { SecretCodec, SpeechConnection, SpeechTransport, SpeechRow, SpeechM
 import type { SettingsService } from '@/core/settings-service';
 import { resolveProxy } from '@/core/settings-validation';
 import { SpeechError, inspectClone, normalizeQwenWav, readAudio, storeAudio, waveInfo } from './files';
-import { builtinCatalog, generate, PLUS, qwenTransport, sampleUrl } from './qwen';
+import { generate, PLUS, qwenTransport } from './qwen';
 import {
   SpeechLedger,
   confirmSchema,
@@ -35,13 +35,6 @@ export class SpeechService {
   ) {
     this.ledger = new SpeechLedger(db);
   }
-  builtins() {
-    const catalog = builtinCatalog();
-    const insert = this.db.prepare(`INSERT INTO voices(id,kind,name,model,remote_id,version,gender,language,created_at)
-   VALUES(?,'builtin',?,?,?,'1',?,'zh',0) ON CONFLICT DO NOTHING`);
-    for (const item of catalog) insert.run(item.id, item.name, item.model, item.remoteId, item.gender);
-    return catalog;
-  }
   history() {
     return this.ledger.history();
   }
@@ -60,7 +53,9 @@ export class SpeechService {
   }
   private voice(id: string) {
     const row = this.db
-      .prepare('SELECT remote_id,workspace_id,model FROM voices WHERE id=? AND archived_at IS NULL')
+      .prepare(
+        'SELECT remote_id,workspace_id,model FROM voices WHERE id=? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions) AND archived_at IS NULL'
+      )
       .get(id);
     if (!row || row.model !== PLUS || (row.workspace_id && row.workspace_id !== this.ledger.settings().workspace))
       throw new SpeechError('音色不可用，请检查业务空间或重新选声。');
@@ -205,6 +200,11 @@ export class SpeechService {
     this.ledger.claim(row, receipt);
     let requestId: string | null = null;
     try {
+      taskStatus(
+        { clone: '正在复刻声音', audition: '正在合成试镜台词', design: '正在设计声线与样音', sfx: '正在生成音效' }[
+          input.kind
+        ]
+      );
       const reply = await generate(
         this.client,
         config,
@@ -235,6 +235,7 @@ export class SpeechService {
       if (reply.remoteId) {
         if (row.kind === 'design' && reply.wav) {
           try {
+            taskStatus('已收到样音，正在校验并保存');
             const wav = normalizeQwenWav(reply.wav);
             receipt.durationMs = Math.round(waveInfo(wav).seconds * 1000);
             const asset = await storeAudio(this.db, this.ledger.settings().root, 'voices/' + row.id, wav);
@@ -296,6 +297,7 @@ export class SpeechService {
     try {
       const url = await this.codec.decrypt(Buffer.from(receipt.sealed, 'base64'));
       reason = 'DOWNLOAD';
+      taskStatus('正在下载音频');
       const bytes = await this.client.download(
         url,
         this.proxy(),
@@ -305,6 +307,7 @@ export class SpeechService {
       reason = 'INVALID_WAV';
       const data = normalizeQwenWav(bytes, row.kind === 'sfx' ? receipt.usage?.duration : undefined);
       const { seconds, wave } = waveInfo(data, row.kind === 'sfx');
+      taskStatus('正在保存音频');
       reason = 'AUDIO_STORAGE';
       const durationMs = Math.round(seconds * 1000);
       const asset = await storeAudio(
@@ -331,22 +334,13 @@ export class SpeechService {
       return readAudio(this.db, root, row.result_asset_id);
     }
     const row = this.db
-      .prepare('SELECT kind,sample_asset_id FROM voices WHERE id=? AND archived_at IS NULL')
+      .prepare(
+        "SELECT sample_asset_id FROM voices WHERE id=? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions) AND archived_at IS NULL AND kind IN ('designed', 'cloned')"
+      )
       .get(target.voiceId);
     if (!row) throw new SpeechError('音色已移除。');
-    if (row.sample_asset_id) return readAudio(this.db, root, String(row.sample_asset_id));
-    if (row.kind !== 'builtin') throw new SpeechError('未找到本地样音。');
-    try {
-      const cached = await readPreview(root, target.voiceId);
-      waveInfo(cached);
-      return cached;
-    } catch {
-      // 缓存缺失或损坏时只下载官方试听，不合成。
-    }
-    const data = await this.client.download(sampleUrl(target.voiceId), this.proxy(), AbortSignal.timeout(12000));
-    waveInfo(data);
-    await cachePreview(root, target.voiceId, data).catch(() => undefined);
-    return data;
+    if (!row.sample_asset_id) throw new SpeechError('未找到本地样音。');
+    return readAudio(this.db, root, String(row.sample_asset_id));
   }
   /** 只读取已完成的本地音效，下载不触发恢复、重新生成或入库。 */
   async sfxDownload(raw: unknown) {

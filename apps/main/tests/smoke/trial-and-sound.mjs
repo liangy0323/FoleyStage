@@ -4,6 +4,7 @@
  * 移除与撤销）及单段试制（内置无上传权提前拦截、更换个人授权音色、预览与取消零请求、双授权确认试制、
  * 本段回听及退出重启后位置与录音完整留存）。全程使用隔离目录与本地替身，零真扣费。
  */
+import { seedLegacyVoice } from '../legacy-voice.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -338,7 +339,8 @@ if (!process.versions.electron) {
         const w2 = await works.saveCharacter({ workId: work.id, name: '周远', roleType: 'supporting' });
         const zhouId = w2.characters.find((c) => c.name === '周远').id;
         // 故意先给周远绑定内置「许南川」，验证无上传权拦截
-        await works.bindCharacterVoice({ workId: work.id, characterId: zhouId, voiceId: 'xunanchuan_v3.1' });
+        seedLegacyVoice(db, 'xunanchuan_v3.1');
+        db.prepare("UPDATE characters SET voice_id='xunanchuan_v3.1' WHERE work_id=? AND id=?").run(work.id,zhouId);
 
         const { utilityProcess } = require('electron');
         const { getAgentWorkerPath } = require('../../dist/utils/index.js');
@@ -458,6 +460,20 @@ if (!process.versions.electron) {
           [...mixDlg2.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '应用').click();
           await wait(() => !findDialog('添加音效') && find('.episode-stage__summary', '音效 1 处'), '音效已应用到第 1 句');
 
+          const chip = find('.episode-stage__sound-edit');
+          const label = chip.querySelector('.episode-stage__sound-name');
+          const old = label.textContent;
+          label.textContent = '骨尺隔空震动共鸣，落地后余音渐弱'.repeat(20);
+          const badge = document.createElement('em');
+          badge.textContent = '待匹配';
+          chip.insertBefore(badge, chip.lastElementChild);
+          chip.style.maxWidth = '280px';
+          assertOk(label.scrollWidth > label.clientWidth && chip.scrollWidth <= chip.clientWidth + 1, '长名称未单独收缩');
+          assertOk(badge.getBoundingClientRect().height < 26 && badge.getBoundingClientRect().width >= 30, '待匹配换行');
+          badge.remove();
+          label.textContent = old;
+          chip.style.removeProperty('max-width');
+
           // 点音效芯片 -> 移除 -> 撤销恢复
           find('.episode-stage__sound-edit').click();
           const editMixDlg = await wait(() => findDialog('调整音效'), '打开调整音效');
@@ -488,7 +504,7 @@ if (!process.versions.electron) {
           const seg2Try = () => [...document.querySelectorAll('.episode-stage__segment')][1]?.querySelector('.episode-stage__try');
           seg2Try().click();
           const blockedDlg = await wait(() => findDialog('单段试制'), '打开单段试制弹窗');
-          await wait(() => blockedDlg.innerText.includes('暂无千问 Next 参考上传授权'), '内置音色无上传权被提前拦截');
+          await wait(() => blockedDlg.innerText.includes('已停用'), '内置音色无上传权被提前拦截');
           st = await state();
           assertOk(st.trialPosts === 0, '拦截时试制请求恒为 0');
 
@@ -497,7 +513,7 @@ if (!process.versions.electron) {
           const castDlg = await wait(() => findDialog('角色管理'), '打开角色管理');
           const zhouCard = () => [...castDlg.querySelectorAll('.role-card')].find((c) => c.innerText.includes('周远'));
           const replaceBtn = await wait(
-            () => [...(zhouCard()?.querySelectorAll('button') ?? [])].find((b) => b.innerText.includes('更换')),
+            () => [...(zhouCard()?.querySelectorAll('button') ?? [])].find((b) => b.innerText.includes('选择音色')),
             '周远更换音色按钮'
           );
           replaceBtn.click();
@@ -546,6 +562,14 @@ if (!process.versions.electron) {
           );
           st = await state();
           assertOk(st.trialPosts === 1, `应精确发起 1 次 Next 单段试制请求，实际 ${st.trialPosts}`);
+
+          const redo = [...document.querySelectorAll('.episode-stage__segment')][1].querySelector('.episode-stage__try');
+          assertOk(redo?.innerText.includes('重新试制') && redo.offsetWidth > 0, '段头缺少重新试制');
+          redo.click();
+          const again = await wait(() => findDialog('单段试制'), '重新试制需要再次确认');
+          [...again.querySelectorAll('.base-dialog__footer button')].find(b => b.innerText.trim() === '取消').click();
+          await wait(() => !findDialog('单段试制'), '取消重新试制');
+          assertOk((await state()).trialPosts === 1, '取消重新试制不应增加请求');
 
           // 点击回听本段验证全局播放器启动
           [...document.querySelectorAll('.episode-stage__segment')][1]

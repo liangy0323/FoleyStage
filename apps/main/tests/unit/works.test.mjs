@@ -1,3 +1,4 @@
+import { seedLegacyVoice } from '../legacy-voice.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -120,6 +121,7 @@ it('空库读取、事务创建空作品（独立旁白/零集/故事档案初�
       avatarUrl: undefined,
       hasCustomAvatar: false,
       voiceId: null,
+      voicePreviewOnly: false,
       voiceName: null,
       voiceSource: null,
     },
@@ -455,7 +457,7 @@ it('S7.2 角色增删改、头像落盘回收、「旁白」称呼保留与默�
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
-it('S7.2 两部作品旁白严格独立维护、内置音色自动入库绑定与关库重开持久化', async (t) => {
+it('S7.2 两部作品旁白严格独立维护、旧版音色绑定仅可回读且不会重新入库', async (t) => {
   const { open } = setupWorkspace(t);
   const db = open();
   const works = createWorksService(db);
@@ -463,7 +465,7 @@ it('S7.2 两部作品旁白严格独立维护、内置音色自动入库绑定�
   const workA = await works.create({ title: '停摆的钟' });
   const workB = await works.create({ title: '夜雨茶馆' });
 
-  // 修改作品 A 旁白并绑定内置声音（此前未调用 speech.builtins，也应自动完成 voices 内置行注册）
+  // 新作品不能通过旧 ID 重新注册已下线的音色
   await works.saveCharacter({
     workId: workA.id,
     id: 'narrator',
@@ -471,15 +473,28 @@ it('S7.2 两部作品旁白严格独立维护、内置音色自动入库绑定�
     storyProfile: '语速偏慢，尾音微沉，像在雨夜炉边娓娓道来',
     aliases: ['讲述者'],
   });
-  const boundA = await works.bindCharacterVoice({
-    workId: workA.id,
-    characterId: 'narrator',
-    voiceId: 'xunanchuan_v3.1',
-  });
+  await assert.rejects(() => works.bindCharacterVoice({
+    workId: workA.id, characterId: 'narrator', voiceId: 'xunanchuan_v3.1'
+  }), /不存在或已移除/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM voices WHERE kind='builtin'").get().n, 0);
+  seedLegacyVoice(db, 'xunanchuan_v3.1');
+  db.exec(`
+    INSERT INTO assets(id,kind,relative_path,sha256) VALUES ('ref-asset','audio','test/ref.wav',lower(hex(randomblob(32))));
+    INSERT INTO voice_refs(id,voice_id,asset_id,duration_ms,bytes,mime,source,rights_ref)
+    VALUES ('test-licensed','xunanchuan_v3.1','ref-asset',1000,48044,'audio/wav','builtin','isolated-fixture');
+  `);
+  db.prepare("UPDATE characters SET voice_id='xunanchuan_v3.1' WHERE work_id=? AND id='narrator'").run(workA.id);
+  const boundA = await works.get(workA.id);
   assert.equal(boundA.characters[0].name, '旧宅说书人');
   assert.equal(boundA.characters[0].voiceId, 'xunanchuan_v3.1');
   assert.equal(boundA.characters[0].voiceName, '许南川');
   assert.equal(boundA.characters[0].voiceSource, 'preset');
+  assert.equal(boundA.characters[0].voicePreviewOnly, false);
+  db.prepare("UPDATE voice_refs SET revoked_at=1 WHERE id='test-licensed'").run();
+  assert.equal((await works.get(workA.id)).characters[0].voicePreviewOnly, true);
+  await assert.rejects(() => works.bindCharacterVoice({
+    workId: workB.id, characterId:'narrator', voiceId:'xunanchuan_v3.1'
+  }), /旧版音色已停用/);
 
   // 校验作品 B 旁白丝毫不受作品 A 影响
   const detailB = await works.get(workB.id);
@@ -509,21 +524,21 @@ it('S7.2 个人音色跨剧绑定清单、删除后自动解绑并保留作品/�
   const { directory, open } = setupWorkspace(t);
   const db = open();
   const works = createWorksService(db);
-  const library = createLibrary(db);
+  const library = createLibrary(db,{speechConnection:async()=>({workspaceId:'ws-s72'})},{post:async()=>({status:200,body:{request_id:'del',output:{}}})});
 
   // 写入一条合法个人设计音色
   const voiceId = randomUUID();
   db.exec(`
     UPDATE preferences SET workspace_id = 'ws-s72', speech_secret_ref = 'demo' WHERE id = 1;
     INSERT INTO generation_jobs(id, kind, workspace_id, model, input_hash, manifest_json, created_at, expires_at)
-      VALUES ('job-s72-voice', 'design', 'ws-s72', 'qwen', 'hash-s72-voice', '{"schemaVersion":1}', 1, unixepoch()*1000+60000);
+      VALUES ('job-s72-voice', 'design', 'ws-s72', 'qwen-audio-3.1-tts-plus', 'hash-s72-voice', '{"schemaVersion":1}', 1, unixepoch()*1000+60000);
     UPDATE generation_jobs SET approved_at = 2, state = 'sending' WHERE id = 'job-s72-voice';
     UPDATE generation_jobs SET state = 'received', provider_request_id = 'req-s72-voice' WHERE id = 'job-s72-voice';
     UPDATE generation_jobs SET state = 'ready', remote_id = 'remote-s72-1' WHERE id = 'job-s72-voice';
   `);
   db.prepare(
     `INSERT INTO voices(id, kind, name, model, remote_id, version, workspace_id, job_id, original_prompt, preview_text, created_at)
-     VALUES (?, 'designed', '清冷女声', 'qwen', 'remote-s72-1', '1', 'ws-s72', 'job-s72-voice', '清冷克制', '门外响了两下，屋里忽然安静下来。', 5000)`
+     VALUES (?, 'designed', '清冷女声', 'qwen-audio-3.1-tts-plus', 'remote-s72-1', '1', 'ws-s72', 'job-s72-voice', '清冷克制', '门外响了两下，屋里忽然安静下来。', 5000)`
   ).run(voiceId);
 
   const workA = await works.create({ title: '停摆的钟' });

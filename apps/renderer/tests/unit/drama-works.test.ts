@@ -122,6 +122,7 @@ describe('S7.1 本地原稿解析、章目识别与制作方式建议', () => {
   });
 
   it('自动识别剧本署名格式并按文件名或文首标题给出建议剧名', () => {
+    expect(detectWorkDefaultMode('声明：本站提供下载 www.test.cn\n《古城》全集\n作者：阿远\n第一章 阁楼\n门在风里开了。')).toBe('adapt');
     expect(detectWorkDefaultMode('旁白：门外响了两下。\n林夏：他今晚不回来吗？')).toBe('script');
     expect(detectWorkDefaultMode('暴雨敲打着老宅的窗棂，墙上的摆钟忽然停住了。')).toBe('adapt');
     expect(extractSuggestedWorkTitle('正文内容', '雨夜旧宅.txt')).toBe('雨夜旧宅');
@@ -307,19 +308,8 @@ describe('S7.2 角色与音色绑定、旁白独立维护与删除音色联动',
         updatedAt: '刚刚',
       },
     };
-    const presetVoice: VoiceActorOption = {
-      id: 'xunanchuan_v3.1',
-      label: '许南川',
-      provider: 'qwen',
-      gender: 'male',
-      ageGroup: 'young',
-      source: 'preset',
-      style: '温和沉稳',
-      remoteVoiceId: 'xunanchuan_v3.1',
-    };
-
     const { worksService } = setupIsolatedServices({ voiceCount: 1 });
-    let catalogVoices: VoiceActorOption[] = [personalVoice, presetVoice];
+    let catalogVoices: VoiceActorOption[] = [personalVoice];
 
     const collectBindings = async (): Promise<Record<string, VoiceBindingRef[]>> => {
       const bindings: Record<string, VoiceBindingRef[]> = {};
@@ -346,7 +336,7 @@ describe('S7.2 角色与音色绑定、旁白独立维护与删除音色联动',
         return { voices: [...catalogVoices], bindings: await collectBindings() };
       },
       getPersonalVoiceCount() {
-        return catalogVoices.filter((voice) => voice.source !== 'preset').length;
+        return catalogVoices.length;
       },
       async loadNextPage() {
         return;

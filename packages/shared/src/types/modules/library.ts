@@ -1,5 +1,6 @@
 /** 音色目录。业务页面不接收鉴权信息或整份生成请求。 */
 export interface SavedVoice {
+  previewOnly?: boolean;
   id: string;
   name: string;
   remoteId: string;
@@ -60,7 +61,9 @@ export interface LibraryAPI {
   importAsset: (input: LocalAssetInput) => Promise<LibraryItem>;
   removeAssets: (kind: LibraryItem['kind'], ids: readonly string[]) => Promise<string[]>;
   packStatus: () => Promise<boolean>;
-  deletePersonalVoices: (ids: readonly string[]) => Promise<{ deletedIds: string[]; detachedBindingCount: number }>;
+  deletePersonalVoices: (
+    ids: readonly string[]
+  ) => Promise<{ deletedIds: string[]; failures?: { id: string; message: string }[]; detachedBindingCount: number }>;
   audio: (id: string) => Promise<Uint8Array>;
   voices: () => Promise<{
     items: SavedVoice[];

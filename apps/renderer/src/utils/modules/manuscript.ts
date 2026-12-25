@@ -1,3 +1,4 @@
+import { productionText } from '@foleystage/shared';
 import type { BookPlanPart, ManuscriptPart, ParsedManuscript, WorkDefaultMode } from '@/types';
 
 /**
@@ -146,7 +147,7 @@ export const suggestedEpisodeTitle = (title: string): string =>
  * 根据原稿格式建议默认制作方式：含明确“说话人：台词”署名时默认按剧本制作，否则默认有声剧改编。
  */
 export const detectWorkDefaultMode = (body: string): WorkDefaultMode =>
-  SCRIPT_DIALOGUE_LINE.test(body) ? 'script' : 'adapt';
+  SCRIPT_DIALOGUE_LINE.test(productionText(body.slice(0, 12000))) ? 'script' : 'adapt';
 
 /**
  * 在作品名称未手工填写时，优先取导入文件名（去除扩展名），其次取文首 Markdown 标题或书名号标题。

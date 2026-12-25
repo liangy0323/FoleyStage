@@ -103,11 +103,14 @@ export class AgentLedger {
     this.connection = config;
     const input = this.input;
     if (input.kind === 'voice_prompt') {
+      const workId=input.character?.workId??input.roleDraft?.workId;
+      const work=workId?this.db.prepare('SELECT title,substr(outline_md,1,2500) AS outline FROM works WHERE id=?').get(workId):null;
+      if(workId&&!work) throw new Error('STALE');
       const character =
         input.character &&
         this.db
           .prepare(
-            'SELECT name,role_type,substr(story_profile,1,4000) AS profile FROM characters WHERE work_id=? AND id=?'
+            'SELECT name,role_type,evidence,substr(story_profile,1,4000) AS profile FROM characters WHERE work_id=? AND id=?'
           )
           .get(input.character.workId, input.character.id);
       if (input.character && !character) throw new Error('STALE');
@@ -117,7 +120,9 @@ export class AgentLedger {
         性别: input.gender,
         年龄: input.age,
         试镜: input.preview,
-        角色: character,
+        作品: work??input.roleDraft?.title,
+        故事档案:work?.outline||input.roleDraft?.outline,
+        角色:character??(input.roleDraft?{profile:input.roleDraft.profile,evidence:input.roleDraft.evidence}:undefined),
         当前描述: input.draft,
         本轮要求: input.request,
       });

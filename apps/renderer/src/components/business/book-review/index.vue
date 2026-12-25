@@ -5,13 +5,13 @@
     :title="props.title"
     :mode="props.mode"
     :excerpts="sampledExcerpts"
-    :outline-md="props.outlineMd"
+    :outline-md="castContext"
     :existing="props.existing"
     :scope="sampledExcerpts.length <= 1 ? '选中的首集原稿' : `所选前 ${sampledExcerpts.length} 集原稿`"
     :action="`确认创建 ${selectedCount} 集`"
     :submitting="props.submitting"
     @back="showRoles = false"
-    @confirm="emits('confirm', $event)"
+    @confirm="(cast, opening) => emits('confirm', cast, opening)"
   />
 
   <base-page v-show="!showRoles">
@@ -92,7 +92,10 @@
             />
           </label>
           <div class="book-review__actions">
-            <strong>原稿预览</strong>
+            <strong>{{ showOriginal || !cleaned.removed ? '原稿预览' : '清洗预览' }}</strong>
+            <base-button v-if="cleaned.removed" size="xs" variant="ghost" @click="showOriginal = !showOriginal">
+              {{ showOriginal ? '查看清洗稿' : '查看原稿' }} · 已过滤 {{ cleaned.removed }} 行
+            </base-button>
             <base-button
               variant="ghost"
               size="xs"
@@ -120,7 +123,7 @@
             ref="sourceRef"
             :key="`${currentPart.startOffset}-${currentPart.endOffset}`"
             readonly
-            :value="props.body.slice(currentPart.startOffset, currentPart.endOffset)"
+            :value="showOriginal ? sourceText : cleaned.text"
             aria-label="本集原稿"
           />
         </div>
@@ -157,6 +160,7 @@
 </template>
 
 <script setup lang="ts">
+import { cleanManuscript } from "@foleystage/shared";
 import RoleReview from '@/components/business/role-review/index.vue';
 import { toast } from '@/composables';
 import type { BookPlanPart, DraftCastCharacter, WorkCharacterSummary, WorkDefaultMode } from '@/types';
@@ -183,7 +187,7 @@ interface Emits {
   back: [];
   skip: [];
   first: [];
-  confirm: [cast: DraftCastCharacter[]];
+  confirm: [cast: DraftCastCharacter[], opening?: string];
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -206,6 +210,12 @@ const sourceRef = useTemplateRef<HTMLTextAreaElement>('sourceRef');
 const currentPart = computed<BookPlanPart | undefined>(() => parts.value[currentIndex.value]);
 const nextPart = computed<BookPlanPart | undefined>(() => parts.value[currentIndex.value + 1]);
 const selectedCount = computed<number>(() => parts.value.filter((p) => !p.excluded).length);
+const showOriginal = ref(false);
+const sourceText = computed(() => currentPart.value ? props.body.slice(currentPart.value.startOffset, currentPart.value.endOffset) : '');
+const cleaned = computed(() => cleanManuscript(sourceText.value));
+const castContext = computed(() => [
+  props.outlineMd, parts.value.filter(p => !p.excluded).slice(0, 3).map(p => p.title).join('、'),
+].filter(Boolean).join('\n').slice(0, 2500));
 const sampledExcerpts = computed<string[]>(() => collectBookRoleExcerpts(props.body, parts.value));
 
 const handleLoadMore = (): void => {

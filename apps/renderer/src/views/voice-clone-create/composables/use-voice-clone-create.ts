@@ -89,6 +89,7 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
 
   const step = ref<1 | 2>(1);
   const isCloning = ref(false);
+  const cloneJob=ref('');
   const cloningStepText = ref('');
 
   const sourceAudio = ref<SelectedAudioFile | null>(null);
@@ -209,6 +210,7 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
       return;
     }
     if (player.isTrackActive(sourceTrack)) player.closePlayer();
+    cloneJob.value='';
     isCloning.value = true;
     sourceAudioError.value = '';
     cloningStepText.value = '正在本地检查干声与试镜台词…';
@@ -224,6 +226,7 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
       if (disposed) return;
       const plan = pendingDownload.value ? undefined : await api.plan(input);
       if (pendingDownload.value) cloningStepText.value = '正在重新下载试镜样音…';
+      cloneJob.value=plan?.job.id || pendingDownload.value;
       let job = plan ? plan.job : await api.recover(pendingDownload.value);
       // 同一云端音色只能有一份个人档案，避免为无法另存的副本再次计费。
       if (job.parentId && (job.state === 'planned' || job.state === 'ready')) {
@@ -355,6 +358,7 @@ export const useVoiceCloneCreate = (): VoiceCloneCreateController => {
     currentTrack,
     step,
     isCloning,
+    cloneJob,
     cloningStepText,
     sourceAudio,
     sourceAudioError,

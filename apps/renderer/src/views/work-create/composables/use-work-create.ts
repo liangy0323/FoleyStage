@@ -145,9 +145,12 @@ export const useWorkCreate = (): WorkCreateController => {
     { immediate: true }
   );
 
-  // 改书名不沿用旧查书结果（验收 B02）
-  watch(title, (nextTitle) => {
-    if (adoptedForTitle.value && nextTitle.trim() !== adoptedForTitle.value) {
+  let autoSummary = '';
+  const identity = () => JSON.stringify([title.value.trim(), author.value.trim()]);
+  watch(identity, (key) => {
+    if (adoptedForTitle.value && key !== adoptedForTitle.value) {
+      if (synopsis.value === autoSummary) synopsis.value = '';
+      autoSummary = '';
       adoptedOutlineMd.value = '';
       adoptedForTitle.value = '';
     }
@@ -246,11 +249,12 @@ export const useWorkCreate = (): WorkCreateController => {
 
   const handleAdoptResearch = (summary: string, outlineMd: string): void => {
     // 已有手填简介绝不覆盖（验收 B02）
-    if (!synopsis.value.trim() && summary.trim()) {
+    if ((!synopsis.value.trim() || synopsis.value === autoSummary) && summary.trim()) {
+      autoSummary = summary.trim();
       synopsis.value = summary.trim();
     }
     adoptedOutlineMd.value = outlineMd.trim() || summary.trim();
-    adoptedForTitle.value = title.value.trim();
+    adoptedForTitle.value = identity();
   };
 
   const handleCancel = (): void => {
@@ -319,7 +323,7 @@ export const useWorkCreate = (): WorkCreateController => {
     reviewingBook.value = true;
   };
 
-  const handleImportBook = async (action: 'skip' | 'first' | 'confirm', cast?: DraftCastCharacter[]): Promise<void> => {
+  const handleImportBook = async (action: 'skip' | 'first' | 'confirm', cast?: DraftCastCharacter[], opening?: string): Promise<void> => {
     if (isSubmitting.value || !hasText.value) return;
     const trimmedWorkTitle = title.value.trim();
     if (!trimmedWorkTitle) {
@@ -343,7 +347,7 @@ export const useWorkCreate = (): WorkCreateController => {
           synopsis: synopsis.value.trim(),
           defaultMode: mode.value,
           cover: coverBytes,
-          ...(adoptedOutlineMd.value ? { outlineMd: adoptedOutlineMd.value } : {}),
+          outlineMd: adoptedOutlineMd.value || opening || undefined,
         },
         mode: mode.value,
         manuscriptText: raw.value,

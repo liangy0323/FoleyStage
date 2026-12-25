@@ -5,6 +5,7 @@ import type { WorkerLike } from './episodes';
  * 作品服务可选依赖（用于删除作品时终止后台任务，以及支持联网查书与故事档案 AI 编剧）
  */
 export interface WorksServiceOptions {
+  lookupBook?: typeof import('@/core/book-search').lookupPublishedBook;
   /**
    * 停止指定作品的所有在途 AI 任务，防止迟到写入或重建已删除作品
    */

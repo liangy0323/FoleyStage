@@ -63,7 +63,8 @@
           <base-segmented v-model="mode" size="sm" :options="modes" :disabled="busy" aria-label="播放模式" />
         </label>
       </div>
-      <small v-if="settings.isQwenReady">千问 Next · 仅发送声音描述和目标时长，实际时长以生成结果为准。</small>
+      <div v-if="busy"><task-time :task-id="saving?'':jobId" :fallback="saving?'正在保存音效':'正在核对生成条件'" /></div>
+      <small v-else-if="settings.isQwenReady">千问 Next · 仅发送声音描述和目标时长，实际时长以生成结果为准。</small>
       <small v-else
         >请先配置百炼千问。<base-button variant="secondary" size="xs" @click="app.openSettings('speech')"
           >去配置</base-button
@@ -79,10 +80,10 @@
       </div>
       <div v-if="candidate" class="qwen-sfx__preview">
         <base-icon icon="AudioWaveform" :size="18" aria-hidden="true" />
-        <strong class="u-tabular">
-          {{ alreadySaved?.name || name.trim() || '音效试听' }} ·
+        <strong :title="alreadySaved?.name || name.trim()">{{ alreadySaved?.name || name.trim() || '音效试听' }}</strong>
+        <span class="u-tabular">
           {{ playing ? `${player.currentTime.value.toFixed(1)} / ` : '' }}{{ candidate.durationSec.toFixed(1) }} 秒
-        </strong>
+        </span>
         <base-button size="sm" :disabled="busy" @click="handleListen">
           {{ playing ? '暂停' : '试听样音' }}
         </base-button>
@@ -117,6 +118,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import type { SpeechJob } from '@foleystage/shared';
 import SfxDownloadButton from '@/components/business/sfx-download-button/index.vue';
 import { confirmDialog, toast, useAudioPlayer } from '@/composables';
@@ -205,6 +207,7 @@ const error = ref('');
 const generating = ref(false);
 const issue = shallowRef<SpeechJob>();
 const retryDownload = computed(() => issue.value?.state === 'received');
+const jobId=ref('');
 const busy = computed(() => saving.value || generating.value);
 const canGenerate = computed(() => validSeconds.value && !!prompt.value.trim() && settings.isQwenReady && !busy.value);
 const candidateName = computed(
@@ -257,6 +260,7 @@ const handleGenerate = async (fresh: boolean): Promise<void> => {
   if (!canGenerate.value) return;
   // 只把描述和目标时长送入预检，台词、素材名称和分类始终留在本地。
   const input: SfxCandidatePreview['input'] = { kind: 'sfx', prompt: prompt.value.trim(), seconds: seconds.value };
+  jobId.value='';
   generating.value = true;
   error.value = '';
   try {
@@ -264,6 +268,7 @@ const handleGenerate = async (fresh: boolean): Promise<void> => {
     let job: SpeechJob;
     if (retryDownload.value && issue.value && !fresh) {
       // 重试绑定原回执，切换空间或配置也不能转成新生成。
+      jobId.value=issue.value.id;
       job = await api.recover(issue.value.id);
     } else {
       let retryJobId = issue.value?.id;
@@ -275,6 +280,7 @@ const handleGenerate = async (fresh: boolean): Promise<void> => {
         plan = await api.plan(input, { retryJobId });
       }
       job = plan.job;
+      jobId.value=job.id;
       if (job.state === 'planned') {
         const ok =
           !disposed &&

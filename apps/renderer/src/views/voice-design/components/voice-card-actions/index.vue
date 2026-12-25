@@ -7,13 +7,13 @@
     <div :id="menuId" ref="menu" class="voice-actions__menu" popover="auto">
       <button type="button" @click="handleEdit">
         <base-icon icon="Pencil" :size="14" aria-hidden="true" />{{
-          canEdit && props.voice.source !== 'preset' ? '编辑资料' : '查看详情'
+          canEdit ? '编辑资料' : '查看详情'
         }}
       </button>
       <button v-if="remoteId" type="button" @click="handleCopyVoiceId">
         <base-icon icon="Copy" :size="14" aria-hidden="true" />复制 Voice ID
       </button>
-      <template v-if="canEdit && props.voice.source !== 'preset'">
+      <template v-if="canEdit">
         <button type="button" @click="handleChooseCover">
           <base-icon icon="Upload" :size="14" aria-hidden="true" />更换头像
         </button>

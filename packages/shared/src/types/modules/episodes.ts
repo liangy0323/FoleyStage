@@ -19,12 +19,13 @@ export type PreparePhase = 'plan' | 'attribute' | 'voices' | 'direction' | 'soun
 /**
  * 导演台逐句配音检查的问题类型
  */
-export type EpisodeIssueKind = 'speaker' | 'unbound' | 'unavailable' | 'delivery';
+export type EpisodeIssueKind = 'speaker' | 'unbound' | 'unavailable' | 'delivery' | 'segment';
 
 /**
  * 单集首集选角页提交的候选角色草稿（包含旁白样式与可选已选音色）
  */
 export interface DraftCastCharacter {
+  voiceAdvice?: { prompt: string; preview: string; usedOutline: boolean };
   /**
    * 已存在角色 ID（旁白为 narrator，新增人物省略）
    */
@@ -156,6 +157,7 @@ export interface ExtractCastInput {
  * 模型基于原稿提取出的单条角色候选
  */
 export interface ExtractCastCandidate {
+  voiceAdvice?: DraftCastCharacter['voiceAdvice'];
   name: string;
   roleType: Exclude<WorkCharacterRoleType, 'narrator'>;
   storyProfile: string;
@@ -171,7 +173,9 @@ export interface ExtractCastCandidate {
 export type ExtractCastResult =
   | {
       ok: true;
+      openingOutline?: string | null;
       narratorStyle: string;
+      narrator?: Pick<DraftCastCharacter,'gender'|'ageBand'|'voiceAdvice'>;
       candidates: ExtractCastCandidate[];
       usage: AgentUsage;
     }
@@ -207,6 +211,8 @@ export interface StopPrepareInput {
  * 主进程实时推送的 5 步单集准备进度事件
  */
 export interface EpisodePrepareProgress {
+  draft?:{speaker:string;excerpt:string;count:number};
+  updatedAt?:number;
   operationId: string;
   workId: string;
   episodeId: string;
@@ -297,6 +303,7 @@ export interface EpisodeLine {
  * 已落盘且与当前剧本兼容的本段录音摘要（单段试制与后续整集复用共用）
  */
 export interface SegmentRecordingSummary {
+  legacyMultiVoice?: boolean;
   requestId: string;
   assetId: string;
   durationMs: number;
@@ -307,6 +314,7 @@ export interface SegmentRecordingSummary {
  * 导演稿的连录段规划
  */
 export interface EpisodeSegment {
+  limit?: {reason:string;cuts:number[]};
   id: string;
   firstLineId: string;
   lastLineId: string;
@@ -325,6 +333,7 @@ export interface EpisodeSegment {
  * 独立音效、环境声与配乐安排
  */
 export interface EpisodeSoundCue {
+  autoGenerate?: boolean;
   id: string;
   kind: 'sfx' | 'ambience' | 'bgm';
   label: string;
@@ -395,7 +404,17 @@ export interface DirectorLineChange {
 /**
  * AI 导演针对当前剧本版本生成的局部演法调整提案（未采纳绝不落正式稿）
  */
+export interface DirectorSoundChange {
+  cueId: string;
+  remove?: boolean;
+  gainDb?: number;
+  offsetMs?: number;
+  fadeInMs?: number;
+  fadeOutMs?: number;
+}
+
 export interface DirectorProposal {
+  soundChanges?: (DirectorSoundChange & { label: string })[];
   id: string;
   baseScriptRev: number;
   kind: 'delivery';
@@ -441,7 +460,7 @@ export interface DirectorDiscussProgress {
   operationId: string;
   workId: string;
   episodeId: string;
-  phase: 'thinking' | 'streaming';
+  phase: 'thinking' | 'streaming' | 'validating';
 }
 
 /**
@@ -466,6 +485,7 @@ export type DirectorDiscussResult =
  * 采纳 AI 导演演法提案的入参（强制校对 baseScriptRev 防覆盖之后手改）
  */
 export interface DirectorAcceptInput {
+  soundChanges?: DirectorSoundChange[];
   workId: string;
   episodeId: string;
   baseScriptRev: number;
@@ -542,6 +562,7 @@ export interface RemoveSoundCueInput {
  * 在指定台词前手动拆段或取消手动拆段
  */
 export interface ToggleSegmentBreakInput {
+  fitLimits?: boolean;
   workId: string;
   episodeId: string;
   baseScriptRev: number;
@@ -679,6 +700,7 @@ export interface EpisodeMixSummary {
  * 跳过未匹配素材（pending -> skipped）的入参
  */
 export interface SkipPendingCuesInput {
+  generateCueIds?: string[];
   workId: string;
   episodeId: string;
   baseScriptRev: number;
@@ -697,6 +719,7 @@ export interface PlanEpisodeProduceInput {
  * 整集预检中的单段新录或复用摘要
  */
 export interface ProduceSegmentPlanItem {
+  legacyMultiVoice?: boolean;
   segmentId: string;
   segmentNumber: number;
   firstPosition: number;
@@ -859,7 +882,14 @@ export interface ExportMixResult {
 /**
  * 单集导演台完整持久化视图模型
  */
+export type EpisodeRecoveryInput = { workId:string; episodeId:string } & (
+  | { action:'restore'; mixRev:number; baseScriptRev:number; baseMixRev:number }
+  | { action:'download' | 'acknowledge'; requestId:string }
+);
+
 export interface EpisodeStudioDetail {
+  recovery?: { requestId:string; providerId:string|null; state:'received'|'unknown'; downloadable:boolean; segment:string }[];
+
   work: WorkDetail;
   episode: {
     id: string;
@@ -948,6 +978,7 @@ export interface PrecheckGenerateResult {
  * 单集创建、准备与导演台剧本核对桥接接口
  */
 export interface EpisodesAPI {
+  recover: (input: EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   createSingle: (input: CreateSingleEpisodeInput) => Promise<CreateSingleEpisodeResult>;
   get: (workId: string, episodeId: string) => Promise<EpisodeStudioDetail | null>;
   extractCast: (input: ExtractCastInput) => Promise<ExtractCastResult>;

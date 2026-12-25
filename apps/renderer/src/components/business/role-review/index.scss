@@ -51,7 +51,8 @@
     font-size: var(--font-size-md);
     color: var(--text-secondary);
 
-    span {
+    &:not(&--warn) {justify-content:center;gap:8px;}
+    &--warn > span {
       flex: 1;
       min-width: 0;
     }

@@ -1,6 +1,7 @@
 <template>
   <base-dialog
     :model-value="true"
+    :body-padding="false"
     :title="dialogTitle"
     :width="590"
     align-center
@@ -29,7 +30,10 @@
         <div class="produce-dialog__summary">
           <strong class="u-tabular">
             <template v-if="props.state.plan.mode === 'remix_only'">
-              全部 {{ props.state.plan.reuseSegments.length }} 段（{{ props.state.plan.reusedLineCount }} 句）均可复用已有录音
+              全部 {{ props.state.plan.reuseSegments.length }} 段（{{
+                props.state.plan.reusedLineCount
+              }}
+              句）均可复用已有录音
             </template>
             <template v-else>
               新录 {{ props.state.plan.recordSegments.length }} 段（{{ props.state.plan.newLineCount }} 句）· 复用
@@ -37,7 +41,7 @@
             </template>
           </strong>
           <p v-if="props.state.plan.mode === 'remix_only'">
-            本次仅在本地重新合成音效与配乐母带，新增人声请求为 0，不上传参考音频、不产生费用。
+            新增人声请求为 0，不上传参考音频。{{ effects.requests ? '仅新增音效按量计费。' : '本地混音不产生费用。' }}
           </p>
           <p v-else class="u-tabular">
             合成引擎：{{ props.state.plan.model }} · 百炼业务空间 {{ props.state.plan.workspaceId }}
@@ -48,7 +52,9 @@
           <header>本次实际录制范围（共 {{ props.state.plan.recordSegments.length }} 次千问 Next 请求）</header>
           <ul>
             <li v-for="seg in props.state.plan.recordSegments" :key="seg.segmentId">
-              <span class="produce-dialog__tag produce-dialog__tag--record u-tabular">第 {{ seg.segmentNumber }} 段</span>
+              <span class="produce-dialog__tag produce-dialog__tag--record u-tabular"
+                >第 {{ seg.segmentNumber }} 段</span
+              >
               <strong>{{ formatRange(seg.firstPosition, seg.lastPosition) }}</strong>
               <span>{{ seg.characterNames.join(' · ') }}</span>
               <small v-if="seg.sceneSound" class="produce-dialog__scene" :title="seg.sceneSound">
@@ -60,6 +66,16 @@
 
         <div v-if="props.state.plan.reuseSegments.length" class="produce-dialog__section">
           <header>复用已有录音（以下段落不重录、不重复计费）</header>
+          <p v-if="props.state.plan.reuseSegments.some((s) => s.legacyMultiVoice)" class="produce-dialog__pending">
+            第
+            {{
+              props.state.plan.reuseSegments
+                .filter((s) => s.legacyMultiVoice)
+                .map((s) => s.segmentNumber)
+                .join('、')
+            }}
+            段为旧版多人录音。请先核听换人处，若有串声，可取消并在段头重新试制。
+          </p>
           <ul>
             <li v-for="seg in props.state.plan.reuseSegments" :key="seg.segmentId">
               <span class="produce-dialog__tag u-tabular">第 {{ seg.segmentNumber }} 段</span>
@@ -87,9 +103,11 @@
         </div>
 
         <div v-if="props.state.plan.pendingCueLabels.length" class="produce-dialog__pending" role="status">
-          <div>
+          <div style="min-width: 0">
             <strong>本集有 {{ props.state.plan.pendingCueLabels.length }} 处声音素材尚未匹配</strong>
-            <p>未匹配项：{{ props.state.plan.pendingCueLabels.join('、') }}。开始混音前须先为其匹配素材，或明确略过。</p>
+            <p>
+              未匹配项：{{ props.state.plan.pendingCueLabels.join('、') }}。开始混音前须先为其匹配素材，或明确略过。
+            </p>
           </div>
           <base-button
             size="xs"
@@ -112,17 +130,6 @@
               报价有效至 {{ formatExpiry(props.state.plan.expiresAtMs) }}；取消不会发起任何云端请求。
             </small>
           </div>
-
-          <div class="produce-dialog__consents">
-            <label>
-              <input v-model="consentToUpload" type="checkbox" :disabled="busy" />
-              <span>我已确认上述参考干声具备合法使用与上传至百炼千问合成的授权</span>
-            </label>
-            <label>
-              <input v-model="approveCost" type="checkbox" :disabled="busy" />
-              <span>我确认按上述范围发起 {{ props.state.plan.recordSegments.length }} 次百炼千问付费合成</span>
-            </label>
-          </div>
         </template>
 
         <p v-if="props.state.error" class="produce-dialog__error" role="alert">{{ props.state.error }}</p>
@@ -132,57 +139,96 @@
     </div>
 
     <template #footer>
-      <template v-if="props.state.plan && !props.state.plan.ok">
-        <base-button v-if="props.state.plan.code === 'CONFIG'" variant="primary" @click="emits('open-settings')">
-          前往配置语音服务
-        </base-button>
-        <base-button
-          v-else-if="
-            props.state.plan.code === 'RIGHTS' ||
-            props.state.plan.code === 'REFERENCE' ||
-            props.state.plan.code === 'PRECHECK'
-          "
-          variant="primary"
-          @click="emits('open-cast')"
-        >
-          打开角色管理更换音色
-        </base-button>
-        <base-button @click="emits('cancel')">关闭</base-button>
-      </template>
+      <div class="confirm-box">
+        <div v-if="props.state.plan?.ok" class="produce-dialog__consents">
+          <span v-if="effects.count"
+            >音效 {{ effects.count }} 处 · 新增 {{ effects.requests }} 次千问请求，其余复用或续传</span
+          >
+          <strong v-if="effects.retries"
+            >其中 {{ effects.retries }} 次为重新生成，原请求可能已计费。请先核账，勾选后将重新付费生成。</strong
+          >
+          <label v-if="props.state.plan.mode === 'record_and_mix'">
+            <input v-model="consentToUpload" type="checkbox" :disabled="busy" />
+            <span>我已获得参考干声的使用与上传授权</span>
+          </label>
+          <label v-if="props.state.plan.mode === 'record_and_mix' || effects.requests">
+            <input v-model="approveCost" type="checkbox" :disabled="busy" />
+            <span
+              >确认按量付费 · 人声 {{ props.state.plan.recordSegments.length }} 次 · 音效
+              {{ effects.requests }} 次</span
+            >
+          </label>
+          <small v-if="effects.message" role="status"
+            >{{ effects.message }} <task-time :key="effects.task" v-if="effects.task" :task-id="effects.task" fallback="正在处理音效"
+          /></small>
+          <small v-else-if="isExpired">报价已过期，请重新获取报价</small>
+          <small v-else-if="props.state.plan.pendingCueLabels.length"
+            >请先处理 {{ props.state.plan.pendingCueLabels.length }} 处待匹配声音
+            <button type="button" @click="emits('resolve')">去处理</button></small
+          >
+          <small v-else-if="!canSubmit && !busy && (props.state.plan.mode === 'record_and_mix' || effects.requests)">{{
+            props.state.plan.mode === 'record_and_mix' && !consentToUpload ? '请确认参考干声授权' : '请确认本次付费范围'
+          }}</small>
+        </div>
+        <div class="confirm-actions">
+          <base-button v-if="effects.running" @click="emits('stop-effects')">停止后续生成</base-button>
+          <template v-if="props.state.plan && !props.state.plan.ok">
+            <base-button v-if="props.state.plan.code === 'CONFIG'" variant="primary" @click="emits('open-settings')">
+              前往配置语音服务
+            </base-button>
+            <base-button
+              v-else-if="
+                props.state.plan.code === 'RIGHTS' ||
+                props.state.plan.code === 'REFERENCE' ||
+                props.state.plan.code === 'PRECHECK'
+              "
+              variant="primary"
+              @click="emits('open-cast')"
+            >
+              打开角色管理更换音色
+            </base-button>
+            <base-button @click="emits('cancel')">关闭</base-button>
+          </template>
 
-      <template v-else-if="props.state.plan && props.state.plan.ok">
-        <base-button :disabled="busy" @click="emits('cancel')">取消</base-button>
-        <base-button
-          v-if="props.state.plan.mode === 'record_and_mix' && (isExpired || props.state.error.includes('过期'))"
-          variant="secondary"
-          :disabled="busy"
-          @click="emits('refresh')"
-        >
-          重新获取报价
-        </base-button>
-        <base-button
-          variant="primary"
-          :loading="props.state.submitting"
-          :disabled="!canSubmit"
-          @click="emits('confirm', approveCost, consentToUpload)"
-        >
-          {{ submitLabel }}
-        </base-button>
-      </template>
+          <template v-else-if="props.state.plan && props.state.plan.ok">
+            <base-button :disabled="busy" @click="emits('cancel')">取消</base-button>
+            <base-button
+              v-if="props.state.plan.mode === 'record_and_mix' && (isExpired || props.state.error.includes('过期'))"
+              variant="secondary"
+              :disabled="busy"
+              @click="emits('refresh')"
+            >
+              重新获取报价
+            </base-button>
+            <base-button
+              variant="primary"
+              :loading="props.state.submitting"
+              :disabled="!canSubmit"
+              @click="emits('confirm', approveCost, consentToUpload)"
+            >
+              {{ submitLabel }}
+            </base-button>
+          </template>
 
-      <base-button v-else @click="emits('cancel')">关闭</base-button>
+          <base-button v-else @click="emits('cancel')">关闭</base-button>
+        </div>
+      </div>
     </template>
   </base-dialog>
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import type { StudioProduceState } from '@/types';
 
 interface Props {
+  effects: { count: number; requests: number; message: string; running: boolean; retries: number; task: string };
   state: StudioProduceState;
 }
 
 interface Emits {
+  'stop-effects': [];
+  resolve: [];
   cancel: [];
   confirm: [approveCost: boolean, consentToUpload: boolean];
   refresh: [];
@@ -213,16 +259,21 @@ const submitLabel = computed<string>(() => {
   return plan.reuseSegments.length > 0 ? '确认返录并混音' : '确认生成配音';
 });
 
+const now = ref(Date.now());
+const tick = window.setInterval(() => {
+  now.value = Date.now();
+}, 1000);
+onBeforeUnmount(() => window.clearInterval(tick));
 const isExpired = computed<boolean>(() => {
   const plan = props.state.plan;
-  return Boolean(plan && plan.ok && plan.mode === 'record_and_mix' && Date.now() >= plan.expiresAtMs);
+  return Boolean(plan && plan.ok && plan.mode === 'record_and_mix' && now.value >= plan.expiresAtMs);
 });
 
 const canSubmit = computed<boolean>(() => {
   const plan = props.state.plan;
   if (!plan || !plan.ok || busy.value) return false;
   if (plan.pendingCueLabels.length > 0) return false;
-  if (plan.mode === 'remix_only') return true;
+  if (plan.mode === 'remix_only') return !props.effects.requests || approveCost.value;
   return approveCost.value && consentToUpload.value && !isExpired.value;
 });
 
@@ -245,7 +296,34 @@ watch(
 </script>
 
 <style scoped lang="scss">
+.confirm-box {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  small,
+  strong {
+    color: var(--color-warning);
+    font-size: var(--font-size-sm);
+  }
+  small button {
+    color: var(--color-primary);
+  }
+}
+.confirm-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+}
 .produce-dialog {
+  min-height: 0;
+  padding: 18px 20px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: 14px;
   font-size: var(--font-size-md);
@@ -318,8 +396,6 @@ watch(
       padding: 0;
       display: grid;
       gap: 6px;
-      max-height: 160px;
-      overflow-y: auto;
     }
 
     li {
@@ -361,6 +437,7 @@ watch(
 
   &__pending {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;

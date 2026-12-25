@@ -1,12 +1,8 @@
-import { toast, useAudioPlayer } from '@/composables';
+import { desktopBridge } from '@/services/modules/desktop';
+import { planEffects, runEffects } from './effect-batch';
+import { confirmDialog, toast, useAudioPlayer } from '@/composables';
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
-import {
-  useAppStore,
-  useAssetLibraryStore,
-  useSettingsStore,
-  useVoiceLibraryStore,
-  useWorkbenchStore,
-} from '@/stores';
+import { useAppStore, useAssetLibraryStore, useSettingsStore, useVoiceLibraryStore, useWorkbenchStore } from '@/stores';
 import type {
   AiPromptSendOptions,
   DirectorDiscussProgress,
@@ -44,6 +40,7 @@ const ISSUE_LABELS: Record<EpisodeIssueKind, string> = {
   unbound: '未选音色',
   unavailable: '音色不可用',
   delivery: '缺演播指导',
+  segment: '分段超限',
 };
 
 /**
@@ -79,7 +76,7 @@ export const useEpisodeStudio = (
   const isCheckingGenerate = ref(false);
   const directorDraft = ref('');
   const directorBusy = ref(false);
-  const directorPhase = ref<'' | 'thinking' | 'streaming'>('');
+  const directorPhase = ref<'' | 'thinking' | 'streaming' | 'validating'>('');
   const directorProposal = ref<DirectorProposal | null>(null);
   const undoTargetRev = ref<number | null>(null);
   const mixEditor = ref<StudioMixEditorState | null>(null);
@@ -113,7 +110,7 @@ export const useEpisodeStudio = (
   const segments = computed<EpisodeSegment[]>(() => detail.value.segments);
   const mixes = computed<EpisodeMixSummary[]>(() => detail.value.mixes ?? []);
   const canRemixOnly = computed<boolean>(() => Boolean(detail.value.canRemixOnly));
-  const soundCues = computed<EpisodeSoundCue[]>(() => detail.value.soundCues);
+  const soundCues = computed<EpisodeSoundCue[]>(() => detail.value.soundCues.filter((c) => c.decision !== 'skipped'));
   const directorMessages = computed<EpisodeDirectorMessage[]>(() => detail.value.directorMessages ?? []);
 
   const selectedMix = computed<EpisodeMixSummary | null>(() => {
@@ -217,6 +214,62 @@ export const useEpisodeStudio = (
     }
   };
 
+  const handleRecovery = async (action: 'restore' | 'download' | 'acknowledge', requestId?: string) => {
+    const { id: episodeId, scriptRev, mixRev } = episode.value;
+    const workId = work.value.id;
+    const target = selectedMix.value;
+    if (isMutating.value || !scriptRev) return;
+    if (
+      action === 'restore' &&
+      (!target ||
+        !mixRev ||
+        !(await confirmDialog({
+          title: '恢复录音版本 ' + target.rev,
+          message: '将同时恢复这版剧本和对应混音。原稿、其他版本与角色当前选声保持不变，不会重新合成。',
+          confirmText: '恢复这一版',
+        })))
+    )
+      return;
+    if (
+      action === 'acknowledge' &&
+      !(await confirmDialog({
+        type: 'danger',
+        title: '已核对百炼账单？',
+        message: '关闭回执后无法再下载这次结果。此次操作不会发起合成或退款，之后重新录制可能再次收费。',
+        confirmText: '已核对，关闭回执',
+      }))
+    )
+      return;
+    isMutating.value = true;
+    try {
+      const updated = await getEpisodesService().recover(
+        action === 'restore'
+          ? { action, workId, episodeId, mixRev: target!.rev, baseMixRev: mixRev!, baseScriptRev: scriptRev }
+          : { action, workId, episodeId, requestId: requestId! }
+      );
+      if (work.value.id !== workId || episode.value.id !== episodeId) return;
+      if (action === 'restore') {
+        disposeMixAudio();
+        selectedMixRev.value = updated.episode.mixRev;
+        directorProposal.value = null;
+        undoTargetRev.value = null;
+      }
+      detail.value = updated;
+      await workbenchStore.syncAfterEpisodeChange(true, false);
+      toast.success(
+        action === 'download'
+          ? '录音已下载，继续制作时将复用可用录音'
+          : action === 'restore'
+            ? '已恢复剧本与录音'
+            : '已关闭回执，未重新合成'
+      );
+    } catch (error) {
+      toast.error(extractWorkErrorMessage(error, '录音处理失败，请重试。'));
+    } finally {
+      isMutating.value = false;
+    }
+  };
+
   const handleSelectMixVersion = (mixRev: number): void => {
     if (selectedMixRev.value !== mixRev) {
       disposeMixAudio();
@@ -243,8 +296,10 @@ export const useEpisodeStudio = (
    */
   const flags = computed<EpisodeIssueKind[][]>(() => {
     const activeWorkspace = settingsStore.speech.workspaceId;
+    const limits = new Set(segments.value.filter((s) => s.limit).map((s) => s.firstLineId));
     return lines.value.map((line) => {
       const list: EpisodeIssueKind[] = [];
+      if (limits.has(line.id)) list.push('segment');
       const role = who(line);
       if (!role) {
         list.push('speaker');
@@ -257,7 +312,13 @@ export const useEpisodeStudio = (
           Boolean(catalogVoice?.workspaceId) &&
           Boolean(activeWorkspace) &&
           catalogVoice?.workspaceId !== activeWorkspace;
-        if (missingFromCatalog || workspaceMismatch || !role.voiceName) {
+        if (
+          role.voicePreviewOnly ||
+          catalogVoice?.previewOnly ||
+          missingFromCatalog ||
+          workspaceMismatch ||
+          !role.voiceName
+        ) {
           list.push('unavailable');
         }
       }
@@ -268,9 +329,7 @@ export const useEpisodeStudio = (
     });
   });
 
-  const issues = computed<number[]>(() =>
-    flags.value.flatMap((row, index) => (row.length > 0 ? [index] : []))
-  );
+  const issues = computed<number[]>(() => flags.value.flatMap((row, index) => (row.length > 0 ? [index] : [])));
 
   const lineStatus = computed<string[]>(() =>
     flags.value.map((row) => row.map((kind) => ISSUE_LABELS[kind]).join(' · '))
@@ -296,8 +355,23 @@ export const useEpisodeStudio = (
     });
 
     const out: StudioIssueGroup[] = [];
+    const limited = segments.value.filter((seg) => seg.limit);
+    if (limited.length)
+      out.push({
+        kind: 'segment',
+        label: ISSUE_LABELS.segment,
+        count: limited.length,
+        unit: '段',
+        first: limited[0].firstPosition - 1,
+      });
     if (speakerLines.length) {
-      out.push({ kind: 'speaker', label: ISSUE_LABELS.speaker, count: speakerLines.length, unit: '句', first: speakerLines[0] });
+      out.push({
+        kind: 'speaker',
+        label: ISSUE_LABELS.speaker,
+        count: speakerLines.length,
+        unit: '句',
+        first: speakerLines[0],
+      });
     }
     if (unboundChars.size) {
       out.push({
@@ -318,7 +392,13 @@ export const useEpisodeStudio = (
       });
     }
     if (deliveryLines.length) {
-      out.push({ kind: 'delivery', label: ISSUE_LABELS.delivery, count: deliveryLines.length, unit: '句', first: deliveryLines[0] });
+      out.push({
+        kind: 'delivery',
+        label: ISSUE_LABELS.delivery,
+        count: deliveryLines.length,
+        unit: '句',
+        first: deliveryLines[0],
+      });
     }
     return out;
   });
@@ -417,6 +497,59 @@ export const useEpisodeStudio = (
     }
   };
 
+  const focusedCueId = ref('');
+  const pendingSounds = computed(() =>
+    soundCues.value
+      .filter((c) => c.decision === 'pending' && !c.autoGenerate)
+      .sort((a, b) => (lineIndexById.value.get(a.startLineId) ?? 0) - (lineIndexById.value.get(b.startLineId) ?? 0))
+  );
+  const pendingEffects = computed(() => pendingSounds.value.filter((c) => c.kind !== 'bgm'));
+  const scheduledEffects = computed(() =>
+    soundCues.value.filter((c) => c.decision === 'pending' && c.autoGenerate && c.kind !== 'bgm')
+  );
+  const cuePosition = computed(() => pendingSounds.value.findIndex((c) => c.id === focusedCueId.value) + 1);
+  const showCue = (cue?: EpisodeSoundCue) => {
+    focusedCueId.value = cue?.id ?? '';
+    if (!cue) return;
+    locate(lineIndexById.value.get(cue.startLineId) ?? 0, false);
+    void nextTick(() =>
+      scrollRef.value
+        ?.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(cue.id)}"]`)
+        ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    );
+  };
+  const focusSound = (step: number) => {
+    const n = pendingSounds.value.length;
+    if (n)
+      showCue(pendingSounds.value[step === 0 ? 0 : ((cuePosition.value || (step < 0 ? 1 : 0)) - 1 + step + n) % n]);
+  };
+  const goToSounds = async () => {
+    await handleCancelProduce();
+    focusSound(0);
+  };
+  const setSoundChoice = async (cues: EpisodeSoundCue[], remove = false) => {
+    if (isMutating.value || !cues.length || episode.value.scriptRev === null) return;
+    const index = Math.max(
+      0,
+      pendingSounds.value.findIndex((c) => c.id === cues[0].id)
+    );
+    const scope = { workId: work.value.id, episodeId: episode.value.id, baseScriptRev: episode.value.scriptRev };
+    isMutating.value = true;
+    try {
+      const result = remove
+        ? await getEpisodesService().removeSoundCue({ ...scope, cueId: cues[0].id })
+        : await getEpisodesService().skipPendingCues({ ...scope, generateCueIds: cues.map((c) => c.id) });
+      detail.value = result.detail;
+      undoTargetRev.value = result.previousScriptRev;
+      showCue(pendingSounds.value[index] ?? pendingSounds.value[0]);
+      await workbenchStore.syncAfterEpisodeChange(true, false);
+    } catch (error) {
+      toast.error(extractWorkErrorMessage(error, '保存音效选择失败，请重试。'));
+    } finally {
+      isMutating.value = false;
+    }
+  };
+
   const quote = (index: number, extend = false): void => {
     if (!lines.value.length) return;
     const clamped = Math.max(0, Math.min(lines.value.length - 1, index));
@@ -450,14 +583,11 @@ export const useEpisodeStudio = (
   };
 
   // 自动前进规则（D / D3）：当前句由待处理变为完全可配音时自动定位下一处问题句；若当前句仍有缺项则停留！
-  watch(
-    [current, () => flags.value[current.value]?.length ?? 0],
-    ([idx, count], [prevIdx, prevCount]) => {
-      if (idx === prevIdx && prevCount > 0 && count === 0 && issues.value.length > 0) {
-        jump(1);
-      }
+  watch([current, () => flags.value[current.value]?.length ?? 0], ([idx, count], [prevIdx, prevCount]) => {
+    if (idx === prevIdx && prevCount > 0 && count === 0 && issues.value.length > 0) {
+      jump(1);
     }
-  );
+  });
 
   // 批量同署名提示条（不修改全局别名，只处理本集待确认句）
   const batchRows = computed<number[]>(() => {
@@ -516,9 +646,7 @@ export const useEpisodeStudio = (
       current.value = lineIndex;
       detail.value = updated;
       if (prevUnresolved) {
-        const remainingSame = updated.lines.some(
-          (l) => l.characterId === null && l.unresolvedName === prevUnresolved
-        );
+        const remainingSame = updated.lines.some((l) => l.characterId === null && l.unresolvedName === prevUnresolved);
         batch.value = remainingSame ? { speaker: prevUnresolved, roleId: characterId } : null;
       }
       await workbenchStore.syncAfterEpisodeChange(true, false);
@@ -548,9 +676,7 @@ export const useEpisodeStudio = (
       detail.value = updated;
       const assignedRoleId = updated.lines[lineIndex]?.characterId;
       if (prevUnresolved && assignedRoleId) {
-        const remainingSame = updated.lines.some(
-          (l) => l.characterId === null && l.unresolvedName === prevUnresolved
-        );
+        const remainingSame = updated.lines.some((l) => l.characterId === null && l.unresolvedName === prevUnresolved);
         batch.value = remainingSame ? { speaker: prevUnresolved, roleId: assignedRoleId } : null;
       }
       await workbenchStore.syncAfterEpisodeChange(true, true);
@@ -564,7 +690,13 @@ export const useEpisodeStudio = (
   const confirmDelivery = async (direction: string): Promise<void> => {
     const targetLine = lines.value[current.value];
     const trimmed = direction.trim();
-    if (!targetLine || !trimmed || targetLine.direction === trimmed || episode.value.scriptRev === null || isMutating.value) {
+    if (
+      !targetLine ||
+      !trimmed ||
+      targetLine.direction === trimmed ||
+      episode.value.scriptRev === null ||
+      isMutating.value
+    ) {
       return;
     }
 
@@ -637,8 +769,89 @@ export const useEpisodeStudio = (
     }
   };
 
+  const effectBatch = ref({ count: 0, requests: 0, retries: 0, message: '', running: false, task: '' });
+  let prepared: Awaited<ReturnType<typeof planEffects>>['entries'] = [];
+  let planVersion = 0;
+  let preparedRev: number | null = null;
+  let stopRequested = false;
+  let disposed = false;
+  const stopEffects = () => {
+    stopRequested = true;
+  };
+  const prepareEffects = async (version: number, seg?: SegmentHeadView) => {
+    if (version !== planVersion) return;
+    preparedRev = episode.value.scriptRev;
+    effectBatch.value = { count: 0, requests: 0, retries: 0, message: '', running: false, task: '' };
+    prepared = [];
+    const cues = scheduledEffects.value.filter((c) => !seg || seg.lineIds.includes(c.startLineId));
+    if (!cues.length) return;
+    const { entries, requests, retries } = await planEffects(desktopBridge().speech, cues);
+    if (version !== planVersion) return;
+    prepared = entries;
+    effectBatch.value = { ...effectBatch.value, count: entries.length, requests, retries };
+  };
+  const executeEffects = async () => {
+    const scope = { workId: work.value.id, episodeId: episode.value.id };
+    let rev = episode.value.scriptRev!;
+    let target = prepared[0].cue;
+    stopRequested = false;
+    effectBatch.value.running = true;
+    try {
+      const current = await getEpisodesService().get(scope.workId, scope.episodeId);
+      if (!current || current.episode.scriptRev !== preparedRev || preparedRev !== rev)
+        throw new Error('剧本已变化，请重新核对制作范围。');
+      await runEffects(
+        desktopBridge().speech,
+        prepared,
+        () => stopRequested || disposed,
+        (message, cue, task) => {
+          target = cue;
+          effectBatch.value.message = message;
+          effectBatch.value.task = task;
+        },
+        async (cue, libraryItemId) => {
+          const result = await getEpisodesService().saveSoundCue({
+            ...scope,
+            baseScriptRev: rev,
+            libraryItemId,
+            kind: 'sfx',
+            cueId: cue.id,
+            startLineId: cue.startLineId,
+            endLineId: cue.endLineId,
+            anchorKind: cue.anchorKind,
+            gainDb: cue.gainDb,
+            fadeInMs: cue.fadeInMs,
+            fadeOutMs: cue.fadeOutMs,
+            playMode: cue.playMode,
+            waitBeforeNextLine: !!cue.waitBeforeLineId,
+          });
+          rev = result.detail.episode.scriptRev!;
+          if (!disposed) detail.value = result.detail;
+        }
+      );
+      if (stopRequested || disposed) throw new Error('已停止后续生成。');
+      effectBatch.value.message = '音效已就绪，正在核对人声范围…';
+      return rev;
+    } catch (err) {
+      if (!disposed) {
+        trialState.value = null;
+        produceState.value = null;
+        showCue(target);
+        toast.error(
+          `第 ${(lineIndexById.value.get(target.startLineId) ?? 0) + 1} 句 · ${extractWorkErrorMessage(err, '请重试或移除此音效。')}`
+        );
+      }
+      return null;
+    } finally {
+      effectBatch.value.running = false;
+      effectBatch.value.task = '';
+      void assetStore.loadCatalog();
+      void workbenchStore.syncAfterEpisodeChange(true, false);
+    }
+  };
   const loadProducePlan = async (): Promise<void> => {
     if (episode.value.scriptRev === null) return;
+    const version = ++planVersion;
     produceState.value = {
       loading: true,
       skippingCues: false,
@@ -653,6 +866,16 @@ export const useEpisodeStudio = (
         baseScriptRev: episode.value.scriptRev,
       });
       if (!produceState.value) return;
+      if (plan.ok) await prepareEffects(version);
+      if (!produceState.value || version !== planVersion) return;
+      if (!plan.ok && plan.firstIssueLineId && plan.code === 'LIMIT') {
+        produceState.value = null;
+        const updated = await getEpisodesService().get(work.value.id, episode.value.id);
+        if (updated) detail.value = updated;
+        locate(lineIndexById.value.get(plan.firstIssueLineId) ?? 0);
+        toast.info(plan.message);
+        return;
+      }
       produceState.value = {
         ...produceState.value,
         loading: false,
@@ -677,6 +900,7 @@ export const useEpisodeStudio = (
     try {
       const result = await getEpisodesService().precheckGenerate(work.value.id, episode.value.id);
       if (!result.ok) {
+        if (result.issues.some((issue) => issue.kind === 'segment')) await onReload();
         const firstIdx = result.firstIssueLineId
           ? (lineIndexById.value.get(result.firstIssueLineId) ?? issues.value[0] ?? 0)
           : (issues.value[0] ?? 0);
@@ -734,6 +958,7 @@ export const useEpisodeStudio = (
   };
 
   const handleCancelProduce = async (): Promise<void> => {
+    planVersion++;
     const state = produceState.value;
     produceState.value = null;
     if (state?.plan && state.plan.ok && state.plan.quoteId && !state.submitting) {
@@ -746,8 +971,43 @@ export const useEpisodeStudio = (
   const handleConfirmProduce = async (approveCost: boolean, consentToUpload: boolean): Promise<void> => {
     const state = produceState.value;
     if (!state || !state.plan || !state.plan.ok || state.submitting || episode.value.scriptRev === null) return;
-    const plan = state.plan;
-    if (plan.pendingCueLabels.length > 0) return;
+    let plan = state.plan;
+    if (
+      plan.pendingCueLabels.length ||
+      ((effectBatch.value.requests || plan.recordSegments.length) && !approveCost) ||
+      (plan.recordSegments.length && !consentToUpload)
+    )
+      return;
+    if (prepared.length) {
+      produceState.value = { ...state, submitting: true };
+      const scope = { workId: work.value.id, episodeId: episode.value.id };
+      try {
+        if (plan.quoteId) await getEpisodesService().cancelProduceQuote({ ...scope, quoteId: plan.quoteId });
+        const baseScriptRev = await executeEffects();
+        if (!baseScriptRev || disposed) return;
+        const next = await getEpisodesService().planEpisodeProduce({ ...scope, baseScriptRev });
+        if (disposed) return;
+        const fingerprint = (item: typeof plan) =>
+          JSON.stringify([
+            item.mode,
+            item.workspaceId,
+            item.model,
+            item.references,
+            item.recordSegments,
+            item.reuseSegments,
+          ]);
+        if (!next.ok || next.pendingCueLabels.length || fingerprint(plan) !== fingerprint(next)) {
+          toast.info('制作范围已变化，请重新确认。');
+          await loadProducePlan();
+          return;
+        }
+        plan = next;
+      } catch (err) {
+        produceState.value = null;
+        toast.error(extractWorkErrorMessage(err, '请重新核对制作范围。'));
+        return;
+      }
+    }
 
     pauseMixAudio();
     player.closePlayer();
@@ -793,6 +1053,7 @@ export const useEpisodeStudio = (
         detail.value = result.detail;
         await workbenchStore.syncAfterEpisodeChange(true, false);
       }
+      if (!result.detail) await onReload();
       if (result.state === 'partial') {
         toast.info(result.message);
       } else {
@@ -834,6 +1095,7 @@ export const useEpisodeStudio = (
 
     if (activePrepOp !== operationId || activePrepAttempt !== nextAttempt) return;
 
+    activePrepOp = '';
     if (result.state === 'succeeded') {
       prepareState.value = null;
       await onReload();
@@ -889,7 +1151,7 @@ export const useEpisodeStudio = (
 
   const proposalRangeLabel = computed<string>(() => {
     const proposal = directorProposal.value;
-    if (!proposal || !proposal.changes.length) return '';
+    if (!proposal || !proposal.changes.length) return '声音安排';
     const positions = proposal.changes.map((item) => item.linePosition).sort((a, b) => a - b);
     const first = positions[0];
     const last = positions[positions.length - 1];
@@ -903,6 +1165,7 @@ export const useEpisodeStudio = (
   const proposalImpactLabel = computed<string>(() => {
     const proposal = directorProposal.value;
     if (!proposal) return '';
+    if (!proposal.changes.length) return '只更新混音，无需返录人声';
     const segNumbers = segments.value
       .map((seg, idx) => ({ seg, number: idx + 1 }))
       .filter(({ seg }) => proposal.rerecordSegmentIds.includes(seg.id))
@@ -912,21 +1175,21 @@ export const useEpisodeStudio = (
           : `第 ${number} 段（第 ${seg.firstPosition}–${seg.lastPosition} 句）`
       );
     const segNote = segNumbers.length ? ` · 涉及连录范围：${segNumbers.join('、')}` : '';
-    return episode.value.mixRev === null
-      ? `采纳后用于首次录制${segNote}`
-      : `采纳后需返录受影响连录段${segNote}`;
+    return episode.value.mixRev === null ? `采纳后用于首次录制${segNote}` : `采纳后需返录受影响连录段${segNote}`;
   });
 
   const canUndoDirector = computed<boolean>(
     () =>
       undoTargetRev.value !== null &&
       episode.value.scriptRev !== null &&
-      undoTargetRev.value < episode.value.scriptRev &&
+      undoTargetRev.value + 1 === episode.value.scriptRev &&
       !isMutating.value &&
       !directorBusy.value
   );
 
-  const canToggleBreak = computed<boolean>(() => quoted.value && range.value[0] === range.value[1] && range.value[0] > 0);
+  const canToggleBreak = computed<boolean>(
+    () => quoted.value && range.value[0] === range.value[1] && range.value[0] > 0
+  );
 
   const isCurrentLineManualBreak = computed<boolean>(() => {
     const idx = range.value[0];
@@ -943,11 +1206,7 @@ export const useEpisodeStudio = (
           : quoted.value
             ? range.value[0]
             : current.value;
-    const baseEnd = cue
-      ? cueEndIndex(cue)
-      : quoted.value && kind === 'bgm'
-        ? range.value[1]
-        : baseStart;
+    const baseEnd = cue ? cueEndIndex(cue) : quoted.value && kind === 'bgm' ? range.value[1] : baseStart;
     mixEditor.value = {
       kind,
       startIndex: Math.max(0, Math.min(lines.value.length - 1, baseStart)),
@@ -965,6 +1224,7 @@ export const useEpisodeStudio = (
     if (!editorState || episode.value.scriptRev === null || isMutating.value) return;
     isMutating.value = true;
     try {
+      const oldCueIndex = pendingSounds.value.findIndex((c) => c.id === mixEditor.value?.cue?.id);
       const result = await getEpisodesService().saveSoundCue({
         workId: work.value.id,
         episodeId: episode.value.id,
@@ -983,6 +1243,10 @@ export const useEpisodeStudio = (
       });
       detail.value = result.detail;
       undoTargetRev.value = result.previousScriptRev;
+      if (mixEditor.value?.cue?.decision === 'pending') {
+        const n = oldCueIndex;
+        showCue(pendingSounds.value[n] ?? pendingSounds.value[0]);
+      }
       mixEditor.value = null;
       await workbenchStore.syncAfterEpisodeChange(true, false);
       toast.success(editorState.kind === 'bgm' ? '配乐安排已更新' : '音效安排已更新');
@@ -998,6 +1262,7 @@ export const useEpisodeStudio = (
     if (!cue || episode.value.scriptRev === null || isMutating.value) return;
     isMutating.value = true;
     try {
+      const oldCueIndex = pendingSounds.value.findIndex((c) => c.id === mixEditor.value?.cue?.id);
       const result = await getEpisodesService().removeSoundCue({
         workId: work.value.id,
         episodeId: episode.value.id,
@@ -1006,6 +1271,10 @@ export const useEpisodeStudio = (
       });
       detail.value = result.detail;
       undoTargetRev.value = result.previousScriptRev;
+      if (mixEditor.value?.cue?.decision === 'pending') {
+        const n = oldCueIndex;
+        showCue(pendingSounds.value[n] ?? pendingSounds.value[0]);
+      }
       mixEditor.value = null;
       await workbenchStore.syncAfterEpisodeChange(true, false);
       toast.success(cue.kind === 'bgm' ? '已移除本段配乐' : '已移除本处音效');
@@ -1016,13 +1285,14 @@ export const useEpisodeStudio = (
     }
   };
 
-  const handleToggleSegmentBreak = async (): Promise<void> => {
-    if (!canToggleBreak.value || episode.value.scriptRev === null || isMutating.value) return;
+  const handleToggleSegmentBreak = async (fitLimits = false): Promise<void> => {
+    if ((!fitLimits && !canToggleBreak.value) || episode.value.scriptRev === null || isMutating.value) return;
     const targetLine = lines.value[range.value[0]];
     if (!targetLine) return;
     isMutating.value = true;
     try {
       const result = await getEpisodesService().toggleSegmentBreak({
+        fitLimits,
         workId: work.value.id,
         episodeId: episode.value.id,
         baseScriptRev: episode.value.scriptRev,
@@ -1032,7 +1302,9 @@ export const useEpisodeStudio = (
       undoTargetRev.value = result.previousScriptRev;
       clearSelection();
       await workbenchStore.syncAfterEpisodeChange(true, false);
-      toast.success('已更新连录段切分');
+      if (fitLimits && issues.value.length) locate(issues.value[0]);
+      else if (fitLimits) locate(targetLine.position - 1);
+      toast.success(fitLimits ? '已按建议拆分超限段，可撤销。请重新确认制作范围。' : '已更新连录段切分');
     } catch (error) {
       toast.error(extractWorkErrorMessage(error, '调整分段失败，请重试。'));
     } finally {
@@ -1072,6 +1344,7 @@ export const useEpisodeStudio = (
 
   const openSegmentTrial = async (seg: SegmentHeadView, forceRerecord = false): Promise<void> => {
     if (episode.value.scriptRev === null) return;
+    const version = ++planVersion;
     trialState.value = {
       segment: seg,
       forceRerecord,
@@ -1088,6 +1361,8 @@ export const useEpisodeStudio = (
         segmentId: seg.id,
         forceRerecord,
       });
+      if (plan.ok) await prepareEffects(version, seg);
+      if (version !== planVersion) return;
       if (!trialState.value || trialState.value.segment.id !== seg.id) return;
       trialState.value = {
         ...trialState.value,
@@ -1116,6 +1391,7 @@ export const useEpisodeStudio = (
   };
 
   const handleCancelTrial = async (): Promise<void> => {
+    planVersion++;
     const state = trialState.value;
     trialState.value = null;
     if (state?.plan && state.plan.ok && state.plan.quoteId && !state.submitting) {
@@ -1127,13 +1403,49 @@ export const useEpisodeStudio = (
 
   const handleConfirmTrial = async (approveCost: boolean, consentToUpload: boolean): Promise<void> => {
     const state = trialState.value;
-    if (!state || !state.plan || !state.plan.ok || !state.plan.quoteId || state.submitting) return;
+    if (
+      !state?.plan?.ok ||
+      state.submitting ||
+      (!state.plan.reused && (!approveCost || !consentToUpload)) ||
+      (effectBatch.value.requests && !approveCost)
+    )
+      return;
     trialState.value = { ...state, submitting: true, error: '' };
+    let plan = state.plan;
     try {
+      if (prepared.length) {
+        const scope = { workId: work.value.id, episodeId: episode.value.id };
+        if (plan.quoteId) await getEpisodesService().cancelTrialQuote({ ...scope, quoteId: plan.quoteId });
+        const baseScriptRev = await executeEffects();
+        if (!baseScriptRev || disposed) return;
+        if (plan.reused) {
+          trialState.value = null;
+          await handlePlaySegmentTrial(state.segment);
+          return;
+        }
+        const next = await getEpisodesService().planSegmentTrial({
+          ...scope,
+          baseScriptRev,
+          segmentId: state.segment.id,
+          forceRerecord: state.forceRerecord,
+        });
+        if (disposed) return;
+        const fingerprint = (item: typeof plan) =>
+          JSON.stringify([item.reused, item.workspaceId, item.model, item.references, item.compiledPreview]);
+        if (!next.ok || fingerprint(plan) !== fingerprint(next)) {
+          toast.info('本段范围已变化，请重新确认。');
+          await openSegmentTrial(state.segment, state.forceRerecord);
+          return;
+        }
+        plan = next;
+        prepared = [];
+        effectBatch.value.message = '';
+        trialState.value = { ...trialState.value!, plan };
+      }
       const result = await getEpisodesService().confirmSegmentTrial({
         workId: work.value.id,
         episodeId: episode.value.id,
-        quoteId: state.plan.quoteId,
+        quoteId: plan.quoteId,
         approveCost,
         consentToUpload,
       });
@@ -1144,6 +1456,7 @@ export const useEpisodeStudio = (
         toast.success(`第 ${state.segment.number} 段试制完成，现可直接回听`);
         return;
       }
+      await onReload();
       if (trialState.value) {
         trialState.value = {
           ...trialState.value,
@@ -1199,7 +1512,7 @@ export const useEpisodeStudio = (
     const opId = createOperationId();
     activeDirectorOp = opId;
     directorBusy.value = true;
-    directorPhase.value = 'thinking';
+    directorPhase.value = '';
     const backup = directorDraft.value;
     directorDraft.value = '';
 
@@ -1284,6 +1597,7 @@ export const useEpisodeStudio = (
         episodeId: episode.value.id,
         baseScriptRev: proposal.baseScriptRev,
         proposalId: proposal.id,
+        soundChanges: proposal.soundChanges?.map(({ label: _label, ...patch }) => patch),
         changes: proposal.changes.map((item) => ({
           lineId: item.lineId,
           direction: item.direction,
@@ -1300,7 +1614,7 @@ export const useEpisodeStudio = (
         locate(firstLineIdx, true, false);
       }
       await workbenchStore.syncAfterEpisodeChange(true, false);
-      toast.success('已采纳演法调整，可随时撤销');
+      toast.success('已采纳导演调整，可撤销');
     } catch (error) {
       const msg = extractWorkErrorMessage(error, '采纳演法调整失败，原剧本未变动。');
       if (msg.includes('旧提案') || msg.includes('已更新')) {
@@ -1313,12 +1627,7 @@ export const useEpisodeStudio = (
   };
 
   const handleUndoDirector = async (): Promise<void> => {
-    if (
-      undoTargetRev.value === null ||
-      episode.value.scriptRev === null ||
-      isMutating.value ||
-      directorBusy.value
-    ) {
+    if (undoTargetRev.value === null || episode.value.scriptRev === null || isMutating.value || directorBusy.value) {
       return;
     }
 
@@ -1370,7 +1679,9 @@ export const useEpisodeStudio = (
         completedChunks: event.completedChunks,
         totalChunks: event.totalChunks,
         reason: prepareState.value?.reason ?? null,
-        message: event.message ?? prepareState.value?.message ?? '',
+        message: event.message ?? '',
+        draft: event.draft,
+        updatedAt: event.updatedAt,
       };
     });
 
@@ -1423,6 +1734,11 @@ export const useEpisodeStudio = (
     () => episode.value.scriptRev,
     (nextRev, prevRev) => {
       if (prevRev !== null && nextRev !== null && nextRev !== prevRev) {
+        if (playingSegmentId.value) {
+          const rec = segments.value.find((seg) => seg.id === playingSegmentId.value)?.recording;
+          if (rec && player.isTrackActive('segment-trial-' + rec.requestId)) player.closePlayer();
+          playingSegmentId.value = '';
+        }
         if (undoTargetRev.value !== null && undoTargetRev.value !== prevRev) {
           undoTargetRev.value = null;
         }
@@ -1456,6 +1772,9 @@ export const useEpisodeStudio = (
   );
 
   onBeforeUnmount(() => {
+    planVersion++;
+    disposed = true;
+    stopEffects();
     disposeMixAudio();
     unsubscribeProgress?.();
     unsubscribeProgress = null;
@@ -1494,6 +1813,16 @@ export const useEpisodeStudio = (
     mixAudioDurationSec,
     segmentHeads,
     soundSummary,
+    pendingSounds,
+    pendingEffects,
+    scheduledEffects,
+    focusedCueId,
+    focusSound,
+    setSoundChoice,
+    cuePosition,
+    goToSounds,
+    effectBatch,
+    stopEffects,
     cuesByLineIndex,
     cueEndIndex,
     currentSceneIndex,
@@ -1556,6 +1885,7 @@ export const useEpisodeStudio = (
     handleConfirmProduce,
     handleToggleMixPlay,
     handleSeekMix,
+    handleRecovery,
     handleSelectMixVersion,
     handleExportCompleted,
     handleStopPrepare,

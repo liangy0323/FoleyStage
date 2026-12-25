@@ -102,19 +102,20 @@ if (!process.versions.electron) {
 
       const wav2s = makeWav(2, 300);
       const wavSeg = makeWav(1.6, 440);
-      let nextPosts = 0;
+      let nextPosts = 0, effects=0;
       let downloads = 0;
 
       qwenTransport.post = async (_config, action, body) => {
         assert.equal(phase, 'produce-and-remix', '重启阶段绝不应发起任何百炼请求');
         assert.equal(action, 'SpeechSynthesizer');
         assert.equal(body.model, NEXT);
-        nextPosts += 1;
+        if(body.input.references?.length)nextPosts++;
+        else effects++;
         await new Promise((r) => setTimeout(r, 90));
         return {
           status: 200,
           body: {
-            request_id: `s76-next-${nextPosts}`,
+            request_id: `s76-next-${nextPosts}-${effects}`,
             output: {
               finish_reason: 'stop',
               audio: {
@@ -206,7 +207,7 @@ if (!process.versions.electron) {
               { id: 'seg1', lineIds: ['L01'], reason: '开篇点题' },
               { id: 'seg2', lineIds: ['L02', 'L03', 'L04', 'L05'], reason: '四句连录对白' },
             ],
-            soundCues: [],
+            soundCues: Array.from({length:10},(_,i)=>({id:'cue'+i,kind:'sfx',label:'钟楼敲击第'+(i+1)+'声',startLineId:i<2?'L01':'L0'+(2+i%4),anchorKind:'middle'})),
           });
           return;
         }
@@ -225,7 +226,7 @@ if (!process.versions.electron) {
           );
           const linVoice = db.prepare("SELECT voice_id FROM characters WHERE name = '林夏' LIMIT 1").get()?.voice_id ?? null;
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ nextPosts, downloads, mixCount, prodActivityCount, linVoice }));
+          res.end(JSON.stringify({ nextPosts, effects, downloads, mixCount, prodActivityCount, linVoice }));
           return;
         }
 
@@ -405,7 +406,7 @@ if (!process.versions.electron) {
       const runInPage = async (mode) => {
         const delay = (ms) => new Promise((r) => setTimeout(r, ms));
         const assertOk = (ok, label) => {
-          if (!ok) throw Error(`[${mode}] ${label} | body=${document.body.innerText.slice(-600)}`);
+          if (!ok) throw Error(`[${mode}] ${label} | body=${document.body.innerText.slice(-1250)}`);
         };
         const list = (s) => [...document.querySelectorAll(s)];
         const vis = (s) => list(s).filter((el) => el.getClientRects().length);
@@ -418,7 +419,7 @@ if (!process.versions.electron) {
             if (v) return v;
             await delay(50);
           }
-          throw Error(`[${mode}] timeout: ${label} | body=${document.body.innerText.slice(-600)}`);
+          throw Error(`[${mode}] timeout: ${label} | body=${document.body.innerText.slice(-1250)}`);
         };
         const setField = (el, v) => {
           assertOk(Boolean(el), 'missing field');
@@ -437,23 +438,69 @@ if (!process.versions.electron) {
         await wait(() => find('.episode-stage') && list('.episode-stage__line').length === 5, '进入导演台');
 
         if (mode === 'produce-and-remix') {
-          // 1. 点击「生成配音」-> 查看整集范围（2 段 5 句）-> 先取消验证零请求
-          const genBtn = await wait(() => find('.base-page-header button', '生成配音'), '顶部展示生成配音');
-          genBtn.click();
-          const dlg1 = await wait(() => findDialog('确认整集配音范围'), '打开整集配音确认框');
-          await wait(() => dlg1.innerText.includes('新录 2 段（5 句）'), '展示新录 2 段 5 句');
+          const nav='.episode-stage__cue-nav';
+          find(nav+' button','声音素材待匹配 10 处').click();
+          await wait(()=>find('.episode-stage__cue-focus','第1声'),'定位第一处');
+          find(nav+' button','下一处').click();
+          await wait(()=>find('.episode-stage__cue-focus','第2声'),'同句第二处');
+          find(nav+' button','上一处').click();
+          await wait(()=>find('.episode-stage__cue-focus','第1声'),'上一处返回');
+          find('.base-page-header button','生成配音').click();
+          const blocked=await wait(()=>findDialog('确认整集配音范围'),'未决定禁止整集');
+          (await wait(()=>[...blocked.querySelectorAll('button')].find(b=>b.innerText.includes('去处理')),'去处理')).click();
+          await wait(()=>!findDialog('确认整集配音范围'),'返回导演台');
+          find(nav+' button','剩余音效全部选 AI').click();
+          await wait(()=>find(nav,'随制作生成 10 处'),'批量已选');
+          find('.episode-stage__try').click();
+          const trial=await wait(()=>findDialog('单段试制'),'试制只含两处');
+          await wait(()=>trial.innerText.includes('音效 2 处'),'试制音效范围');
+          assertOk((await state()).effects===0,'确认前零请求');
+          trial.querySelectorAll('input[type=checkbox]').forEach(b=>b.click());
+          (await wait(()=>[...trial.querySelectorAll('button')].find(b=>b.innerText.includes('确认试制本段')&&!b.disabled),'确认本段')).click();
+          await wait(()=>find(nav,'随制作生成 8 处')&&find('button[aria-label="回听第 1 段"]'),'试制完成');
+          find('button[aria-label="回听第 1 段"]').click();
+          await wait(()=>find('.global-audio-player','第 1 段试制'),'带音效回听');
+          find('.episode-stage__sound button','移除音效').click();
+          await wait(()=>find(nav,'随制作生成 7 处'),'移除后剩余七处');
+          find('.base-page-header button','生成配音').click();
+          const dlg1=await wait(()=>findDialog('确认局部返录与混音'),'复用试制段');
+          await wait(()=>dlg1.innerText.includes('音效 7 处'),'只补七处');
           [...dlg1.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '取消').click();
-          await wait(() => !findDialog('确认整集配音范围'), '取消关闭确认框');
+          await wait(() => !findDialog('确认局部返录与混音'), '取消关闭确认框');
           let st = await state();
-          assertOk(st.nextPosts === 0, '取消确认后云端请求应为 0');
+          assertOk(st.nextPosts===1&&st.effects===2,'回听和取消无新增请求');
 
           // 2. 再次点「生成配音」-> 勾选双项授权 -> 确认生成 -> 完整走过进度页与混音，产出版本 1
           find('.base-page-header button', '生成配音').click();
-          const dlg2 = await wait(() => findDialog('确认整集配音范围'), '再次打开整集配音确认框');
+          const dlg2 = await wait(() => findDialog('确认局部返录与混音'), '再次打开整集配音确认框');
           await wait(() => dlg2.querySelectorAll('input[type="checkbox"]').length === 2, '加载两条授权复选框');
+          const panel=dlg2.querySelector('.produce-dialog');
+          // 只扩展测试 DOM 的明细行，不改变真实报价或确认范围。
+          const groups=panel.querySelectorAll('.produce-dialog__section ul');
+          const copies=[];
+          for(const [group,count] of [[groups[0],18],[groups[groups.length-1],6]]){
+            while(group.children.length<count){
+              const copy=group.firstElementChild.cloneNode(true);
+              copies.push(copy);
+              group.appendChild(copy);
+            }
+          }
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          panel.scrollTop=panel.scrollHeight;
+          assertOk(panel.scrollHeight>panel.clientHeight && panel.scrollTop>0 && Math.abs(panel.scrollTop+panel.clientHeight-panel.scrollHeight)<2,'正文应能滚动到底');
+          const boxes=[...dlg2.querySelectorAll('.base-dialog__footer input')];
+          assertOk(boxes.filter(el=>el.getBoundingClientRect().bottom<=innerHeight&&el.getBoundingClientRect().top>=0).length===2,'两项授权不能被裁切');
+          const submit=[...dlg2.querySelectorAll('button')].find(el=>el.innerText.includes('确认返录并混音'));
+          for(const box of boxes){
+            box.click();
+            await new Promise(resolve=>setTimeout(resolve,40));
+            assertOk(submit.disabled,'任意一项未勾选时不得提交');
+            box.click();
+          }
+          for(const copy of copies)copy.remove();
           dlg2.querySelectorAll('input[type="checkbox"]').forEach((box) => box.click());
           const go1 = await wait(() => {
-            const b = [...dlg2.querySelectorAll('button')].find((el) => el.innerText.includes('确认生成配音'));
+            const b = [...dlg2.querySelectorAll('button')].find((el) => el.innerText.includes('确认返录并混音'));
             return b && !b.disabled ? b : null;
           }, '确认生成配音按钮解锁');
           go1.click();
@@ -464,7 +511,7 @@ if (!process.versions.electron) {
             '整集配音与本地混音完成并显示版本 1'
           );
           st = await state();
-          assertOk(st.nextPosts === 2 && st.mixCount === 1, `首次整集应发 2 次 Next 并产出 1 版混音：${JSON.stringify(st)}`);
+          assertOk(st.nextPosts === 2 && st.effects===9 && st.mixCount === 1, `首次整集应发 2 次 Next 并产出 1 版混音：${JSON.stringify(st)}`);
 
           // 点击底部整集播放再暂停，验证音频真实可读
           find('.episode-stage__player button[aria-label="播放整集配音"]').click();
@@ -531,7 +578,7 @@ if (!process.versions.electron) {
           go3.click();
           await wait(() => Boolean(find('.episode-stage__player button', '版本 3')), '更新混音完成并产出版本 3');
           st = await state();
-          assertOk(st.nextPosts === 3 && st.mixCount === 3, `更新混音绝不增加人声请求：${JSON.stringify(st)}`);
+          assertOk(st.nextPosts === 3 && st.effects===9 && st.mixCount === 3, `更新混音绝不增加人声请求：${JSON.stringify(st)}`);
 
           // 5. 打开历史版本弹窗切换回听版本 1 -> 截图抽检
           find('.episode-stage__player button', '版本 3').click();

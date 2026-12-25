@@ -1,3 +1,4 @@
+import { ffmpegBinary } from './ffmpeg';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, constants, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -96,7 +97,7 @@ export const buildLrcFromMixPlan = (
 const measureLoudness = (wavBytes: Buffer): Promise<{ integratedLufs: number; truePeakDbtp: number } | null> =>
   new Promise((resolve) => {
     const proc = spawn(
-      'ffmpeg',
+      ffmpegBinary(),
       ['-hide_banner', '-nostats', '-i', 'pipe:0', '-af', 'ebur128=peak=true', '-f', 'null', '-'],
       { windowsHide: true }
     );
@@ -164,12 +165,12 @@ const encodeMasterWithFfmpeg = (wavBytes: Buffer, format: 'mp3_320' | 'flac', ga
       args.push('-ar', '48000', '-ac', '2', '-c:a', 'flac', '-f', 'flac', 'pipe:1');
     }
 
-    const proc = spawn('ffmpeg', args, { windowsHide: true });
+    const proc = spawn(ffmpegBinary(), args, { windowsHide: true });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     proc.stdout.on('data', (chunk: Buffer) => out.push(chunk));
     proc.stderr.on('data', (chunk: Buffer) => err.push(chunk));
-    proc.once('error', () => reject(new WorkError('编码 MP3 / FLAC 需要本机安装 FFmpeg，请安装后重试。')));
+    proc.once('error', () => reject(new WorkError('无法启动内置音频编码器，请检查安装文件后重试。')));
     proc.once('close', (code) => {
       if (code === 0 && out.length > 0) {
         resolve(Buffer.concat(out));

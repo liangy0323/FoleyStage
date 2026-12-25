@@ -1,26 +1,11 @@
 import { Agent, ProxyAgent, request } from 'undici';
 import { z } from 'zod';
-import type { SpeechBuiltin, SpeechInput } from '@foleystage/shared';
+import type { SpeechInput } from '@foleystage/shared';
 import type { SpeechConnection, SpeechTransport, SpeechReply } from '@/types';
 import { workspaceId } from '@/core/settings-validation';
 
 export const PLUS = 'qwen-audio-3.1-tts-plus';
 export const NEXT = 'qwen-audio-3.1-tts-next';
-/** 北京区 Plus 目录。只取文档样音，不把试听权当作 Next 参考音频上传权。 */
-const voices = [
-  ['longanlingxin_v3.1', '龙安灵心', 'female', '6a4b3c2d1e0f9279'],
-  ['xunanchuan_v3.1', '许南川', 'male', '6a4b3c2d1e0f927e'],
-  ['longanhuan_v3.1', '龙安欢', 'female', '6a4b3c2d1e0f9273'],
-  ['longanfengyue_v3.1', '龙安风悦', 'female', '6a4b3c2d1e0f9270'],
-] as const;
-export const builtinCatalog = (): SpeechBuiltin[] =>
-  voices.map(([remoteId, name, gender]) => ({ id: remoteId, remoteId, name, gender, model: PLUS }));
-export const sampleUrl = (id: string): string => {
-  const row = voices.find(([key]) => key === id);
-  if (!row) throw new Error('NO_SAMPLE');
-  return 'https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/audios/' + row[3] + '.wav';
-};
-
 /** 只从百炼及阿里云 OSS 下载，不跟随跳转，不携带百炼鉴权头。 */
 export const checkedUrl = (raw: string): string => {
   const url = new URL(raw);
@@ -38,8 +23,7 @@ export const checkedUrl = (raw: string): string => {
     url.hash ||
     !(
       url.hostname === 'dashscope.aliyuncs.com' ||
-      /^(?:[a-z0-9-]+\.)?oss-(?:[a-z]{2}-[a-z0-9]+|accelerate)\.aliyuncs\.com$/.test(url.hostname) ||
-      voices.some(([id]) => sampleUrl(id) === url.href)
+      /^(?:[a-z0-9-]+\.)?oss-(?:[a-z]{2}-[a-z0-9]+|accelerate)\.aliyuncs\.com$/.test(url.hostname)
     )
   )
     throw new Error('INVALID_URL');

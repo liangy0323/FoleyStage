@@ -1,3 +1,4 @@
+import { withTaskStatus } from '@/core/task-status';
 import { app, nativeImage, utilityProcess, type BrowserWindow } from 'electron';
 import {
   IPC_CHANNELS,
@@ -26,6 +27,7 @@ import {
   type UpdateEpisodeLineInput,
   type UpdateSegmentSoundInput,
 } from '@foleystage/shared';
+import { systemSecretCodec } from '@/core/settings-secrets';
 import { getDatabase } from '@/core/database';
 import { createEpisodesService } from '@/core/episodes';
 import type { SettingsService } from '@/core/settings-service';
@@ -58,6 +60,7 @@ const runSafe = async <T>(run: () => Promise<T>, fallbackMessage: string): Promi
  */
 export const registerEpisodesHandlers = (settings: SettingsService): { stopByWork: (workId: string) => void } => {
   const service = createEpisodesService(getDatabase(), settings, {
+    codec: systemSecretCodec,
     verifyImage: verifyImageBuffer,
     launchWorker: () =>
       utilityProcess.fork(getAgentWorkerPath(), [], {
@@ -89,7 +92,7 @@ export const registerEpisodesHandlers = (settings: SettingsService): { stopByWor
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_EXTRACT_CAST, (win, input: ExtractCastInput) => {
     ensureBound(win);
-    return runSafe(() => service.extractCast(input), '提取角色失败，请重试或手动添加角色。');
+    return runSafe(() => withTaskStatus(win,input?.operationId,()=>service.extractCast(input)), '提取角色失败，请重试或手动添加角色。');
   });
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_PREPARE, (win, input: PrepareEpisodeInput) => {
@@ -160,7 +163,7 @@ export const registerEpisodesHandlers = (settings: SettingsService): { stopByWor
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_CONFIRM_SEGMENT_TRIAL, (win, input: ConfirmSegmentTrialInput) => {
     ensureBound(win);
-    return service.confirmSegmentTrial(input);
+    return withTaskStatus(win,input?.quoteId,()=>service.confirmSegmentTrial(input));
   });
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_CANCEL_TRIAL_QUOTE, (_win, input: CancelTrialQuoteInput) =>
@@ -192,6 +195,9 @@ export const registerEpisodesHandlers = (settings: SettingsService): { stopByWor
     service.cancelProduceQuote(input)
   );
 
+  handleRendererRequest(IPC_CHANNELS.EPISODES_RECOVER, (_win, input: import('@foleystage/shared').EpisodeRecoveryInput) =>
+    runSafe(() => service.recover(input), '恢复录音失败，请重试。')
+  );
   handleRendererRequest(IPC_CHANNELS.EPISODES_MIX_AUDIO, (_win, input: ReadMixAudioInput) =>
     runSafe(() => service.readMixAudio(input), '读取整集混音音频失败。')
   );

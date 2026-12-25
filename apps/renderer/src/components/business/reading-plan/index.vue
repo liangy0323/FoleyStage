@@ -26,10 +26,13 @@
         @blur="handleCommitTitle"
         @keydown.enter.prevent="handleCommitTitle"
       />
+      <base-button v-if="cleaned.removed" size="sm" variant="ghost" @click="showRaw = !showRaw">
+        {{ showRaw ? '查看清洗预览' : '查看原稿 · 已过滤 ' + cleaned.removed + ' 行' }}
+      </base-button>
       <textarea
         ref="sourceRef"
         readonly
-        :value="props.manuscript.body.slice(currentPart.startOffset, currentPart.endOffset)"
+        :value="showRaw ? rawText : cleaned.text"
         aria-label="本集原稿"
       />
       <div v-if="!currentPart.episodeId" class="reading-plan__actions">
@@ -46,6 +49,7 @@
 </template>
 
 <script setup lang="ts">
+import { cleanManuscript } from '@foleystage/shared';
 import { toast } from '@/composables';
 import type { BookPlanPart, WorkBookManuscript } from '@/types';
 import { mapTextareaCursorToRawOffset, mergeBookPlanParts, splitBookPlanPart } from '@/utils';
@@ -69,6 +73,9 @@ const emits = defineEmits<Emits>();
 const limit = ref(50);
 const sourceRef = useTemplateRef<HTMLTextAreaElement>('sourceRef');
 const currentPart = computed<BookPlanPart | undefined>(() => props.manuscript.parts[currentIndex.value]);
+const showRaw = ref(false);
+const rawText = computed(() => currentPart.value ? props.manuscript.body.slice(currentPart.value.startOffset, currentPart.value.endOffset) : '');
+const cleaned = computed(() => cleanManuscript(rawText.value));
 const nextPart = computed<BookPlanPart | undefined>(() => props.manuscript.parts[currentIndex.value + 1]);
 const titleDraft = ref('');
 

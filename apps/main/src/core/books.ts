@@ -1,3 +1,6 @@
+import { taskStatus } from '@/core/task-status';
+import { lookupPublishedBook } from './book-search';
+import { productionText } from '@foleystage/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -55,6 +58,7 @@ const draftCastSchema: z.ZodType<DraftCastCharacter> = z.strictObject({
   gender: genderSchema.nullish(),
   ageBand: ageBandSchema.nullish(),
   voiceId: idSchema.nullish(),
+  voiceAdvice: z.strictObject({prompt:z.string().max(500),preview:z.string().max(200),usedOutline:z.boolean()}).optional(),
   evidence: z.string().trim().max(400).optional(),
 });
 
@@ -242,13 +246,21 @@ const runSingleWorkerJson = (
     }
     signal.addEventListener('abort', onAbort, { once: true });
 
+    let nextUpdate=0;
     worker.on('message', (raw) => {
+      if(settled) return;
       const parsed = eventSchema.safeParse(raw);
       if (!parsed.success) return;
       const ev = parsed.data;
+      if(ev.type==='thinking') taskStatus('模型正在分析资料');
+      if(ev.type==='delta' && Date.now()>=nextUpdate){
+        taskStatus(kind==='research'?'正在整理故事档案':'正在生成大纲建议，尚未采纳');
+        nextUpdate=Date.now()+500;
+      }
       if (ev.type === 'receipt') {
         lastReceipt = ev.receipt;
       } else if (ev.type === 'complete') {
+        taskStatus('正在核对建议');
         finish({ ok: true, text: ev.text, receipt: lastReceipt });
       } else if (ev.type === 'error') {
         const mapped =
@@ -405,12 +417,21 @@ export const importWorkBook = async (
 
       if (input.work) {
         workId = randomUUID();
-        const initialOutline = input.work.outlineMd?.trim() || null;
+        // 即使跳过 AI 或离线，也能从用户已提供的材料建立可追溯的开篇档案。
+        const openingParts = (selectedParts.length ? selectedParts : parts).slice(0, 3);
+        const excerpts = openingParts.map(part => productionText(input.manuscriptText.slice(part.startOffset, Math.min(part.endOffset, part.startOffset + 1800))).slice(0, 360));
+        const titles = openingParts.map(part => part.title).filter(Boolean);
+        const initialOutline = [
+          input.work.outlineMd?.trim(),
+          input.work.synopsis?.trim() && !input.work.outlineMd?.includes(input.work.synopsis.trim()) ? '## 作品简介\n\n' + input.work.synopsis.trim() : '',
+          titles.length ? '## 开篇目录\n\n' + titles.join(' · ') : '',
+          !input.work.outlineMd?.trim() && excerpts.some(Boolean) ? '## 开篇原稿摘录\n\n' + excerpts.filter(Boolean).map(s => '> ' + s.replace(/\r?\n/g, '\n> ')).join('\n\n') : '',
+        ].filter(Boolean).join('\n\n') || null;
         syncedOutlineMd = initialOutline;
         const initialBookRev = initialOutline ? 1 : 0;
         db.prepare(
           `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
-           VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"schemaVersion":1}')`
+           VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           workId,
           input.work.defaultMode ?? input.mode,
@@ -421,7 +442,8 @@ export const importWorkBook = async (
           initialOutline,
           now,
           now,
-          initialBookRev
+          initialBookRev,
+          JSON.stringify({schemaVersion: 1, provisional: !input.work.outlineMd?.trim()})
         );
         if (initialOutline) {
           db.prepare(
@@ -805,6 +827,7 @@ export const applyWorkCast = async (db: DatabaseSync, rawInput: ApplyCastInput):
 export const createStoryAndResearchService = (
   db: DatabaseSync,
   deps: {
+    lookupBook?: typeof lookupPublishedBook;
     settings?: Pick<SettingsService, 'chatConnection'>;
     launchWorker?: () => WorkerLike;
   }
@@ -869,8 +892,18 @@ export const createStoryAndResearchService = (
         return { ok: false, code: 'CONFIG', message: '尚未配置聊天模型密钥，请前往设置配置后重试。' };
       }
 
-      // 严格只发送书名与作者，绝不携带任何原稿正文（验收 B02 / B09）
-      const payload = JSON.stringify({ title: input.title, author: input.author });
+      let evidence;
+      try {
+        evidence = await (deps.lookupBook ?? lookupPublishedBook)(input.title, input.author, config.proxyUrl);
+      } catch {
+        return { ok: false, code: 'NETWORK', message: '公开书目暂时无法访问，可稍后重查或直接导入原稿。' };
+      }
+      if (!evidence) return {
+        ok: true, found: false, summary: '', outlineMd: '', sourceNote: '未查到书名与作者均匹配且有简介的公开书目，可直接导入原稿。',
+        usage: {knownTokens:0,missing:0,calls:0,tools:0},
+      };
+      taskStatus('已匹配书名与作者，等待模型整理');
+      const payload = JSON.stringify({ title: input.title, author: input.author, evidence });
       const ctrl = new AbortController();
       const outcome = await runSingleWorkerJson(deps.launchWorker, config, 'research', payload, ctrl.signal, 90_000);
       if (!outcome.ok) {
@@ -893,9 +926,9 @@ export const createStoryAndResearchService = (
         return {
           ok: true,
           found: validated.data.found,
-          summary: validated.data.summary.trim(),
-          outlineMd: validated.data.outlineMd.trim(),
-          sourceNote: validated.data.sourceNote.trim(),
+          summary: validated.data.found ? validated.data.summary.trim() : '',
+          outlineMd: validated.data.found ? validated.data.outlineMd.trim() : '',
+          sourceNote: validated.data.found ? '公开资料来源 ' + evidence.url : '检索到的公开资料不足以确认剧情。',
           usage,
         };
       } catch {

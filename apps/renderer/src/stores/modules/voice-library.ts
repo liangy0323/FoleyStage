@@ -20,8 +20,8 @@ const revokeBlobUrl = (url?: string): void => {
 };
 
 /**
- * 音色设计工坊状态仓库：统一管理我的音色、内置声音与音色克隆，
- * 并将个人音色总量（设计 + 克隆，不含内置声音）实时同步到工作台概况。
+ * 音色设计工坊状态仓库：统一管理我的音色与音色克隆，
+ * 并将个人音色总量（设计 + 克隆）实时同步到工作台概况。
  */
 export const useVoiceLibraryStore = defineStore('voice-library', () => {
   const workbenchStore = useWorkbenchStore();
@@ -32,7 +32,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
   const loadFailed = ref(false);
   let loadSeq = 0;
 
-  const personalVoiceCount = computed<number>(() => voices.value.filter((item) => item.source !== 'preset').length);
+  const personalVoiceCount = computed<number>(() => voices.value.length);
 
   const syncWorkbenchVoices = (): void => {
     workbenchStore.syncVoiceCount(personalVoiceCount.value);
@@ -80,6 +80,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
   const ensurePlayableAudioUrl = (voice: VoiceActorOption) => getVoiceLibraryService().ensurePlayableAudioUrl(voice);
 
   const generateDesignTrial = async (input: {
+    onJob?:(id:string)=>void;
     prompt: string;
     previewText: string;
     gender: CharacterGender;
@@ -118,7 +119,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
     id: string,
     patch: UpdateVoiceProfileInput
   ): Promise<VoiceActorOption | undefined> => {
-    const index = voices.value.findIndex((item) => item.id === id && item.source !== 'preset');
+    const index = voices.value.findIndex((item) => item.id === id);
     if (index < 0) return undefined;
 
     const previous = voices.value[index];
@@ -139,9 +140,9 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
 
   const deletePersonalVoices = async (
     ids: readonly string[]
-  ): Promise<{ deletedIds: string[]; detachedBindingCount: number }> => {
+  ): Promise<{ deletedIds: string[]; failures?:{id:string;message:string}[]; detachedBindingCount: number }> => {
     const requested = new Set(ids);
-    const targets = voices.value.filter((item) => requested.has(item.id) && item.source !== 'preset');
+    const targets = voices.value.filter((item) => requested.has(item.id));
     if (!targets.length) {
       return { deletedIds: [], detachedBindingCount: 0 };
     }

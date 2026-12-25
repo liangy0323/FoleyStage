@@ -139,6 +139,7 @@ const desktopEpisodesService: EpisodesService = {
         episodeId: String(input.episodeId),
         baseScriptRev: Number(input.baseScriptRev),
         proposalId: String(input.proposalId),
+        soundChanges: input.soundChanges?.map((item) => ({ ...item })),
         changes: Array.from(input.changes, (item) => ({
           lineId: String(item.lineId),
           direction: String(item.direction),
@@ -200,6 +201,7 @@ const desktopEpisodesService: EpisodesService = {
   async toggleSegmentBreak(input) {
     try {
       return await desktopBridge().episodes.toggleSegmentBreak({
+        ...(input.fitLimits ? { fitLimits: true } : {}),
         workId: String(input.workId),
         episodeId: String(input.episodeId),
         baseScriptRev: Number(input.baseScriptRev),
@@ -268,6 +270,7 @@ const desktopEpisodesService: EpisodesService = {
   async skipPendingCues(input) {
     try {
       return await desktopBridge().episodes.skipPendingCues({
+        ...(input.generateCueIds ? { generateCueIds: input.generateCueIds.map(String) } : {}),
         workId: String(input.workId),
         episodeId: String(input.episodeId),
         baseScriptRev: Number(input.baseScriptRev),
@@ -311,6 +314,7 @@ const desktopEpisodesService: EpisodesService = {
       quoteId: String(input.quoteId),
     }),
   onProduceProgress: (listener) => desktopBridge().episodes.onProduceProgress(listener),
+  recover: (input) => desktopBridge().episodes.recover(input),
   async readMixAudio(input) {
     try {
       return await desktopBridge().episodes.readMixAudio({

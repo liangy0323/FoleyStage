@@ -6,7 +6,7 @@
           <strong>{{ props.name || '新建音色' }}</strong>
           <span v-if="props.work">《{{ props.work }}》</span>
         </div>
-        <small>{{ formatVoiceAgeGroup(props.ageGroup) }} · {{ formatVoiceGender(props.gender) }}</small>
+        <small>{{ (props.ageGroup ? formatVoiceAgeGroup(props.ageGroup) : '未指定') }} · {{ (props.gender ? formatVoiceGender(props.gender) : '未指定') }}</small>
       </header>
       <p v-if="props.preview.trim()" class="prompt-assistant__sample" :title="props.preview">
         <base-icon icon="AudioLines" :size="15" aria-hidden="true" />
@@ -57,7 +57,7 @@
       </div>
     </template>
     <div v-if="status" role="status" class="prompt-assistant__status">
-      <small>{{ status }}</small>
+      <small>{{ status }}</small><task-time v-if="isRevising" :pulse="draft || status" />
       <base-button v-if="!isRevising && request.trim()" size="xs" variant="ghost" @click="retry">重新整理</base-button>
     </div>
 
@@ -79,6 +79,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import AiPromptBar from '@/components/business/ai-prompt-bar/index.vue';
 import type { AiPromptSendOptions, CharacterAgeGroup, CharacterGender } from '@/types';
 import { formatVoiceAgeGroup, formatVoiceGender, VOICE_DESIGN_PROMPT_MAX_CHARS as maxChars } from '@/utils';
@@ -90,6 +91,7 @@ import { useSettingsStore } from '@/stores';
  * 声音描述 AI 整理助手上下文参数
  */
 interface Props {
+  roleDraft?: {workId?:string;title:string;profile:string;evidence:string;outline:string};
   /**
    * 音色或角色展示名
    */
@@ -108,12 +110,12 @@ interface Props {
   /**
    * 当前声线性别
    */
-  gender: CharacterGender;
+  gender: CharacterGender|null;
 
   /**
    * 当前声线年龄段
    */
-  ageGroup: CharacterAgeGroup;
+  ageGroup: CharacterAgeGroup|null;
 
   /**
    * 当前试镜台词原文
@@ -166,7 +168,7 @@ const handleRevise = async (detail: string, options: AiPromptSendOptions) => {
   revision.value.text = original;
   if (!hasSuggestion.value) draft.value = '';
   isRevising.value = true;
-  status.value = '正在整理声音描述…';
+  status.value = '等待模型响应…';
   request.value = '';
   let streamed = '';
   try {
@@ -176,15 +178,16 @@ const handleRevise = async (detail: string, options: AiPromptSendOptions) => {
         operationId: crypto.randomUUID(),
         ...options,
         name: props.name,
-        age: formatVoiceAgeGroup(props.ageGroup),
-        gender: formatVoiceGender(props.gender),
+        age: (props.ageGroup ? formatVoiceAgeGroup(props.ageGroup) : '未指定'),
+        gender: (props.gender ? formatVoiceGender(props.gender) : '未指定'),
         preview: props.preview,
         draft: original,
         request: pendingDetail,
-        ...(props.workId && props.characterId ? { character: { workId: props.workId, id: props.characterId } } : {}),
+        ...(props.roleDraft ? {roleDraft:{...props.roleDraft}} : props.workId && props.characterId ? { character: { workId: props.workId, id: props.characterId } } : {}),
       },
       controller.signal,
       (event) => {
+        if(pending!==controller) return;
         if (event.status === 'thinking') status.value = '模型正在思考…';
         if (event.delta) {
           status.value = '正在生成…';

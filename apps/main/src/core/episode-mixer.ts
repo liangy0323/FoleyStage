@@ -1,3 +1,4 @@
+import { ffmpegBinary } from './ffmpeg';
 import { spawn } from 'node:child_process';
 import type { EpisodeLine, EpisodeSegment, EpisodeSoundCue } from '@foleystage/shared';
 import { WorkError } from '@/core/works';
@@ -100,12 +101,12 @@ export const decodeWavToStereo48k = (bytes: Buffer): DecodedStereoPcm | null => 
 };
 
 /**
- * 借助系统 FFmpeg 将非 PCM WAV（如内置 OGG Opus、外部导入 MP3/M4A/FLAC）无损解码为 48 kHz 立体声 WAV。
+ * 借助内置 FFmpeg 将非 PCM WAV（如内置 OGG Opus、外部导入 MP3/M4A/FLAC）无损解码为 48 kHz 立体声 WAV。
  */
 const transcodeViaFfmpegToWav = (bytes: Buffer): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     const proc = spawn(
-      'ffmpeg',
+      ffmpegBinary(),
       ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 'wav', '-acodec', 'pcm_s16le', '-ar', '48000', '-ac', '2', 'pipe:1'],
       { windowsHide: true }
     );
@@ -113,7 +114,7 @@ const transcodeViaFfmpegToWav = (bytes: Buffer): Promise<Buffer> =>
     const err: Buffer[] = [];
     proc.stdout.on('data', (chunk: Buffer) => out.push(chunk));
     proc.stderr.on('data', (chunk: Buffer) => err.push(chunk));
-    proc.once('error', () => reject(new WorkError('解码非 WAV 音频素材需要本机安装 FFmpeg，请安装后重试。')));
+    proc.once('error', () => reject(new WorkError('无法启动内置音频解码器，请检查安装文件后重试。')));
     proc.once('close', (code) => {
       if (code === 0 && out.length > 0) {
         resolve(Buffer.concat(out));

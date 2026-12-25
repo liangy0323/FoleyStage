@@ -4,6 +4,7 @@
  * 纯讨论不改稿、停止中断不改稿、局部演法提案（含手改警示/放弃/采纳/撤销/手改后旧提案失效拦截）
  * 以及重启持久化与零语音请求（验收 D4、E、I）。
  */
+import { seedLegacyVoice } from '../legacy-voice.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -330,13 +331,19 @@ if (!process.versions.electron) {
 
         const works = createWorksService(db);
         const work = await works.create({ title: '停摆的钟' });
-        await works.bindCharacterVoice({ workId: work.id, characterId: 'narrator', voiceId: 'xunanchuan_v3.1' });
+        // 此用例只测导演对话，在临时数据库中构造可用的参考授权。
+        db.prepare("INSERT INTO assets(id,kind,relative_path,sha256) VALUES ('director-ref','audio','test/director.wav',lower(hex(randomblob(32))))").run();
+        for (const voiceId of ['xunanchuan_v3.1','longanlingxin_v3.1']) {
+          seedLegacyVoice(db, voiceId);
+          db.prepare("INSERT INTO voice_refs(id,voice_id,asset_id,duration_ms,bytes,mime,source,rights_ref) VALUES (?,?,'director-ref',1000,48044,'audio/wav','builtin','isolated-fixture')").run(voiceId,voiceId);
+        }
+        db.prepare('UPDATE characters SET voice_id=? WHERE work_id=? AND id=?').run('xunanchuan_v3.1', work.id, 'narrator');
         const lin = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
         const linId = lin.characters.find((c) => c.name === '林夏').id;
-        await works.bindCharacterVoice({ workId: work.id, characterId: linId, voiceId: 'longanlingxin_v3.1' });
+        db.prepare('UPDATE characters SET voice_id=? WHERE work_id=? AND id=?').run('longanlingxin_v3.1', work.id, linId);
         const zhou = await works.saveCharacter({ workId: work.id, name: '周远', roleType: 'supporting' });
         const zhouId = zhou.characters.find((c) => c.name === '周远').id;
-        await works.bindCharacterVoice({ workId: work.id, characterId: zhouId, voiceId: 'xunanchuan_v3.1' });
+        db.prepare('UPDATE characters SET voice_id=? WHERE work_id=? AND id=?').run('xunanchuan_v3.1', work.id, zhouId);
 
         const { utilityProcess } = require('electron');
         const { getAgentWorkerPath } = require('../../dist/utils/index.js');
@@ -478,7 +485,7 @@ if (!process.versions.electron) {
               document.querySelector('article[data-line="2"]')?.innerText.includes('急促抢答'),
             '采纳后仅更新第 3 句演播指导'
           );
-          assertOk(Boolean(find('.episode-stage__row button', '撤销')), '采纳后展示撤销按钮');
+          await wait(() => find('.episode-stage__row button', '撤销'), '采纳完成后展示撤销按钮');
           assertOk(
             document.querySelector('article[data-line="1"]')?.innerText.includes('压低嗓音，紧盯着对方反问'),
             '未调整的第 2 句演播指导保持不变'

@@ -12,7 +12,7 @@
     <div class="mix-panel">
       <div class="mix-panel__context">第 {{ startIdx + 1 }} 句 · {{ props.lines[startIdx]?.body }}</div>
       <small v-if="props.cue && !props.cue.assetId && !libraryItemId" class="mix-panel__pending">
-        待匹配 · {{ props.cue.label }}（请选择已有素材、外部导入或千问生成）
+        待匹配 · {{ props.cue.label }}（{{isBgm?'请选择已有配乐或外部导入':'可用千问生成、外部导入或选择已有素材'}}）
       </small>
 
       <div class="mix-panel__row">
@@ -30,11 +30,11 @@
       </div>
 
       <div class="mix-panel__row">
+        <base-button v-if="!isBgm" variant="primary" :disabled="props.busy" @click="generating = true">
+          <base-icon icon="Sparkles" :size="14" aria-hidden="true" />千问生成音效
+        </base-button>
         <base-button :disabled="props.busy" @click="importing = true">
           <base-icon icon="Upload" :size="14" aria-hidden="true" />外部导入
-        </base-button>
-        <base-button v-if="!isBgm" :disabled="props.busy" @click="generating = true">
-          <base-icon icon="Sparkles" :size="14" aria-hidden="true" />千问生成音效
         </base-button>
       </div>
 

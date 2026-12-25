@@ -31,6 +31,7 @@ export type AgentRequest = AgentSelection & { operationId: string; request: stri
         preview: string;
         draft: string;
         character?: { workId: string; id: string };
+        roleDraft?: { workId?: string; title: string; profile: string; evidence: string; outline: string };
       }
   );
 

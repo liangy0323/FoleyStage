@@ -79,6 +79,7 @@ export type EpisodesChannel =
   | 'episodes:cancel-produce-quote'
   | 'episodes:produce-progress'
   | 'episodes:mix-audio'
+  | 'episodes:recover'
   | 'episodes:export-mix';
 
 /**
@@ -98,7 +99,6 @@ export type IpcChannel =
   | 'library:activity'
   | WorksChannel
   | EpisodesChannel
-  | 'speech:builtins'
   | 'speech:plan'
   | 'speech:confirm'
   | 'speech:cancel'
@@ -382,6 +382,7 @@ export interface FileAPI {
  * Preload 通过 contextBridge 暴露给渲染进程的完整桥接接口
  */
 export interface IpcBridge {
+  onTaskStatus: (listener:(id:string, message:string)=>void)=>()=>void;
   /**
    * 受限的模型任务与进度订阅。
    */

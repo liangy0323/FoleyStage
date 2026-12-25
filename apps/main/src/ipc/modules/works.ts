@@ -1,3 +1,4 @@
+import { withTaskStatus } from '@/core/task-status';
 import { nativeImage, utilityProcess } from 'electron';
 import { IPC_CHANNELS } from '@foleystage/shared';
 import type {
@@ -137,7 +138,7 @@ export const registerWorksHandlers = (options?: WorksServiceOptions): void => {
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_RESEARCH_BOOK, (_win, input: ResearchBookInput) =>
-    works.researchBook(input)
+    withTaskStatus(_win,input?.operationId,()=>works.researchBook(input))
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_STORY_HISTORY, (_win, workId: string) =>
@@ -145,7 +146,7 @@ export const registerWorksHandlers = (options?: WorksServiceOptions): void => {
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_STORY_DISCUSS, (_win, input: StoryDiscussInput) =>
-    works.storyDiscuss(input)
+    withTaskStatus(_win,input?.operationId,()=>works.storyDiscuss(input))
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_STORY_STOP, (_win, input: StoryStopInput) => works.storyStop(input));

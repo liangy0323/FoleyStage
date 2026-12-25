@@ -12,16 +12,31 @@
     :character-id="target?.id"
     :character-name="target?.name"
     :role-type="target?.roleType"
-    :initial-gender="target?.gender ?? 'female'"
-    :initial-age-group="target?.ageBand ?? 'young'"
-    :initial-prompt="target?.storyProfile ?? ''"
+    :initial-gender="designed?.gender ?? target?.gender ?? null"
+    :initial-age-group="designed?.ageGroup ?? target?.ageBand ?? null"
+    :initial-prompt="
+      designed?.designMeta?.prompt ||
+      target?.voiceAdvice?.prompt ||
+      (target?.roleType === 'narrator' ? target.storyProfile : '')
+    "
+    :role-draft="draft"
+    :advice-source="
+      designed
+        ? '沿用已绑定音色的设计'
+        : target?.voiceAdvice
+          ? target.voiceAdvice.usedOutline
+            ? 'AI 根据原稿片段和故事档案建议'
+            : 'AI 根据原稿片段建议'
+          : ''
+    "
     :initial-label="target?.roleType === 'narrator' ? `${props.title} · ${target.name}` : ''"
-    :initial-preview-text="narratorAuditionText"
+    :initial-preview-text="designed?.designMeta?.previewText || target?.voiceAdvice?.preview || ''"
     @created="handleBind"
   />
 </template>
 
 <script setup lang="ts">
+import { useVoiceLibraryStore } from '@/stores';
 import VoiceDesignDialog from '@/components/business/voice-design-dialog/index.vue';
 import VoicePickerDialog from '@/components/business/voice-picker-dialog/index.vue';
 import type { VoiceActorOption, WorkCharacterSummary } from '@/types';
@@ -30,6 +45,7 @@ import type { VoiceActorOption, WorkCharacterSummary } from '@/types';
  * 角色选声与设计音色弹窗容器入参
  */
 interface Props {
+  review?: { outline: string; excerpt: string };
   /**
    * 所属作品 ID
    */
@@ -59,9 +75,22 @@ const target = ref<WorkCharacterSummary | undefined>(undefined);
 const choosing = ref(false);
 const designing = ref(false);
 
-const narratorAuditionText = computed<string>(() => {
-  if (!designing.value || target.value?.roleType !== 'narrator') return '';
-  return `欢迎收听《${props.title}》。故事，就从这里开始。`;
+const library = useVoiceLibraryStore();
+const designed = computed(() => {
+  const voice = target.value?.voiceId && library.getVoiceById(target.value.voiceId);
+  return voice && voice.designMeta ? voice : undefined;
+});
+
+const draft = computed(() => {
+  const role = target.value;
+  if (!role || !props.review) return undefined;
+  return {
+    workId: props.workId || undefined,
+    title: props.title,
+    profile: role.storyProfile,
+    evidence: role.evidence || props.review.excerpt.slice(0, 400),
+    outline: props.review.outline.slice(0, 2500),
+  };
 });
 
 const open = (role: WorkCharacterSummary, mode: 'choose' | 'design'): void => {

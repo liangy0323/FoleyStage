@@ -1,6 +1,7 @@
 <template>
   <base-dialog
     :model-value="true"
+    :body-padding="false"
     :title="`单段试制 · 第 ${props.state.segment.number} 段`"
     :width="560"
     align-center
@@ -12,7 +13,7 @@
     <div class="trial-dialog">
       <div v-if="props.state.loading" class="trial-dialog__loading" role="status">
         <base-loading :size="18" />
-        <span>正在核对本段参考音频、授权与编译范围…</span>
+        <span>正在核对本段参考音频、授权与编译范围… <task-time /></span>
       </div>
 
       <template v-else-if="props.state.plan && !props.state.plan.ok">
@@ -26,6 +27,9 @@
       </template>
 
       <template v-else-if="props.state.plan && props.state.plan.ok">
+        <p v-if="props.state.submitting && !effects.running">
+          <task-time :task-id="props.state.plan.quoteId" fallback="正在检查本段授权与参考音频" />
+        </p>
         <div class="trial-dialog__summary">
           <strong>
             第 {{ props.state.plan.segmentNumber }} 段 · 第 {{ props.state.plan.firstPosition }}–{{
@@ -55,10 +59,11 @@
         </div>
 
         <div class="trial-dialog__cost">
-          <p v-if="props.state.plan.reused">
-            本段已有与当前台词、演法和音色完全一致的试制录音，可直接复用回听，无需再次付费。
-          </p>
+          <p v-if="props.state.plan.reused">本段已有试制录音，可复用人声，无需再次录制。</p>
           <template v-else>
+            <p v-if="props.state.segment.recording">
+              重新试制会生成一版新表演，成功后替换本段录音。取消或失败会保留原录音。
+            </p>
             <p>
               计费披露：本次仅向阿里云百炼发起 <strong>1 次</strong>单段试制请求（不录制其他段）。千问 Next
               实际金额以百炼平台实时账单为准，本地不虚构估价。
@@ -69,17 +74,6 @@
           </template>
         </div>
 
-        <div v-if="!props.state.plan.reused" class="trial-dialog__consents">
-          <label>
-            <input v-model="consentToUpload" type="checkbox" :disabled="props.state.submitting" />
-            <span>我已确认上述参考干声具备合法使用与上传至百炼千问合成的授权</span>
-          </label>
-          <label>
-            <input v-model="approveCost" type="checkbox" :disabled="props.state.submitting" />
-            <span>我确认仅对本段发起 1 次百炼千问付费试制</span>
-          </label>
-        </div>
-
         <p v-if="props.state.error" class="trial-dialog__error" role="alert">{{ props.state.error }}</p>
       </template>
 
@@ -87,74 +81,107 @@
     </div>
 
     <template #footer>
-      <template v-if="props.state.plan && !props.state.plan.ok">
-        <base-button v-if="props.state.plan.code === 'CONFIG'" variant="primary" @click="emits('open-settings')">
-          前往配置语音服务
-        </base-button>
-        <base-button
-          v-else-if="
-            props.state.plan.code === 'RIGHTS' ||
-            props.state.plan.code === 'REFERENCE' ||
-            props.state.plan.code === 'PRECHECK'
-          "
-          variant="primary"
-          @click="emits('open-cast')"
-        >
-          打开角色管理更换音色
-        </base-button>
-        <base-button @click="emits('cancel')">关闭</base-button>
-      </template>
-
-      <template v-else-if="props.state.plan && props.state.plan.ok">
-        <base-button :disabled="props.state.submitting" @click="emits('cancel')">取消</base-button>
-        <base-button
-          v-if="props.state.plan.reused"
-          variant="secondary"
-          :disabled="props.state.submitting"
-          @click="emits('refresh')"
-        >
-          仍要重新录制新候选
-        </base-button>
-        <base-button
-          v-if="props.state.plan.reused"
-          variant="primary"
-          @click="emits('play-reused')"
-        >
-          直接回听已有录音
-        </base-button>
-        <template v-else>
-          <base-button
-            v-if="isExpired || props.state.error.includes('过期')"
-            variant="secondary"
-            :disabled="props.state.submitting"
-            @click="emits('refresh')"
+      <div class="confirm-box">
+        <div v-if="props.state.plan?.ok" class="trial-dialog__consents">
+          <span v-if="effects.count"
+            >音效 {{ effects.count }} 处 · 新增 {{ effects.requests }} 次千问请求，其余复用或续传</span
           >
-            重新获取报价
-          </base-button>
-          <base-button
-            variant="primary"
-            :loading="props.state.submitting"
-            :disabled="!canSubmit"
-            @click="emits('confirm', approveCost, consentToUpload)"
+          <strong v-if="effects.retries"
+            >其中 {{ effects.retries }} 次为重新生成，原请求可能已计费。请先核账，勾选后将重新付费生成。</strong
           >
-            确认试制本段
-          </base-button>
-        </template>
-      </template>
+          <label v-if="!props.state.plan.reused">
+            <input v-model="consentToUpload" type="checkbox" :disabled="props.state.submitting" />
+            <span>我已获得参考干声的使用与上传授权</span>
+          </label>
+          <label v-if="!props.state.plan.reused || effects.requests">
+            <input v-model="approveCost" type="checkbox" :disabled="props.state.submitting" />
+            <span>确认按量付费 · 人声 {{ props.state.plan.reused ? 0 : 1 }} 次 · 音效 {{ effects.requests }} 次</span>
+          </label>
+          <small v-if="effects.message" role="status"
+            >{{ effects.message }} <task-time :key="effects.task" v-if="effects.task" :task-id="effects.task" fallback="正在处理音效"
+          /></small>
+          <small v-else-if="isExpired">报价已过期，请重新获取报价</small>
 
-      <base-button v-else @click="emits('cancel')">关闭</base-button>
+          <small v-else-if="!canSubmit && !props.state.submitting && (!props.state.plan.reused || effects.requests)">{{
+            !props.state.plan.reused && !consentToUpload ? '请确认参考干声授权' : '请确认本次付费范围'
+          }}</small>
+        </div>
+        <div class="confirm-actions">
+          <base-button v-if="effects.running" @click="emits('stop-effects')">停止后续生成</base-button>
+          <template v-if="props.state.plan && !props.state.plan.ok">
+            <base-button v-if="props.state.plan.code === 'CONFIG'" variant="primary" @click="emits('open-settings')">
+              前往配置语音服务
+            </base-button>
+            <base-button
+              v-else-if="
+                props.state.plan.code === 'RIGHTS' ||
+                props.state.plan.code === 'REFERENCE' ||
+                props.state.plan.code === 'PRECHECK'
+              "
+              variant="primary"
+              @click="emits('open-cast')"
+            >
+              打开角色管理更换音色
+            </base-button>
+            <base-button @click="emits('cancel')">关闭</base-button>
+          </template>
+
+          <template v-else-if="props.state.plan && props.state.plan.ok">
+            <base-button :disabled="props.state.submitting" @click="emits('cancel')">取消</base-button>
+            <base-button
+              v-if="props.state.plan.reused"
+              variant="secondary"
+              :disabled="props.state.submitting"
+              @click="emits('refresh')"
+            >
+              仍要重新录制新候选
+            </base-button>
+            <base-button
+              v-if="props.state.plan.reused && !effects.count"
+              variant="primary"
+              @click="emits('play-reused')"
+            >
+              直接回听已有录音
+            </base-button>
+            <template v-else>
+              <base-button
+                v-if="isExpired || props.state.error.includes('过期')"
+                variant="secondary"
+                :disabled="props.state.submitting"
+                @click="emits('refresh')"
+              >
+                重新获取报价
+              </base-button>
+              <base-button
+                variant="primary"
+                :loading="props.state.submitting"
+                :disabled="!canSubmit"
+                @click="emits('confirm', approveCost, consentToUpload)"
+              >
+                {{ props.state.plan.reused ? '补齐音效并回听' : '确认试制本段' }}
+              </base-button>
+            </template>
+          </template>
+
+          <base-button v-else @click="emits('cancel')">关闭</base-button>
+        </div>
+      </div>
     </template>
   </base-dialog>
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import type { StudioTrialState } from '@/types';
 
 interface Props {
+  effects: { count: number; requests: number; message: string; running: boolean; retries: number; task: string };
   state: StudioTrialState;
 }
 
 interface Emits {
+  'stop-effects': [];
+
   cancel: [];
   confirm: [approveCost: boolean, consentToUpload: boolean];
   refresh: [];
@@ -169,16 +196,24 @@ const emits = defineEmits<Emits>();
 const approveCost = ref(false);
 const consentToUpload = ref(false);
 
+const now = ref(Date.now());
+const tick = window.setInterval(() => {
+  now.value = Date.now();
+}, 1000);
+onBeforeUnmount(() => window.clearInterval(tick));
 const isExpired = computed<boolean>(() => {
   const plan = props.state.plan;
-  return Boolean(plan && plan.ok && !plan.reused && Date.now() >= plan.expiresAtMs);
+  return Boolean(plan && plan.ok && !plan.reused && now.value >= plan.expiresAtMs);
 });
 
 const canSubmit = computed<boolean>(
   () =>
-    Boolean(props.state.plan?.ok && !props.state.plan.reused) &&
-    approveCost.value &&
-    consentToUpload.value &&
+    Boolean(
+      props.state.plan?.ok &&
+      (props.state.plan.reused
+        ? props.effects.count && (!props.effects.requests || approveCost.value)
+        : approveCost.value && consentToUpload.value)
+    ) &&
     !props.state.submitting &&
     !isExpired.value
 );
@@ -199,7 +234,34 @@ watch(
 </script>
 
 <style scoped lang="scss">
+.confirm-box {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  small,
+  strong {
+    color: var(--color-warning);
+    font-size: var(--font-size-sm);
+  }
+  small button {
+    color: var(--color-primary);
+  }
+}
+.confirm-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+}
 .trial-dialog {
+  min-height: 0;
+  padding: 18px 20px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: 14px;
   font-size: var(--font-size-md);

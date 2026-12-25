@@ -15,6 +15,7 @@ import type {
   DirectorDiscussResult,
   DirectorStopInput,
   DirectorUndoInput,
+  EpisodeLine, EpisodeSegment,
   EpisodePrepareProgress,
   EpisodeProduceProgress,
   EpisodeScriptMutationResult,
@@ -63,13 +64,17 @@ export interface ManuscriptChunk {
  * 模型单集首集选角结构化输出
  */
 export interface CastOutput {
+  openingOutline?: string | null;
   /** 建议的本剧旁白风格 */
   narratorStyle: string;
+  narratorVoice?: {prompt:string;preview:string;gender:'male'|'female'|'neutral'|null;ageBand:'youth'|'young'|'middle'|'elder'|null};
   /** 识别出的候选角色清单 */
   candidates: Array<{
     name: string;
     roleType: 'lead' | 'supporting' | 'unspecified';
     storyProfile: string;
+    prompt?:string;
+    preview?:string;
     aliases: string[];
     gender: 'male' | 'female' | 'neutral' | null;
     ageBand: 'youth' | 'young' | 'middle' | 'elder' | null;
@@ -198,11 +203,12 @@ export interface WorkerLike {
 export interface EpisodesServiceOptions {
   /** 启动独立执行进程或测试替身 */
   launchWorker: () => WorkerLike;
-  /** 可选分块字符上限（默认 3500，测试可缩小以验证多块断点） */
+  /** 可选分块字符上限（默认 1200，测试可缩小以验证多块断点） */
   maxChunkChars?: number;
   /** 可选封面图片解码校验 */
   verifyImage?: (bytes: Buffer) => void;
   /** 可选千问语音传输替身（默认直连正式 qwenTransport） */
+  codec?: import('@/types').SecretCodec;
   speechTransport?: SpeechTransport;
   /** 可选试制报价有效期毫秒数（默认 10 分钟，单测可设极短验证过期拦截） */
   quoteTtlMs?: number;
@@ -227,6 +233,8 @@ export interface DraftPendingPayload {
   sourceRev: number;
   mode: WorkDefaultMode;
   totalChunks: number;
+  ranges?: [number, number][];
+  removed?: string[];
   chunks: Record<string, ChunkCheckpointData>;
 }
 
@@ -237,6 +245,7 @@ export interface DirectorOutput {
   mode: 'discuss' | 'propose';
   reply: string;
   proposal: {
+    soundChanges?: import('@foleystage/shared').DirectorSoundChange[];
     reason: string;
     warning: string | null;
     changes: Array<{
@@ -348,6 +357,7 @@ export interface EpisodeProductionService {
     onProgress: (event: EpisodeProduceProgress) => void
   ) => Promise<ConfirmEpisodeProduceResult>;
   cancelProduceQuote: (rawInput: CancelProduceQuoteInput) => boolean;
+  recover: (input: import('@foleystage/shared').EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   readMixAudio: (rawInput: ReadMixAudioInput) => Promise<Uint8Array>;
 }
 
@@ -390,6 +400,10 @@ export interface EpisodesMainService {
     onProgress: (event: EpisodeProduceProgress) => void
   ) => Promise<ConfirmEpisodeProduceResult>;
   cancelProduceQuote: (rawInput: CancelProduceQuoteInput) => boolean;
+  recover: (input: import('@foleystage/shared').EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   readMixAudio: (rawInput: ReadMixAudioInput) => Promise<Uint8Array>;
   exportMix: (rawInput: ExportMixInput) => Promise<ExportMixResult>;
 }
+
+export type ProductionLine = Pick<EpisodeLine, 'id'|'position'|'body'|'gapAfterMs'|'characterId'|'triggers'>;
+export type ProductionBoundary = Pick<EpisodeSegment, 'id'|'firstLineId'|'lastLineId'|'carryIn'|'sceneSound'|'reason'|'lockedBefore'|'estimatedMs'>;

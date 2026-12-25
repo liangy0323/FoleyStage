@@ -80,6 +80,7 @@ if (!process.versions.electron) {
       const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
       const { SettingsService } = require('../../dist/core/settings-service.js');
       const { systemSecretCodec } = require('../../dist/core/settings-secrets.js');
+      require('../../dist/core/book-search.js').lookupPublishedBook = async () => ({url:'https://openlibrary.org/works/OL1W',excerpt:'公开书目简介'});
       const { createWorksService } = require('../../dist/core/works.js');
       const { createEpisodesService } = require('../../dist/core/episodes.js');
       const { storeAudio } = require('../../dist/speech/files.js');
@@ -173,7 +174,7 @@ if (!process.versions.electron) {
           }
 
           if ('title' in ctx && 'author' in ctx && !('currentOutlineMd' in ctx)) {
-            assert.deepEqual(Object.keys(ctx).sort(), ['author', 'title'], '联网查书只能传书名与作者');
+            assert.deepEqual(Object.keys(ctx).sort(), ['author', 'evidence', 'title'], '查书使用书名、作者和公开资料');
             sendSseJson(res, {
               found: true,
               summary: '一本一百九十二章的长篇悬疑推理作品，双线交织。',

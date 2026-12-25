@@ -2,13 +2,13 @@
   <base-dialog
     v-model="isOpen"
     :title="
-      currentVoice?.source === 'preset' ? '内置声音详情' : canEdit ? '编辑音色资料' : currentVoice?.label || '音色详情'
+      canEdit ? '编辑音色资料' : currentVoice?.label || '音色详情'
     "
     :width="580"
     align-center
   >
     <div v-if="currentVoice" class="voice-detail">
-      <div v-if="canEdit && currentVoice.source !== 'preset'" class="voice-detail__fields">
+      <div v-if="canEdit" class="voice-detail__fields">
         <div class="voice-detail__field">
           <label class="voice-detail__label" for="voice-detail-name">音色名称</label>
           <base-input
@@ -46,7 +46,7 @@
 
       <section class="voice-detail__card" aria-label="音色档案">
         <div class="voice-detail__card-head">
-          <strong>{{ currentVoice.source === 'preset' ? currentVoice.label : '音色档案' }}</strong>
+          <strong>音色档案</strong>
         </div>
         <dl class="voice-detail__grid u-tabular">
           <template v-if="currentVoice.workspaceId"
@@ -66,12 +66,6 @@
             </base-button>
           </dd>
 
-          <template v-if="currentVoice.source === 'preset'">
-            <dt>声线</dt>
-            <dd>{{ formatVoiceAgeGroup(currentVoice.ageGroup) }}{{ formatVoiceGender(currentVoice.gender) }} · 中文</dd>
-            <dt>音色说明</dt>
-            <dd>{{ currentVoice.style }}</dd>
-          </template>
           <template v-if="currentVoice.designMeta">
             <dt>声音描述</dt>
             <dd>{{ currentVoice.designMeta.prompt }}</dd>
@@ -121,7 +115,7 @@
     </div>
 
     <template #footer="{ close }">
-      <base-button v-if="!canEdit || currentVoice?.source === 'preset'" variant="secondary" @click="close"
+      <base-button v-if="!canEdit" variant="secondary" @click="close"
         >关闭</base-button
       >
       <div v-else class="voice-detail__actions">
@@ -142,8 +136,6 @@ import type { CharacterAgeGroup, CharacterGender, VoiceActorOption } from '@/typ
 import {
   formatAudioDuration,
   formatFileSize,
-  formatVoiceAgeGroup,
-  formatVoiceGender,
   voiceAgeOptions as ageGroupOptions,
   voiceGenderOptions as genderOptions,
 } from '@/utils';
@@ -208,7 +200,7 @@ const handleOpenDrama = (dramaId: string): void => {
 
 const saving = ref(false);
 const handleSave = async (): Promise<void> => {
-  if (saving.value || !currentVoice.value || currentVoice.value.source === 'preset' || !draftLabel.value.trim()) return;
+  if (saving.value || !currentVoice.value || !draftLabel.value.trim()) return;
   saving.value = true;
   const id = currentVoice.value.id;
   try {

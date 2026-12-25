@@ -59,7 +59,7 @@
         <section v-if="isCloning" class="voice-stage" role="status">
           <base-spark-loading :size="36" label="正在处理音色" />
           <h2 class="voice-stage__title">正在准备试镜</h2>
-          <p class="voice-stage__desc">{{ cloningStepText }}</p>
+          <p class="voice-stage__desc"><task-time :task-id="cloneJob" :fallback="cloningStepText" /></p>
         </section>
 
         <section v-else-if="step === 1" class="voice-step-one" aria-label="第一步：采集声音">
@@ -315,6 +315,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import { useAppStore, useSettingsStore } from '@/stores';
 import { formatAudioDuration, formatFileSize } from '@/utils';
 
@@ -334,6 +335,7 @@ const {
   currentTrack,
   step,
   isCloning,
+  cloneJob,
   cloningStepText,
   sourceAudio,
   sourceAudioError,

@@ -10,7 +10,53 @@ import type {
   PrepareChunkOutput,
 } from '@/types';
 
-const DEFAULT_MAX_CHUNK_CHARS = 3500;
+const DEFAULT_MAX_CHUNK_CHARS = 1200;
+
+// 只对无歧义的署名台词使用短协议。舞台说明、无署名对白交给常规导演流程。
+const signedLine = /^([\p{L}\d·]{1,16})(?:[（(][^）)]{1,40}[）)])?\s*[：:]\s*(.+)$/u;
+export function scriptIndex(
+  text: string
+): Map<string, { speakerName: string; body: string; sourceQuote: string }> | null {
+  const records = new Map<string, { speakerName: string; body: string; sourceQuote: string }>();
+  for (const raw of text.split(/\r?\n/)) {
+    const sourceQuote = raw.trim();
+    if (!sourceQuote) continue;
+    const match = signedLine.exec(sourceQuote);
+    if (
+      !match ||
+      /^(音效|配乐|背景音乐|环境音|场景|时间|地点|作者|角色|角色表|人物|标题|BGM|SFX|动作|说明)$/i.test(match[1]) ||
+      /[（(【[]/.test(match[2]) ||
+      match[2].length > 280
+    )
+      return null;
+    records.set('L' + (records.size + 1), { speakerName: match[1], body: match[2], sourceQuote });
+  }
+  return records.size ? records : null;
+}
+
+export function expandIndexedLines(raw: unknown, index: ReturnType<typeof scriptIndex>): unknown {
+  if (!index || !raw || typeof raw !== 'object' || !('lines' in raw) || !Array.isArray(raw.lines)) return raw;
+  // 兼容旧的完整响应，仍须通过结构、锚点及覆盖率校验。
+  if (raw.lines.every((l) => typeof l?.body === 'string' && l.speakerType)) return raw;
+  const ids = [...index.keys()];
+  if (raw.lines.length !== ids.length) throw new Error('缺少原句');
+  const lines = raw.lines.map((line, i) => {
+    const src = index.get(ids[i])!;
+    if (line?.id !== ids[i] || typeof line.direction !== 'string' || !line.direction.trim())
+      throw new Error('台词序号或演法不完整');
+    return {
+      ...line,
+      ...src,
+      sourceRelation: 'quote',
+      speakerType: src.speakerName === '旁白' ? 'narrator' : 'character',
+      characterId: null,
+      publicName: src.speakerName,
+      ambiguous: false,
+      unresolvedName: null,
+    };
+  });
+  return { ...raw, lines };
+}
 
 /**
  * 格式化本地日期键（YYYY-MM-DD），写入 activity.local_day 避免 UTC 跨日偏移。
@@ -65,9 +111,18 @@ export const suggestEpisodeTitleFromBody = (body: string, fallback: string): str
 /**
  * 按段落/行边界将单集原稿切分为连续且不重叠的 UTF-16 区间，绝不截断代理对。
  */
-export const splitManuscriptChunks = (body: string, maxChunkChars = DEFAULT_MAX_CHUNK_CHARS): ManuscriptChunk[] => {
+export const splitManuscriptChunks = (
+  body: string,
+  maxChunkChars = DEFAULT_MAX_CHUNK_CHARS,
+  script = false
+): ManuscriptChunk[] => {
   const limit = Math.max(200, Math.floor(maxChunkChars));
-  if (body.length <= limit) {
+  // 每个对白都会展开成多个结构化字段。按发声单元限制输出规模。
+  // 已署名行以实际行数计费预算，预留思考和场景调度空间，避免按句内标点重复计数。
+  const indexed = script && !!scriptIndex(body);
+  const budget = indexed ? Math.floor((16384 - 4096) / 440) : 42;
+  const dense = indexed ? /\n(?=\s*\S)/gu : /[“「『]|[。！？!?]+[”」』]?|\n(?=\S)/gu;
+  if (body.length <= limit && (body.match(dense)?.length ?? 0) < budget) {
     return [{ key: 'chunk-0', index: 0, startOffset: 0, endOffset: body.length, text: body }];
   }
 
@@ -76,14 +131,23 @@ export const splitManuscriptChunks = (body: string, maxChunkChars = DEFAULT_MAX_
 
   while (cursor < body.length) {
     let end = Math.min(body.length, cursor + limit);
+    let density = 0;
+    for (const match of body.slice(cursor, end).matchAll(dense)) {
+      if (++density >= budget) {
+        end = cursor + match.index + (indexed ? 1 : 0);
+        break;
+      }
+    }
     if (end < body.length) {
-      const doubleBreak = body.lastIndexOf('\n\n', end);
-      const singleBreak = body.lastIndexOf('\n', end);
-      if (doubleBreak > cursor + Math.floor(limit * 0.35)) {
+      const doubleBreak = body.lastIndexOf('\n\n', end - 2);
+      const singleBreak = body.lastIndexOf('\n', end - 1);
+      if (doubleBreak > cursor + Math.floor((end - cursor) * 0.6)) {
         end = doubleBreak + 2;
-      } else if (singleBreak > cursor + Math.floor(limit * 0.35)) {
+      } else if (singleBreak > cursor + Math.floor((end - cursor) * 0.6)) {
         end = singleBreak + 1;
       } else {
+        const stop = [...body.slice(cursor, end).matchAll(/[。！？!?；][”」』]?/gu)].at(-1);
+        if (stop && stop.index > (end - cursor) * 0.6) end = cursor + stop.index + stop[0].length;
         // 避免截断 UTF-16 代理对
         const prev = body.charCodeAt(end - 1);
         if (prev >= 0xd800 && prev <= 0xdbff && end < body.length) {
@@ -92,7 +156,7 @@ export const splitManuscriptChunks = (body: string, maxChunkChars = DEFAULT_MAX_
       }
     }
     const text = body.slice(cursor, end);
-    if (text.trim().length > 0 || chunks.length === 0) {
+    if (text.trim().length > 0) {
       chunks.push({
         key: `chunk-${chunks.length}`,
         index: chunks.length,
@@ -131,6 +195,16 @@ const genderField = z.enum(['male', 'female', 'neutral']).nullable().optional();
 const ageField = z.enum(['youth', 'young', 'middle', 'elder']).nullable().optional();
 
 export const castOutputSchema: z.ZodType<CastOutput> = z.object({
+  openingOutline: z.string().trim().max(4000).nullish(),
+  narratorVoice: z
+    .object({
+      prompt: z.string().trim().max(500).catch(''),
+      preview: z.string().trim().max(200).catch(''),
+      gender: genderField.default(null).catch(null),
+      ageBand: ageField.default(null).catch(null),
+    })
+    .nullish()
+    .transform((v) => v ?? undefined),
   narratorStyle: z.string().max(500).optional().default(''),
   candidates: z
     .array(
@@ -141,6 +215,8 @@ export const castOutputSchema: z.ZodType<CastOutput> = z.object({
         aliases: z.array(z.string().trim().min(1).max(64)).max(12).optional().default([]),
         gender: genderField.default(null),
         ageBand: ageField.default(null),
+        prompt: z.string().trim().max(500).catch(''),
+        preview: z.string().trim().max(200).catch(''),
         evidence: z.string().max(400).optional().default(''),
       })
     )
@@ -248,6 +324,14 @@ export const isWeakDirection = (direction: string | null | undefined): boolean =
 /**
  * AI 导演讨论与演法调整输出校验 Schema
  */
+export const directorSoundSchema = z.strictObject({
+  cueId: z.string().trim().min(1).max(160),
+  remove: z.boolean().optional(),
+  gainDb: z.number().min(-40).max(12).optional(),
+  offsetMs: z.number().int().min(-5000).max(10000).optional(),
+  fadeInMs: z.number().int().min(0).max(10000).optional(),
+  fadeOutMs: z.number().int().min(0).max(10000).optional(),
+});
 export const directorOutputSchema: z.ZodType<DirectorOutput> = z.object({
   mode: z.enum(['discuss', 'propose']),
   reply: z.string().trim().min(1).max(8000),
@@ -255,6 +339,7 @@ export const directorOutputSchema: z.ZodType<DirectorOutput> = z.object({
     .object({
       reason: z.string().trim().min(1).max(1000),
       warning: z.string().trim().max(500).nullable().optional().default(null),
+      soundChanges: z.array(directorSoundSchema).max(500).optional(),
       changes: z
         .array(
           z.object({
@@ -265,7 +350,8 @@ export const directorOutputSchema: z.ZodType<DirectorOutput> = z.object({
             gapAfterMs: z.number().int().min(0).max(10000).nullable().optional().default(null),
           })
         )
-        .max(80),
+        .max(80)
+        .default([]),
     })
     .nullable()
     .optional()
@@ -391,7 +477,11 @@ export const verifyChunkQualityAndCoverage = (
       };
     }
 
-    if (chunkTextLen > 40 && outTextLen < Math.floor(chunkTextLen * minCharRatio)) {
+    const exact =
+      mode === 'script' &&
+      paragraphs.length === parsed.lines.length &&
+      paragraphs.every((p, i) => p === parsed.lines[i].sourceQuote && signedLine.exec(p)?.[2] === parsed.lines[i].body);
+    if (!exact && chunkTextLen > 40 && outTextLen < Math.floor(chunkTextLen * minCharRatio)) {
       return {
         ok: false,
         reasonCode: 'INCOMPLETE_COVERAGE',
