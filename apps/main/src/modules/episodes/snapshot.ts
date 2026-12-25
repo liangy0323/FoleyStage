@@ -13,6 +13,7 @@ import type {
 import { formatLocalDateKey } from '@/infrastructure/database';
 import { reasonMessage } from '@/modules/director/worker-call';
 import {
+  describeRecordingFailure,
   fitSegments,
   planBoundaries,
   readEpisodeExportsList,
@@ -393,27 +394,46 @@ export const readEpisodeDetailInternal = async (
     pendingPrepareRun,
     recovery: db
       .prepare(
-        `SELECT r.id, r.provider_request_id, r.state, r.remote_receipt, r.segment_id
-         FROM requests r JOIN quotes q ON q.id=r.quote_id WHERE q.work_id=? AND q.episode_id=?
-         AND r.state IN ('received','unknown') ORDER BY r.rowid`
+        `SELECT r.id, r.provider_request_id, r.state, r.remote_receipt, r.segment_id,
+          r.started_at, r.failure_stage, r.error_code, q.script_rev, q.approved_at, s.first_pos, s.last_pos,
+          q.workspace_id = (SELECT workspace_id FROM preferences WHERE id=1) AS same_workspace,
+          (SELECT count(*) FROM segment_ranges x WHERE x.work_id=q.work_id AND x.episode_id=q.episode_id
+            AND x.script_rev=q.script_rev AND x.first_pos<=s.first_pos) AS segment_number
+         FROM requests r JOIN quotes q ON q.id=r.quote_id
+         JOIN segment_ranges s ON s.work_id=q.work_id AND s.episode_id=q.episode_id
+           AND s.script_rev=q.script_rev AND s.id=r.segment_id
+         WHERE q.work_id=? AND q.episode_id=? AND r.state IN ('received','unknown')
+         ORDER BY q.script_rev DESC, s.first_pos, r.rowid`
       )
       .all(workId, episodeId)
       .map((row) => {
-        let downloadable = false;
+        let reason: string | null = null;
         if (row.state === 'received') {
           try {
             const receipt = JSON.parse(String(row.remote_receipt));
-            downloadable = !!receipt.sealed && receipt.until > Date.now();
+            if (!row.same_workspace) reason = '请切回原百炼业务空间后重试下载';
+            else if (!receipt.sealed) reason = '未保存可恢复的下载地址';
+            else if (!(receipt.until > Date.now())) reason = '下载地址已过期';
           } catch {
-            /* 旧回执没有可恢复地址 */
+            reason = '下载回执不可用';
           }
+        } else if (/^[A-Z0-9_]{1,64}$/.test(String(row.remote_receipt))) {
+          reason = String(row.remote_receipt);
         }
         return {
           requestId: String(row.id),
           providerId: row.provider_request_id ? String(row.provider_request_id) : null,
           segment: String(row.segment_id),
+          scriptRev: Number(row.script_rev),
+          segmentNumber: Number(row.segment_number),
+          firstPosition: Number(row.first_pos),
+          lastPosition: Number(row.last_pos),
+          startedAtMs: row.started_at == null ? null : Number(row.started_at),
+          failureDetail: describeRecordingFailure(row.failure_stage, row.error_code),
+          approvedAtMs: row.approved_at == null ? null : Number(row.approved_at),
           state: row.state === 'received' ? 'received' : 'unknown',
-          downloadable,
+          downloadable: row.state === 'received' && !reason,
+          reason,
         };
       }),
     mixes,

@@ -24,6 +24,7 @@ export const useStudioPrepare = (deps: {
   initPrepareOnMount: () => boolean;
   stopPrepareIfRunning: () => void;
 } => {
+  const route = useRoute();
   const appStore = useAppStore();
   const settingsStore = useSettingsStore();
   const workbenchStore = useWorkbenchStore();
@@ -54,6 +55,7 @@ export const useStudioPrepare = (deps: {
       workId: deps.work.value.id,
       episodeId: deps.episode.value.id,
       resumeAttempt: resume?.attempt,
+      compactPlan: !resume && route.query.plan === 'compact',
     });
 
     if (activePrepOp !== operationId || activePrepAttempt !== nextAttempt) return;

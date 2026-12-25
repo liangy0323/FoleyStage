@@ -14,7 +14,8 @@
 - `trial.ts`：`createTrialActions` — `planSegmentTrial`、`cancelTrialQuote`、`confirmSegmentTrial`、`readSegmentAudio`（兼容既有单段直调契约）。
 - `episode-produce.ts`：`createProduceActions` — `planEpisodeProduce`、`cancelProduceQuote`、`confirmEpisodeProduce`、`readMixAudio`（兼容既有整集直调契约）。
 - `recordings.ts`：`readSegmentRecordingsMap`、`readEpisodeMixesList`、`persistRecording`、`executeSendingRequest`。
-- `prompt-compiler.ts`：`actingDirection`、`compileNextSegmentPrompt`。
+- `prompt-compiler.ts` 的 `actingDirection`、`compileNextSegmentPrompt` 负责录制。只读的 `compareNarrationPrompts` 仅供报告使用，核对已存的正文与音色槽，不能替换已确认输入。
+- `effect-queue.ts` 按确认顺序串行挂接。正式入口一次只生成一个独立音效。两路调度限隔离测试注入，停止后先等在途项落账，再复核剧本和人声范围。
 - `references.ts`：`resolveAuthorizedVoiceRef`（严格区分试听权与上传参考权）。
 - `mix-commit.ts` / `mixer.ts`：`buildMixPlan`、`renderMixPlanToAudio`、`renderAudio`、`renderAndCommitMix`、`decodeAudioToStereo48k`、`encodeStereo48kToWav`。
 - `export.ts`：`exportEpisodeMix`、`readEpisodeExportsList`、`buildLrcFromMixPlan`、`formatLrcTimestamp`。

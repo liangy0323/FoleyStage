@@ -37,15 +37,7 @@ const RESUMABLE_PRODUCTION_STATES = new Set<ProductionJobSnapshot['state']>([
 ]);
 
 const mapPlanToEpisodeResult = (plan: PlanProductionJobResult): PlanEpisodeProduceResult => {
-  if (!plan.ok) {
-    return {
-      ok: false,
-      code: plan.code,
-      message: plan.message,
-      firstIssueLineId: plan.firstIssueLineId,
-      issues: plan.issues,
-    };
-  }
+  if (!plan.ok) return plan;
   const ep = plan.episode!;
   return {
     ok: true,
@@ -65,14 +57,7 @@ const mapPlanToEpisodeResult = (plan: PlanProductionJobResult): PlanEpisodeProdu
 };
 
 const mapPlanToTrialResult = (plan: PlanProductionJobResult): PlanSegmentTrialResult => {
-  if (!plan.ok) {
-    return {
-      ok: false,
-      code: plan.code,
-      message: plan.message,
-      issues: plan.issues,
-    };
-  }
+  if (!plan.ok) return plan;
   const trial = plan.trial!;
   return {
     ok: true,
@@ -290,6 +275,13 @@ export const useStudioProduction = (deps: {
     const workId = deps.work.value.id;
     const target = selectedMix.value;
     if (deps.isMutating.value || !scriptRev) return;
+    const version = planVersion;
+    const trial = trialState.value;
+    const receipt = [trial?.plan, produceState.value?.plan]
+      .flatMap((plan) => (plan && !plan.ok ? (plan.recovery ?? []) : []))
+      .concat(deps.detail.value.recovery ?? [])
+      .find((item) => item.requestId === requestId);
+    if (action !== 'restore' && (!receipt || (action === 'download' && !receipt.downloadable))) return;
     if (
       action === 'restore' &&
       (!target ||
@@ -304,15 +296,20 @@ export const useStudioProduction = (deps: {
     }
     if (
       action === 'acknowledge' &&
+      receipt &&
       !(await confirmDialog({
         type: 'danger',
-        title: '已核对百炼账单？',
-        message: '关闭回执后无法再下载这次结果。此次操作不会发起合成或退款，之后重新录制可能再次收费。',
+        title: '第 ' + receipt.segmentNumber + ' 段已核对百炼账单？',
+        message:
+          '请求 ' +
+          (receipt.providerId || receipt.requestId) +
+          '。关闭后不能再续传，本次操作不会合成或退款。重新录制可能再次收费。',
         confirmText: '已核对，关闭回执',
       }))
     ) {
       return;
     }
+    if (version !== planVersion || deps.isMutating.value) return;
     deps.isMutating.value = true;
     try {
       const updated = await getEpisodesService().recover(
@@ -329,6 +326,20 @@ export const useStudioProduction = (deps: {
       }
       deps.detail.value = updated;
       await workbenchStore.syncAfterEpisodeChange(true, false);
+      if (action !== 'restore' && version === planVersion) {
+        if (trial && trialState.value === trial) {
+          const segment = updated.segments.find((item) => item.id === trial.segment.id);
+          if (segment) {
+            await openSegmentTrial({ ...trial.segment, ...segment }, action !== 'download' && trial.forceRerecord);
+          } else {
+            await handleCancelTrial();
+          }
+        } else if (produceState.value) {
+          await handleRefreshProducePlan();
+        } else if (updated.episode.status !== 'ready') {
+          await handleGeneratePrecheck();
+        }
+      }
       toast.success(
         action === 'download'
           ? '录音已下载，继续制作时将复用可用录音'
@@ -398,6 +409,8 @@ export const useStudioProduction = (deps: {
         startedAtMs: snapshot.startedAtMs,
         recording: snapshot.recording,
         generatingEffects: snapshot.state === 'running_sfx',
+        effects: snapshot.effects,
+        doneEffects: snapshot.doneEffects,
         mode: snapshot.mode === 'remix_only' ? 'remix_only' : 'record_and_mix',
         stepIndex: snapshot.stepIndex,
         doneSegments: snapshot.doneSegments,
@@ -468,7 +481,7 @@ export const useStudioProduction = (deps: {
       }
 
       resumableProductionJob.value = RESUMABLE_PRODUCTION_STATES.has(snapshot.state) ? snapshot : null;
-      if (snapshot.state === 'stopped' || snapshot.state === 'scope_changed') {
+      if (snapshot.state === 'paused' || snapshot.state === 'stopped' || snapshot.state === 'scope_changed') {
         toast.info(snapshot.errorMessage || snapshot.message);
       } else {
         toast.error(snapshot.errorMessage || snapshot.message);
@@ -504,18 +517,25 @@ export const useStudioProduction = (deps: {
     }
 
     if (prevTrial && prevTrial.jobId === snapshot.jobId && snapshot.state === 'failed') {
-      trialState.value = {
-        ...prevTrial,
-        submitting: false,
-        error: snapshot.errorMessage || snapshot.message,
-      };
+      const recovery = deps.detail.value.recovery?.filter((item) => item.segment === prevTrial.segment.id);
+      const message = snapshot.errorMessage || snapshot.message;
+      // 失败任务已结束，不能再次提交旧报价。待核账或待下载的请求直接在本段处理。
+      trialState.value = recovery?.length
+        ? {
+            ...prevTrial,
+            jobId: '',
+            submitting: false,
+            plan: { ok: false, code: 'IN_FLIGHT', message, issues: [message], recovery },
+          }
+        : null;
+      if (!recovery?.length) toast.error(message);
       resumableProductionJob.value = snapshot;
       return;
     }
 
     trialState.value = null;
     resumableProductionJob.value = RESUMABLE_PRODUCTION_STATES.has(snapshot.state) ? snapshot : null;
-    if (snapshot.state === 'stopped' || snapshot.state === 'scope_changed') {
+    if (snapshot.state === 'paused' || snapshot.state === 'stopped' || snapshot.state === 'scope_changed') {
       toast.info(snapshot.errorMessage || snapshot.message);
     } else {
       toast.error(snapshot.errorMessage || snapshot.message);
@@ -780,6 +800,12 @@ export const useStudioProduction = (deps: {
         }
         return;
       }
+      if (!plan.ok && plan.code === 'IN_FLIGHT' && plan.activeJobId) {
+        trialState.value = null;
+        await reconnectOnMount();
+        toast.info(plan.message);
+        return;
+      }
       if (plan.ok) {
         effectBatch.value = {
           count: plan.effects.cueCount,
@@ -806,7 +832,7 @@ export const useStudioProduction = (deps: {
     }
   };
 
-  const handleRefreshTrialPlan = async (): Promise<void> => {
+  const handleRefreshTrialPlan = async (forceRerecord = false): Promise<void> => {
     if (!trialState.value) return;
     const prevJobId = trialState.value.jobId;
     if (prevJobId) {
@@ -818,7 +844,7 @@ export const useStudioProduction = (deps: {
         })
         .catch(() => false);
     }
-    await openSegmentTrial(trialState.value.segment, true);
+    await openSegmentTrial(trialState.value.segment, forceRerecord || trialState.value.forceRerecord);
   };
 
   const handleCancelTrial = async (): Promise<void> => {
@@ -908,7 +934,8 @@ export const useStudioProduction = (deps: {
 
   const handleResumeProduction = async (): Promise<void> => {
     if (deps.isMutating.value || produceProgress.value) return;
-    const targetJobId = resumableProductionJob.value?.jobId;
+    const targetJob = resumableProductionJob.value;
+    const targetJobId = targetJob?.jobId;
     deps.isMutating.value = true;
     try {
       const result = await getEpisodesService().resumeProductionJob({
@@ -930,10 +957,15 @@ export const useStudioProduction = (deps: {
         toast.success(result.message);
         return;
       }
-      resumableProductionJob.value = null;
-      if (result.plan.ok && result.plan.scope === 'trial' && result.plan.trial) {
-        const trialPlan = result.plan.trial;
-        const segIndex = deps.detail.value.segments.findIndex((s) => s.id === trialPlan.segmentId);
+      // 重新报价不代表已继续制作。取消确认后仍可从原暂停任务再次进入。
+      if (result.plan.ok && targetJob?.reasonCode !== 'QUOTE_EXPIRED') resumableProductionJob.value = null;
+      const trialId = result.plan.ok
+        ? result.plan.trial?.segmentId
+        : targetJob?.scope === 'trial'
+          ? targetJob.segmentId
+          : null;
+      if (trialId && (result.plan.ok || !result.plan.activeJobId)) {
+        const segIndex = deps.detail.value.segments.findIndex((s) => s.id === trialId);
         const seg = segIndex >= 0 ? deps.detail.value.segments[segIndex] : null;
         if (seg) {
           const lineById = new Map(deps.detail.value.lines.map((l) => [l.id, l]));
@@ -945,10 +977,11 @@ export const useStudioProduction = (deps: {
                 .map((cid) => (cid ? charById.get(cid)?.name : null) || '待确认')
             ),
           ].join(' · ');
+          const effects = result.plan.ok ? result.plan.effects : null;
           effectBatch.value = {
-            count: result.plan.effects.cueCount,
-            requests: result.plan.effects.newRequestCount,
-            retries: result.plan.effects.retryRequestCount,
+            count: effects?.cueCount ?? 0,
+            requests: effects?.newRequestCount ?? 0,
+            retries: effects?.retryRequestCount ?? 0,
             message: '',
             running: false,
             task: '',
@@ -963,7 +996,7 @@ export const useStudioProduction = (deps: {
             forceRerecord: false,
             loading: false,
             submitting: false,
-            jobId: result.plan.jobId,
+            jobId: result.plan.ok ? result.plan.jobId : '',
             plan: mapPlanToTrialResult(result.plan),
             error: '',
           };

@@ -5,7 +5,7 @@ PRAGMA recursive_triggers = ON;
 BEGIN IMMEDIATE;
 -- 应用标识与初始结构版本和业务表同事务写入，失败时一并回滚。
 PRAGMA application_id = 0x464F4C59;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 -- 文件由主进程导入受管目录。替换内容产生新资产。引用路径永远相对该目录。
 CREATE TABLE assets (
@@ -768,6 +768,14 @@ CREATE TABLE requests (
   estimated_micros INTEGER CHECK (estimated_micros >= 0),
   state TEXT NOT NULL DEFAULT 'planned' CHECK (state IN ('planned','sending','received','ready','failed','unknown','cancelled')),
   remote_receipt TEXT,
+  started_at INTEGER,
+  finished_at INTEGER,
+  failure_stage TEXT,
+  error_code TEXT,
+  wait_ms INTEGER CHECK(wait_ms >= 0),
+  headers_ms INTEGER CHECK(headers_ms >= 0),
+  download_ms INTEGER CHECK(download_ms >= 0),
+  save_ms INTEGER CHECK(save_ms >= 0),
   actual_micros INTEGER CHECK (actual_micros >= 0),
   UNIQUE (quote_id,ordinal),
   UNIQUE (quote_id,segment_id)

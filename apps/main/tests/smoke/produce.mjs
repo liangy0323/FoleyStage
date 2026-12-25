@@ -111,7 +111,7 @@ if (!process.versions.electron) {
         assert.equal(body.model, NEXT);
         if(body.input.references?.length)nextPosts++;
         else effects++;
-        await new Promise((r) => setTimeout(r, nextPosts === 2 && body.input.references?.length ? 1800 : 90));
+        await new Promise((r) => setTimeout(r, nextPosts === 2 && body.input.references?.length ? 3200 : 90));
         return {
           status: 200,
           body: {
@@ -462,7 +462,11 @@ if (!process.versions.electron) {
           await wait(()=>find('.global-audio-player','第 1 段试制'),'带音效回听');
           find('.episode-stage__sound button','移除音效').click();
           await wait(()=>find(nav,'随制作生成 7 处'),'移除后剩余七处');
-          find('.base-page-header button','生成配音').click();
+          const generate = await wait(() => {
+            const button = find('.base-page-header button', '生成配音');
+            return button && !button.disabled ? button : null;
+          }, '等待音效修改完成后再申请报价');
+          generate.click();
           const dlg1=await wait(()=>findDialog('确认局部返录与混音'),'复用试制段');
           await wait(()=>dlg1.innerText.includes('音效 7 处'),'只补七处');
           [...dlg1.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '取消').click();
@@ -509,6 +513,21 @@ if (!process.versions.electron) {
           assertOk(find('.studio-progress__excerpt')?.innerText.trim(), '录音展示本段摘要');
           assertOk(find('.studio-progress', '已保存 0 / 1 段'), '本次仅新录一段，收到回执前不计为完成');
 
+          const realNow = Date.now;
+          try {
+            const later = realNow() + 46000;
+            Date.now = () => later;
+            await wait(
+              () =>
+                find('.studio-progress__footer', '已等待 46 秒') || find('.studio-progress__footer', '已等待 47 秒'),
+              '等待时长按段起点更新'
+            );
+            assertOk(find('.studio-progress', '已保存 0 / 1 段'), '等待时长不能推高完成计数');
+            await shot('03-recording-wait-1366x768.png');
+          } finally {
+            Date.now = realNow;
+          }
+
           // 等待回到导演台，顶部变为「已生成」，底部展示「版本 1」与播放按钮
           await wait(
             () => Boolean(find('.base-page-header button', '已生成')) && Boolean(find('.episode-stage__player button', '版本 1')),
@@ -519,6 +538,24 @@ if (!process.versions.electron) {
 
           find('button[aria-label="整集导演报告"]').click();
           await wait(() => find('.director-report__text', 'text_prompt'), '导演报告展示录音请求');
+          find('.director-report .base-segmented__item', '选段').click();
+          await wait(() => find('.director-report button', '预览选段'), '选段需要独立预览');
+          const download = find('.base-dialog__footer button', '导出 Markdown');
+          assertOk(download.disabled, '范围变更立即禁用上次导出');
+          find('.director-report button', '预览选段').click();
+          const preview = await wait(() => find('.director-report__text', '节选'), '查看第一段报告');
+          assertOk(
+            preview.innerText.includes('门外响了两下') && !preview.innerText.includes('你不是说他今晚不回来吗'),
+            '限制在所选范围'
+          );
+          assertOk(!download.disabled, '预览成功后允许导出');
+          setField(find('.director-report input[aria-label="转折句号"]'), '1');
+          await wait(() => download.disabled && find('.director-report button', '对比演法'), '指定转折后旧版预览失效');
+          find('.director-report button', '对比演法').click();
+          await wait(() => find('.director-report__text', '未找到可安全合并的连续旁白'), '仅一句时应保留原提示');
+          assertOk((await state()).nextPosts === 2, '比较演法不发语音请求');
+          setField(find('.director-report input[aria-label="结束段"]'), '2');
+          await wait(() => download.disabled && !find('.director-report__text'), '修改范围后清除预览与下载');
           find('.director-report').closest('.base-dialog').querySelector('.base-dialog__footer button').click();
           await wait(() => !find('.director-report'), '关闭导演报告');
 
@@ -618,6 +655,12 @@ if (!process.versions.electron) {
         find('.episode-stage__player button[aria-label="播放整集配音"]').click();
         await wait(() => Boolean(find('.episode-stage__player button[aria-label="暂停整集播放"]')), '重启后解绑状态下旧版仍可播放');
         find('.episode-stage__player button[aria-label="暂停整集播放"]').click();
+        find('.episode-stage__player button', '版本 1').click();
+        const history = await wait(() => findDialog('录音版本'), '重启后查看旧版制作耗时');
+        [...history.querySelectorAll('button')].find((b) => b.innerText.includes('查看版本 1 导演报告')).click();
+        const report = await wait(() => find('.director-report__text', '本次确认至可播放'), '旧版耗时保留');
+        assertOk(report.innerText.includes('混音 v1') && report.innerText.includes('本地混音'), '混音耗时对应回听版本');
+        assertOk(report.innerText.includes('最多可重叠'), '历史版本可查人声下载占比与理论上限');
         const st2 = await state();
         assertOk(st2.nextPosts === 0 && st2.mixCount === 3, `重启阶段应零请求并留存 3 个版本：${JSON.stringify(st2)}`);
         return 'restart-verify-ok';

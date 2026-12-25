@@ -1,6 +1,7 @@
 /** Only expose complete business records, never reasoning or raw JSON. */
 export function createLinePreview(
-  index?: ReadonlyMap<string, { body: string; speakerName: string }> | null
+  index?: ReadonlyMap<string, { body: string; speakerName: string }> | null,
+  previewBody?: (raw: unknown) => string | undefined
 ): (delta: string) => { speaker: string; excerpt: string; count: number } | undefined {
   let input = '',
     cursor = 0,
@@ -37,6 +38,7 @@ export function createLinePreview(
       else if (ch === '}' && --depth === 0 && start >= 0) {
         try {
           const line = JSON.parse(input.slice(start, cursor + 1));
+          if (previewBody) line.body = previewBody(line);
           if (!line.body && index?.has(line.id)) Object.assign(line, index.get(line.id));
           if (
             typeof line.id !== 'string' ||

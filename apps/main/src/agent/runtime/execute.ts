@@ -100,17 +100,22 @@ export const executeTask = async (
           if (part.type === 'finish-step') {
             receipt = readUsage(part.usage, provider.trace());
             finished = part.finishReason === 'stop' || (part.finishReason === 'tool-calls' && usedTools && !summary);
-            if (part.finishReason === 'length') issue = 'BUDGET';
+            if (part.finishReason === 'length') {
+              receipt.outputLimit = true;
+              issue = 'BUDGET';
+            }
           }
         }
         if (!finished || (!usedTools && !answer.trim())) issue ??= 'INVALID_OUTPUT';
         if (issue) throw new Error(issue);
         if (usedTools) messages.push(...(await run.responseMessages));
       } catch (error) {
+        receipt.visibleChars = Array.from(answer).length;
         receipt.requestId = provider.trace();
         emit({ type: 'receipt', receipt, failed: true });
         throw error;
       }
+      receipt.visibleChars = Array.from(answer).length;
       emit({ type: 'receipt', receipt, failed: false });
       remaining -= receipt.total ?? estimate + cap;
       if (!usedTools || (step + 1 === task.budget.steps && answer.trim())) {

@@ -389,6 +389,33 @@ if (!process.versions.electron) {
       });
       require('../../dist/infrastructure/window/window-manager.js').configureWindowPermissions(win);
       require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
+      // 只在第一次可写目录导出时延迟读取，为桌面端点击停止留出确定窗口。
+      const exporter = require('../../dist/modules/production/export.js');
+      const originalExport = exporter.exportEpisodeMix;
+      let hold = true;
+      exporter.exportEpisodeMix = (db, input, readDetail, control) =>
+        originalExport(
+          db,
+          input,
+          async (...args) => {
+            if (hold && control) {
+              hold = false;
+              await new Promise((resolve) => {
+                const timer = setTimeout(resolve, 5000);
+                control.signal.addEventListener(
+                  'abort',
+                  () => {
+                    clearTimeout(timer);
+                    resolve();
+                  },
+                  { once: true }
+                );
+              });
+            }
+            return readDetail(...args);
+          },
+          control
+        );
       require('../../dist/ipc/index.js').registerIpcHandlers();
 
       await win.loadURL(DEV_RENDERER_URL);
@@ -434,25 +461,42 @@ if (!process.versions.electron) {
           assertOk(!exportBtn.disabled, '已生成状态导出成片按钮应启用');
           exportBtn.click();
 
-          const expDlg = await wait(() => findDialog('导出成片'), '打开导出成片弹窗');
+          let expDlg = await wait(() => findDialog('导出成片'), '打开导出成片弹窗');
           // 先填入不可写路径验证报错不记录
           setField(expDlg.querySelector('input[aria-label="导出目录"]'), st0.blockedFile);
           await delay(50);
           [...expDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('开始导出')).click();
-          await wait(() => expDlg.innerText.includes('导出目录不可写'), '不可写目录清晰报错');
+          const exportedDialog = async (text) => {
+            await wait(() => findDialog('导出成片')?.innerText.includes(text), text);
+            return findDialog('导出成片');
+          };
+          expDlg = await exportedDialog('导出目录不可写');
 
           // 换回可写目录，导出默认 WAV + LRC
           setField(expDlg.querySelector('input[aria-label="导出目录"]'), st0.exportOutDir);
           await delay(50);
           [...expDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('重试导出')).click();
-          await wait(() => expDlg.innerText.includes('导出完成') && expDlg.innerText.includes('.wav'), 'WAV+LRC 导出成功');
+          await wait(() => find('.studio-progress h2', '正在导出成片'), '展示导出进度卡');
+          await wait(() => find('.studio-progress__detail', '核对目录'), '收到主进程的导出阶段');
+          find('.studio-progress__stop[aria-label="取消导出"]').click();
+          expDlg = await exportedDialog('已取消导出');
+          const cancelled = await state();
+          assertOk(
+            !cancelled.wavExists && !cancelled.lrcExists && cancelled.exportCount === 0,
+            '取消不写入成片与导出记录'
+          );
+          [...expDlg.querySelectorAll('.base-dialog__footer button')]
+            .find((b) => b.innerText.includes('重试导出'))
+            .click();
+          expDlg = await exportedDialog('导出完成');
+          assertOk(expDlg.innerText.includes('.wav'), 'WAV+LRC 导出成功');
           await shot('01-export-dialog-1366x768.png');
 
           // 再切分轨包导出
           [...expDlg.querySelectorAll('.base-segmented__item')].find((b) => b.innerText.includes('分轨包')).click();
           await delay(50);
           [...expDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('再次导出')).click();
-          await wait(() => expDlg.innerText.includes('01-人声.wav'), '分轨包导出成功');
+          expDlg = await exportedDialog('01-人声.wav');
 
           let st = await state();
           assertOk(st.speechCalls === 0 && st.wavExists && st.lrcExists && st.stemsExists && st.exportCount === 2, `S7.7 导出断言失败：${JSON.stringify(st)}`);

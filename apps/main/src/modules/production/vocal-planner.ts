@@ -64,6 +64,7 @@ export const planVocalScope = async (
       message: string;
       firstIssueLineId: string | null;
       issues: string[];
+      recovery?: EpisodeStudioDetail['recovery'];
     }
 > => {
   const workId = detail.work.id;
@@ -154,6 +155,27 @@ export const planVocalScope = async (
         message: issues[0],
       };
     }
+  }
+
+  // 只拦截需要新录的段。按段核账，改演法导致输入哈希变化也不能绕过旧回执。
+  const needsRecording = new Map(
+    targetSegments
+      .filter(({ seg }) => !seg.recording || (params.scope === 'trial' && forceRerecord))
+      .map(({ seg }) => [seg.id, seg.firstLineId])
+  );
+  const recovery = detail.recovery?.filter((item) => needsRecording.has(item.segment));
+  if (recovery?.length) {
+    const message = recovery.some((item) => item.state === 'unknown')
+      ? '有录音结果待核账，请处理后再确认制作范围。'
+      : '有录音已取得回执，请先处理下载，避免重复合成。';
+    return {
+      ok: false,
+      code: 'IN_FLIGHT',
+      message,
+      issues: [message],
+      firstIssueLineId: needsRecording.get(recovery[0].segment) ?? null,
+      recovery,
+    };
   }
 
   const pendingCueLabels =
@@ -460,7 +482,7 @@ export const planVocalScope = async (
     const inputHash = hashJson(compiledInput);
 
     const inFlight = db.prepare(PENDING_REQUEST_SQL).get(inputHash, workId, episodeId, seg.id, ADAPTER_VERSION);
-    if (inFlight) {
+    if (inFlight && needsRecording.has(seg.id)) {
       const msg =
         inFlight.state === 'unknown'
           ? `${params.scope === 'trial' ? '本段' : `第 ${segIndex + 1} 段`}存在结果待核账的合成请求，请先核对百炼账单后再决定是否重录。`

@@ -55,6 +55,8 @@ export const useWorkCreate = (): WorkCreateController => {
   const fileName = ref('');
   const suggestedTitle = ref('');
   const mode = ref<WorkDefaultMode>('adapt');
+  const compactPlan = ref(false);
+  const planQuery = computed(() => (compactPlan.value && mode.value !== 'script' ? { plan: 'compact' } : {}));
   const split = ref(false);
   const editingSplit = ref(false);
   const editingMode = ref(false);
@@ -407,6 +409,7 @@ export const useWorkCreate = (): WorkCreateController => {
         reviewingCast.value = false;
         await router.replace({
           name: 'episode',
+          query: planQuery.value,
           params: { dramaId: created.workId, episodeId: created.episodeId },
         });
         return;
@@ -447,6 +450,7 @@ export const useWorkCreate = (): WorkCreateController => {
       cover.value = '';
       await router.replace({
         name: 'episode',
+        query: planQuery.value,
         params: { dramaId: created.workId, episodeId: created.episodeId },
       });
     } catch (error) {
@@ -479,6 +483,7 @@ export const useWorkCreate = (): WorkCreateController => {
     raw,
     fileName,
     mode,
+    compactPlan,
     split,
     parsed,
     hasText,

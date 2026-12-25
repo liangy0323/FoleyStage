@@ -13,7 +13,7 @@ import { extractJsonObject } from './extract-json-object';
 export const EPISODE_PLAN_PROMPT_VERSION = 'episode-plan@2.1.0';
 
 export const episodePlanPromptVersion = (format: EpisodePlanFormat = 'full'): string =>
-  `${EPISODE_PLAN_PROMPT_VERSION}:${format}`;
+  format === 'compact' ? 'episode-plan@2.2.0:compact' : `${EPISODE_PLAN_PROMPT_VERSION}:${format}`;
 
 export const prepareChunkOutputSchema: z.ZodType<PrepareChunkOutput> = z.object({
   openingOutline: z.string().max(12000).nullable().optional().default(null),
@@ -105,8 +105,17 @@ const INDEXED_SCRIPT_SUFFIX = [
   '独立音效按需补 libraryItemId、waitBeforeLineId、offsetMs、fadeInMs、fadeOutMs；trigger 需要 kind(line|cue|event) 及对应 targetLineId 或 targetCueId。没有音效时 soundCues 为空数组。',
 ].join('\n');
 
+const COMPACT_SUFFIX = [
+  'manuscriptChunk 中【S数字】是当前块原句编号，不是台词。逐句覆盖，保留说话人、听者、接话触发、转折、停顿、连录关系和声音安排。台词 id 独立唯一。',
+  '整句照读只写 ref，默认 sourceRelation 为 quote。拆句照读须给可唯一定位的原文 body。跨句或跨段合并用 ref 与 through 表示首末编号（含），必须写实际 body。忠实演播只允许按原序引用。',
+  '改编用 adapt 并标 ref，推断用 inferred，新增用 added，三者必写实际朗读 body。不得输出 sourceQuote、编号标记或空占位。仅按需写 openingOutline、characterId、publicName、ambiguous、unresolvedName、attributionEvidence。',
+  '{"directorIntro":"本集构思","scenes":[{"id":"s1","listener":"屋内近处","context":"门外突然安静","turningPoint":"听到回应","direction":"先留白再逼问"}],"lines":[{"id":"L1","sceneId":"s1","speakerType":"narrator","ref":"S0","direction":"把尾音留给屋里的人"},{"id":"L2","sceneId":"s1","speakerType":"character","speakerName":"林夏","ref":"S12","sourceRelation":"adapt","body":"你听见了吗？","expression":"迟疑","intent":"求证","listeners":["周远"],"trigger":{"kind":"line","targetLineId":"L1"},"direction":"等声音消失再轻问","gapAfterMs":300}],"segments":[{"id":"g1","lineIds":["L1","L2"],"reason":"紧接旁白","carryIn":"延续试探","sceneSound":"轻微风声"}],"soundCues":[{"id":"c1","kind":"sfx","label":"敲门声","startLineId":"L1","anchorKind":"end","gainDb":-8}]}',
+  'trigger 可用 line、cue、event，对应 targetLineId、targetCueId、context。声音可用 sfx、ambience、bgm，按需补 libraryItemId、endLineId、anchorRatio、offsetMs、waitBeforeLineId、playMode、fadeInMs、fadeOutMs。',
+].join('\n');
+
 export const buildEpisodePlanSystemPrompt = (options?: EpisodePlanPromptOptions): string => {
   const format: EpisodePlanFormat = options?.planFormat ?? 'full';
+  if (format === 'compact') return [...SHARED_CORE_SECTIONS, COMPACT_SUFFIX].join('\n');
   return [...SHARED_CORE_SECTIONS, format === 'indexed_script' ? INDEXED_SCRIPT_SUFFIX : FULL_SCHEMA_EXAMPLE].join(
     '\n'
   );
@@ -129,7 +138,7 @@ export const episodePlanPromptSpec: PromptSpec<EpisodePlanPromptInput, PrepareCh
     }
   },
   regressionSample: {
-    description: '显式区分 full 与 indexed_script 两种规划协议，字段顺序变动不影响系统提示词选择',
+    description: '显式区分 full、compact 与 indexed_script 规划协议，字段顺序变动不影响系统提示词选择',
     input: {
       indexedLines: true,
       workTitle: '停摆的钟',

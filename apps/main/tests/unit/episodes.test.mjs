@@ -2341,6 +2341,49 @@ it('S7.7 成片导出：clock-mix.json LRC 时间点、WAV/MP3 320/FLAC/三轨�
 
   const exportDir = path.join(dir, 'external-delivery');
 
+  // 导出中断发生在落盘前，分轨与字幕均不能残留。
+  const { withTaskStatus } = require('../../dist/infrastructure/jobs/index.js');
+  const controller = new AbortController();
+  const events = [];
+  const mockWindow = {
+    isDestroyed: () => false,
+    webContents: {
+      isDestroyed: () => false,
+      send(_channel, id, label) {
+        events.push([id, label]);
+        if (label.includes('渲染')) controller.abort();
+      },
+    },
+  };
+  const operationId = randomUUID();
+  await assert.rejects(
+    withTaskStatus(mockWindow, operationId, () =>
+      episodes.exportMix(
+        {
+          workId: work.id,
+          episodeId: ep.episodeId,
+          operationId,
+          mixRev: 1,
+          format: 'stems',
+          loudnessLufs: null,
+          withLrc: true,
+          destinationDir: exportDir,
+          baseName: '取消样本',
+        },
+        { signal: controller.signal, onCommit: () => assert.fail('已取消的任务不可写入') }
+      )
+    ),
+    /已取消导出/
+  );
+  assert.deepEqual(
+    events.map((entry) => entry[1]),
+    ['核对目录与混音版本', '读取整集母带', '渲染人声、音效与配乐分轨']
+  );
+  assert.ok(events.every(([id]) => id === operationId));
+  assert.equal(existsSync(path.join(exportDir, '取消样本-分轨')), false);
+  assert.equal(existsSync(path.join(exportDir, '取消样本.lrc')), false);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM exports').get().n, 0);
+
   // 2a. 默认 WAV + LRC 导出
   const expWav1 = await episodes.exportMix({
     workId: work.id,
@@ -2582,4 +2625,308 @@ it('S7-025 署名剧本只返回演法，逐行还原、预览与检查原稿次
   assert.equal((await service.get(workId,episodeId)).soundCues[0].autoGenerate,true);
   const checkpoint=JSON.parse(db.prepare("SELECT checkpoint_json FROM ai_steps WHERE kind='checkpoint'").get().checkpoint_json);
   assert.ok(checkpoint.indexed&&checkpoint.firstResponseMs!==null&&checkpoint.firstLineMs!==null);
+});
+
+const { createCompactPlan } = require('../../dist/modules/director/compact-plan.js');
+
+it('B1.1 同段重复对白、跨段改编与推断按原稿定位，缺句与错误编号禁止发布', () => {
+  const text = '🌧雨落了。“走！”“走！”\r\n灯灭了。\r\n门开了。';
+  const chunk = { text, startOffset: 21, endOffset: 21 + text.length, index: 1, key: 'chunk-1' };
+  const plan = createCompactPlan(chunk, 'adapt');
+  assert.equal(plan.manuscript, '【S21】🌧雨落了。“【S28】走！”“【S32】走！”\r\n【S37】灯灭了。\r\n【S43】门开了。');
+  const lines = [
+    { ref: 'S21' },
+    { ref: 'S28', speakerType: 'character', speakerName: '甲' },
+    { ref: 'S32', speakerType: 'character', speakerName: '乙' },
+    { ref: 'S37', through: 'S43', sourceRelation: 'adapt', body: '灯刚灭，门就开了。' },
+    { sourceRelation: 'inferred', body: '有人来了。' },
+  ].map((item, i) => ({ id: 'l' + i, sceneId: 's', speakerType: 'narrator', direction: '压住尾音等回应', ...item }));
+  const input = { scenes: [{ id: 's', direction: '前紧后松' }], lines };
+  const { parsed, anchors } = plan.parse(input);
+  assert.deepEqual(
+    parsed.lines.map((l) => l.body),
+    ['🌧雨落了。', '走！', '走！', '灯刚灭，门就开了。', '有人来了。']
+  );
+  assert.equal(parsed.lines[3].sourceQuote, '灯灭了。\r\n门开了。');
+  assert.deepEqual(
+    anchors.map((a) => [a.relation, a.startOffset, a.endOffset]),
+    [
+      ['quote', 21, 27],
+      ['quote', 28, 30],
+      ['quote', 32, 34],
+      ['adapt', 37, 47],
+      ['inferred', null, null],
+    ]
+  );
+  const { createLinePreview } = require('../../dist/modules/director/prepare-preview.js');
+  const preview = createLinePreview(null, plan.previewBody);
+  const part = JSON.stringify(lines[1]);
+  assert.equal(preview('{"lines":[' + part.slice(0, -2)), undefined);
+  assert.deepEqual(preview(part.slice(-2)), { speaker: '甲', excerpt: '走！', count: 1 });
+  for (const [i, patch] of [
+    [0, { ref: 'S0' }],
+    [0, { ref: 'S26' }],
+    [1, { body: '快走！' }],
+    [2, { ref: 'S28' }],
+    [2, { id: 'l0' }],
+    [3, { through: 'S28' }],
+    [3, { body: undefined }],
+    [3, { sourceRelation: 'quote', body: undefined }],
+    [4, { body: undefined }],
+    [4, { body: '【S28】走！' }],
+  ]) {
+    assert.throws(() => plan.parse({ ...input, lines: lines.map((l, j) => (i === j ? { ...l, ...patch } : l)) }));
+  }
+  assert.equal(plan.parse({ ...input, lines: lines.slice(1) }).complete, false);
+  assert.equal(plan.parse(input).complete, true);
+  for (const patch of [
+    { trigger: { kind: 'line', targetLineId: 'lost' } },
+    { trigger: { kind: 'cue', targetCueId: 'lost' } },
+    { direction: '平静' },
+  ]) {
+    assert.throws(() => plan.parse({ ...input, lines: [{ ...lines[0], ...patch }, ...lines.slice(1)] }));
+  }
+  const faithful = createCompactPlan(chunk, 'faithful');
+  const exact = [...lines.slice(0, 3), { ...lines[3], sourceRelation: 'quote', body: '灯灭了。\r\n门开了。' }];
+  assert.equal(faithful.parse({ ...input, lines: exact }).parsed.lines[3].body, exact[3].body);
+  assert.throws(() => faithful.parse(input));
+  assert.throws(() => faithful.parse({ ...input, lines: [exact[0], exact[2], exact[1], exact[3]] }));
+  assert.equal(createCompactPlan(chunk, 'script'), null);
+  assert.equal(createCompactPlan({ ...chunk, text: '【S0】假编号' }, 'adapt'), null);
+});
+
+it('B1.1 编号超预算时保留 full 的分块、角色与接戏前情', () => {
+  const { buildPrepareChunkContext } = require('../../dist/agent/context/context-builder.js');
+  const params = {
+    planFormat: 'full',
+    mode: 'adapt',
+    manuscriptChunk: '林夏收住了声。',
+    workSynopsis: '有人在门外',
+    storyOutline: '门已锁',
+    cast: [{ id: 'c', name: '林夏', aliases: [], roleType: 'lead', storyProfile: '守夜人' }],
+    actingMemory: [{ characterId: 'c', guidance: '护着妹妹' }],
+    localSoundLibrary: [],
+    previousTail: [{ speaker: '林夏', body: '等等' }],
+  };
+  const baseline = buildPrepareChunkContext(params);
+  const fallback = buildPrepareChunkContext({
+    ...params,
+    planFormat: 'compact',
+    numberedManuscript: '【S0】' + params.manuscriptChunk,
+    budgetBytes: Buffer.byteLength(JSON.stringify(baseline.payload)),
+  });
+  assert.equal(fallback.payload, baseline.payload);
+  assert.equal(fallback.planFormat, 'full');
+  assert.equal(fallback.meta.promptVersion, baseline.promptVersion);
+});
+
+it('B1.1 同稿单变量 HTTP 回放，原稿、对戏、声音落点与千问连录提示一致', async (t) => {
+  const db = setupDb(t).open();
+  const settings = new SettingsService(db, plainCodec);
+  const parts = [
+    '风把门外那盏快要熄灭的灯吹得左右乱晃，屋里没有一个人敢先出声。',
+    '有人在外面吗？',
+    '有人在外面吗？',
+    '那盏灯忽然安静下来，隔着一道门，传来钥匙转动的声音。',
+  ];
+  const text = parts.join('');
+  const compact = {
+    scenes: [
+      { id: 's', direction: '安静中听清第二遍发问', context: '门外有人', listener: '门内', turningPoint: '问话被重复' },
+    ],
+    lines: [
+      { speakerType: 'narrator', direction: '轻描灯影，在出声前让出话头' },
+      { speakerType: 'character', speakerName: '林夏', direction: '试探地轻问', listeners: ['周远'], gapAfterMs: 450 },
+      {
+        speakerType: 'character',
+        speakerName: '周远',
+        direction: '贴着对方的尾音模仿',
+        listeners: ['林夏'],
+        trigger: { kind: 'line', targetLineId: 'l1' },
+        intent: '试探',
+      },
+      { speakerType: 'narrator', direction: '顺着回声接下去，重读钥匙' },
+    ].map((l, i) => ({ id: 'l' + i, sceneId: 's', ...l, ref: 'S' + parts.slice(0, i).join('').length })),
+    segments: [
+      { id: 'g', lineIds: ['l0', 'l1', 'l2', 'l3'], reason: '连续问答', carryIn: '接住门口的静默', sceneSound: '微风' },
+    ],
+    soundCues: [{ id: 'c', kind: 'sfx', startLineId: 'l3', anchorKind: 'end', label: '转钥匙' }],
+  };
+  const full = {
+    ...compact,
+    lines: compact.lines.map(({ ref: _ref, ...l }, i) => ({ ...l, body: parts[i], sourceQuote: parts[i] })),
+  };
+  const calls = [];
+  const baseUrl = await setupMockLlmServer(t, (req) => {
+    const ctx = JSON.parse(req.messages.at(-1).content);
+    calls.push({ ctx, model: req.model, system: req.messages[0].content });
+    if (calls.length === 3) return { ...compact, lines: compact.lines.slice(1), segments: [] };
+    return ctx.manuscriptChunk.startsWith('【S') ? compact : full;
+  });
+  settings.apply({
+    type: 'addModel',
+    provider: 'custom',
+    label: '对照',
+    fields: { model: 'mock', baseUrl, apiKey: 'sk-test', proxyMode: 'direct', customProxyUrl: '' },
+  });
+  const service = createEpisodesService(db, settings, { launchWorker: createInProcessWorkerLauncher() });
+  const { compileNextSegmentPrompt } = require('../../dist/modules/production/prompt-compiler.js');
+  const prompts = [];
+  for (const format of ['full', 'compact', 'invalid']) {
+    const { workId, episodeId } = await service.createSingle({
+      work: { title: '门外', defaultMode: 'adapt' },
+      mode: 'adapt',
+      manuscriptText: text,
+    });
+    const request = { workId, episodeId, operationId: randomUUID(), compactPlan: format !== 'full' };
+    const result = await service.prepare(request, () => {});
+    if (format === 'invalid') {
+      assert.equal(result.reason, 'INCOMPLETE_COVERAGE');
+      assert.equal(calls.length, 3);
+      assert.equal((await service.get(workId, episodeId)).lines.length, 0);
+      request.compactPlan = false;
+      const resumed = await service.prepare({ ...request, resumeAttempt: result.attempt }, () => {});
+      assert.equal(resumed.state, 'succeeded');
+      assert.deepEqual(calls[2], calls[3]);
+      continue;
+    }
+    assert.equal(result.state, 'succeeded', JSON.stringify(result));
+    assert.equal(result.usage.calls, 1);
+    const report = await service.readDirectorReport({ workId, episodeId });
+    assert.ok(report.includes(':' + format));
+    assert.match(report, /首句草稿 \d+ ms/u);
+    const detail = await service.get(workId, episodeId);
+    const { lines, segments, scenes, soundCues } = detail;
+    assert.deepEqual(
+      lines.map((l) => l.body),
+      parts
+    );
+    assert.deepEqual(
+      lines.map((l) => l.publicName),
+      ['旁白', '林夏', '周远', '旁白']
+    );
+    assert.deepEqual(
+      lines.map((l) => l.sources[0].startOffset),
+      parts.map((_, i) => parts.slice(0, i).join('').length)
+    );
+    assert.deepEqual(
+      lines.map((l) => l.direction),
+      compact.lines.map((l) => l.direction)
+    );
+    assert.equal(lines[1].gapAfterMs, 450);
+    assert.equal(lines[2].triggers[0].targetLineId, lines[1].id);
+    assert.deepEqual(lines[2].listeners, [lines[1].characterId]);
+    assert.equal(soundCues[0].startLineId, lines[3].id);
+    assert.equal(segments.length, 1);
+    assert.equal(segments[0].carryIn, compact.segments[0].carryIn);
+    prompts.push(
+      compileNextSegmentPrompt({
+        sceneContext: scenes[0].context,
+        sceneDirection: scenes[0].direction,
+        carryIn: segments[0].carryIn,
+        sceneSound: segments[0].sceneSound,
+        roleSlots: lines
+          .slice(0, 3)
+          .map((l, i) => ({ characterId: l.characterId, characterName: l.publicName, slot: i + 1 })),
+        lines: lines.map((l) => ({ ...l, characterName: l.publicName })),
+      })
+    );
+  }
+  assert.equal(prompts[0], prompts[1]);
+  assert.equal(calls[0].model, calls[1].model);
+  assert.match(calls[1].system, /原句编号/);
+  assert.deepEqual(
+    { ...calls[1].ctx, manuscriptChunk: calls[1].ctx.manuscriptChunk.replace(/【S\d+】/gu, '') },
+    calls[0].ctx
+  );
+  const sizes = [full, compact].map((o) => JSON.stringify(o).length);
+  assert.ok(sizes[1] < sizes[0]);
+  t.diagnostic(
+    '模拟回复字符数 full / compact ' +
+      sizes.join(' / ') +
+      '，输入增量（含系统提示） ' +
+      (calls[1].system.length - calls[0].system.length + calls[1].ctx.manuscriptChunk.length - text.length)
+  );
+});
+
+it('B1.2 固定两块原稿，分别在 full 和 compact 内只改变 DeepSeek 思考档位', async (t) => {
+  const db = setupDb(t).open();
+  const requests = [];
+  const direction = '紧接上句，稍稍放慢，把话音留给门外的人';
+  const baseUrl = await setupMockLlmServer(t, (request) => {
+    requests.push(request);
+    const ctx = JSON.parse(request.messages.at(-1).content);
+    const lines = ctx.manuscriptChunk
+      .trim()
+      .split('\n')
+      .map((line, i) => {
+        const match = /^【(S\d+)】/u.exec(line);
+        return {
+          id: 'L' + i,
+          sceneId: 's',
+          speakerType: 'narrator',
+          direction,
+          ...(match ? { ref: match[1] } : { body: line, sourceQuote: line }),
+        };
+      });
+    return {
+      scenes: [{ id: 's', direction: '逐步逼近门口' }],
+      lines,
+      segments: [{ id: 'g', lineIds: lines.map((l) => l.id), reason: '连讲' }],
+    };
+  });
+  const rows = Array.from({ length: 12 }, (_, i) => '第' + (i + 1) + '次敲门后，屋里传出了很轻的脚步声。');
+  for (const compactPlan of [false, true]) {
+    let reference;
+    for (const effort of [null, 'low', 'off']) {
+      const connection = {
+        id: 'deepseek',
+        configured: true,
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        effort,
+        apiKey: 'fake-key',
+        proxyUrl: null,
+        baseUrl,
+      };
+      const service = createEpisodesService(
+        db,
+        { chatConnection: async () => connection },
+        { maxChunkChars: 200, launchWorker: createInProcessWorkerLauncher() }
+      );
+      const { workId, episodeId } = await service.createSingle({
+        work: { title: '敲门', defaultMode: 'adapt' },
+        mode: 'adapt',
+        manuscriptText: rows.join('\n'),
+      });
+      const result = await service.prepare({ operationId: randomUUID(), workId, episodeId, compactPlan }, () => {});
+      assert.equal(result.state, 'succeeded', JSON.stringify(result));
+      assert.equal(requests.length, 2);
+      const bodies = requests.splice(0).map(({ thinking, reasoning_effort, ...rest }) => {
+        assert.deepEqual(thinking, effort ? { type: effort === 'low' ? 'enabled' : 'disabled' } : undefined);
+        assert.equal(reasoning_effort, effort === 'low' ? 'low' : undefined);
+        return rest;
+      });
+      reference ??= bodies;
+      assert.deepEqual(bodies, reference);
+      const [first, second] = bodies.map((r) => JSON.parse(r.messages.at(-1).content));
+      const split = first.manuscriptChunk.trim().split('\n').length;
+      assert.deepEqual(
+        second.previousTail.map((l) => l.body),
+        rows.slice(split - 4, split)
+      );
+      assert.ok(second.previousTail.every((l) => l.direction === direction));
+      const detail = await service.get(workId, episodeId);
+      assert.deepEqual(
+        detail.lines.map((l) => l.body),
+        rows
+      );
+      const report = await service.readDirectorReport({ workId, episodeId });
+      assert.ok(report.includes('思考档位 ' + (effort ?? '模型默认')));
+      assert.match(
+        report,
+        /准备至发布 \d+ ms · 首句草稿生成 \d+ ms · 首块验收 \d+ ms · 初始分块 2 · 验收 2 块 · 规划调用 2 次 · 超限重做 0 次/u
+      );
+    }
+  }
 });

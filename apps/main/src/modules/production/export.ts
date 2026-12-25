@@ -15,16 +15,18 @@ import type {
   ExportedFileItem,
   WorkCharacterSummary,
 } from '@foleystage/shared';
+import { taskStatus } from '@/infrastructure/jobs';
 import { ffmpegBinary } from '@/infrastructure/audio';
 import { transaction } from '@/infrastructure/database';
 import { readAudio } from '@/infrastructure/storage';
 import { rootOf, WorkError } from '@/modules/works/shared';
-import type { DecodedStereoPcm, MixPlanDocument } from '@/types';
+import type { DecodedStereoPcm, ExportControl, MixPlanDocument } from '@/types';
 import { decodeAudioToStereo48k, encodeStereo48kToWav, renderMixPlanToAudio } from './mixer';
 
 const idSchema = z.string().trim().min(1).max(160);
 
 const exportMixSchema = z.strictObject({
+  operationId: z.uuid().optional(),
   workId: idSchema,
   episodeId: idSchema,
   mixRev: z.number().int().positive(),
@@ -283,7 +285,8 @@ export const readEpisodeExportsList = (db: DatabaseSync, workId: string, episode
 export const exportEpisodeMix = async (
   db: DatabaseSync,
   rawInput: ExportMixInput,
-  readDetail: (workId: string, episodeId: string) => Promise<EpisodeStudioDetail | null>
+  readDetail: (workId: string, episodeId: string) => Promise<EpisodeStudioDetail | null>,
+  control?: ExportControl
 ): Promise<ExportMixResult> => {
   const parsed = exportMixSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -291,6 +294,14 @@ export const exportEpisodeMix = async (
   }
   const input = parsed.data;
 
+  const checkStop = () => {
+    if (control?.signal.aborted) throw new WorkError('已取消导出，未写入成片。');
+  };
+  const stage = (label: string) => {
+    checkStop();
+    taskStatus(label);
+  };
+  stage('核对目录与混音版本');
   const destDir = await verifyExportDirWritable(input.destinationDir);
 
   const detail = await readDetail(input.workId, input.episodeId);
@@ -312,8 +323,10 @@ export const exportEpisodeMix = async (
   const plan = JSON.parse(String(mixRow.render_plan_json)) as MixPlanDocument;
   const masterAssetId = String(mixRow.master_asset_id);
   const root = rootOf(db);
+  stage('读取整集母带');
   const rawMasterWav = await readAudio(db, root, masterAssetId);
 
+  if (input.loudnessLufs !== null) stage('测量响度与峰值');
   const measured = input.loudnessLufs !== null ? await measureLoudness(rawMasterWav) : null;
   const appliedGainDb = computeUnifiedGainDb(input.loudnessLufs, measured);
 
@@ -325,6 +338,7 @@ export const exportEpisodeMix = async (
     input.withLrc
   );
 
+  stage(input.format === 'stems' ? '渲染人声、音效与配乐分轨' : '生成成片音频');
   const pendingWrites: Array<{
     type: ExportedFileItem['type'];
     relPath: string;
@@ -348,6 +362,7 @@ export const exportEpisodeMix = async (
   } else {
     const decodedCache = new Map<string, DecodedStereoPcm>();
     const loadDecoded = async (assetId: string): Promise<DecodedStereoPcm> => {
+      checkStop();
       const hit = decodedCache.get(assetId);
       if (hit) return hit;
       const bytes = await readAudio(db, root, assetId);
@@ -384,6 +399,7 @@ export const exportEpisodeMix = async (
 
   let subtitleRelPath: string | null = null;
   if (input.withLrc) {
+    stage('生成同名 LRC 字幕');
     const lrcText = buildLrcFromMixPlan(plan, detail.lines, detail.work.characters, {
       title: `${detail.work.title} 第${detail.episode.index}集 ${detail.episode.title}`,
       artist: detail.work.author || '幕声 FoleyStage',
@@ -397,6 +413,9 @@ export const exportEpisodeMix = async (
     });
   }
 
+  checkStop();
+  control?.onCommit();
+  taskStatus('写入成片文件');
   const writtenFiles: ExportedFileItem[] = [];
   for (const item of pendingWrites) {
     const stats = await writeFileAtomic(item.fullPath, item.data);

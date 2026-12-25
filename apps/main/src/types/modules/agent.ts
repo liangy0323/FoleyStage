@@ -35,7 +35,7 @@ export type PromptTaskKind =
 /**
  * 单集剧本规划的显式协议模式（取代易受字段顺序影响的 JSON 字符串前缀判断）。
  */
-export type EpisodePlanFormat = 'full' | 'indexed_script';
+export type EpisodePlanFormat = 'full' | 'indexed_script' | 'compact';
 
 export type PromptValidationResult<T> = { ok: true; data: T } | { ok: false; error: string };
 

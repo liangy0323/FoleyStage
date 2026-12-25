@@ -65,7 +65,7 @@ export const commandSchema = z.discriminatedUnion('type', [
       proxyUrl: z.url().nullable(),
     }),
     kind: z.enum(['discussion', 'voice_prompt', 'cast', 'cleanup', 'prepare', 'director', 'research', 'story']),
-    planFormat: z.enum(['full', 'indexed_script']).optional(),
+    planFormat: z.enum(['full', 'indexed_script', 'compact']).optional(),
     promptVersion: z.string().max(80).optional(),
     context: z.string().max(128000),
     budget: z.strictObject({
@@ -83,6 +83,9 @@ export const commandSchema = z.discriminatedUnion('type', [
  * 只接受供应商实报的计数，缺失值保留为空。
  */
 export const receiptSchema = z.strictObject({
+  reasoning: count.nullable().optional(),
+  visibleChars: count.optional(),
+  outputLimit: z.boolean().optional(),
   input: count.nullable(),
   output: count.nullable(),
   total: count.nullable(),

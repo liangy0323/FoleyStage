@@ -33,7 +33,7 @@ FoleyStage/
 │   │           └── use-studio-production.ts    后台制作任务薄订阅、切页重连、试听与导出交互（1,069 行）
 │   └── main/                             Electron 主进程与独立 Agent UtilityProcess
 │       ├── database/
-│       │   ├── schema.sql                SQLite 业务表与不可变/计费安全触发器（PRAGMA user_version = 2）
+│       │   ├── schema.sql                SQLite 业务表与不可变/计费安全触发器（PRAGMA user_version = 3）
 │       │   └── settings.sql              模型配置、思考档位与语音配置表
 │       ├── src/
 │       │   ├── main.ts                   应用入口（单实例锁与 bootstrap 启动）
@@ -58,7 +58,7 @@ FoleyStage/
 │       │   │   └── guards/               任务输出上限与默认预算守卫
 │       │   ├── infrastructure/
 │       │   │   ├── jobs/                 进程内 JobRegistry（单调序号/归属取消）与 taskStatus 推送
-│       │   │   ├── database/             node:sqlite 单例连接、短事务封装、v1→v2 带备份迁移与中断恢复
+│       │   │   ├── database/             node:sqlite 单例连接、短事务封装、v1→v2→v3 带备份迁移与中断恢复
 │       │   │   ├── audio/                FFmpeg 路径解析、WAV 流式头校正、波形采样与响度测量
 │       │   │   ├── storage/              受管音频/图片 SHA-256 原子落盘与孤儿文件清理
 │       │   │   ├── logging/              内存环形脱敏诊断日志（强制剥离密钥/正文/音频）
@@ -130,7 +130,7 @@ flowchart TD
 ## 5. AI Agent 执行链路
 
 1. **业务入口发起**：`AgentService`（用于 `discussion` / `voice_prompt`）或 `modules/director` / `modules/books`（用于 `cleanup` / `cast` / `prepare` / `director` / `research` / `story`）调用 `agent/context` 组装当轮上下文。
-2. **显式任务载荷**：主进程构造 `AgentTask`，显式传递 `kind`、可选 `planFormat`（`'full' | 'indexed_script'`）与 `promptVersion`，以及当轮单次 `connection` 和 `budget`。
+2. **显式任务载荷**：主进程构造 `AgentTask`，显式传递 `kind`、可选 `planFormat`（`'full' | 'indexed_script' | 'compact'`）与 `promptVersion`，以及当轮单次 `connection` 和 `budget`。
 3. **独立进程执行**：`agent/runtime/worker.ts` 接收 `start` 后调用 `executeTask`。系统提示词完全经 `resolvePromptForTask(task.kind, { planFormat })` 解析，**绝不通过检查 JSON 字符串前缀推断业务模式**。
 4. **流式反馈与受控工具**：通过 `openProvider` 适配多厂商与思考强度；推理分片触发 `thinking`，正文分片触发 `delta`；仅 `discussion` 挂载受控只读工具 `readWork` 并受步数/去重/页数守卫。
 5. **观测与脱敏落盘**：主进程在 `ai_steps` 持久化 `prompt_version`、`first_response_ms`（首个思考或正文分片耗时）、脱敏 `context_meta_json` 以及真实 `input_tokens / output_tokens / total_tokens`（供应商未返回时严格存 `NULL`，绝不写 `0`），并向 `infrastructure/logging` 写入脱敏耗时事件。
@@ -166,7 +166,7 @@ flowchart TD
 | `book-outline.ts` | `research` / `story` / `discussion` | `book-outline.{research,story,discussion}@1.0.0` | 公开书目核验整理、故事档案编剧修订、大纲只读工具讨论 |
 | `character-extract.ts` | `cast` | `character-extract@1.0.0` | 提取出场角色与独立旁白声线建议（未知性别/年龄填 `null`） |
 | `voice-design.ts` | `voice_prompt` | `voice-design@1.0.0` | 生成 500 字内可听辨声线描述，不写人物小传 |
-| `episode-plan.ts` | `prepare` | `episode-plan@2.1.0:{full,indexed_script}` | 显式区分完整规划与署名剧本行号短协议，字段顺序变动不影响路由 |
+| `episode-plan.ts` | `prepare` | `episode-plan@2.1.0:{full,indexed_script}`、`episode-plan@2.2.0:compact` | 默认完整规划，署名剧本走行号协议。单集可试用原句引用，主进程按本块 UTF-16 位置验证并还原，保留说话人和表演关系 |
 | `performance-guide.ts` | 共享规范 | `performance-guide@1.1.0` | 演播指导核心规则与空泛指导校验器（`isWeakDirection`） |
 | `sound-design.ts` | 共享规范 | `sound-design@1.0.0` | 声音安排规则、`soundCueOutputSchema`、锚点与素材 ID 校验 |
 | `director-chat.ts` | `director` | `director-chat@1.0.0` | 严格区分 `discuss` 讨论与 `propose` 局部演法/独立声音提案 |
@@ -180,7 +180,9 @@ flowchart TD
 1. **进程内任务注册表（`infrastructure/jobs/job-registry.ts`）**：管理活跃任务句柄、按单调递增 `seq` 广播状态变更、按 `ownerKey` 查询与取消任务。
 2. **SQLite 持久化状态机（`production_runs`、`production_run_effects`、`generation_jobs`、`quotes`、`requests`、`ai_runs`）**：
    - `production_runs` 通过部分唯一索引 `production_runs_active` 强制同一单集同时只允许一条处于 `running_sfx | verifying_scope | running_speech | mixing` 的活跃制作任务。
+   - 整集制作成功时，`production_runs.manifest_json.result` 记录实际混音版本和本地混音起点，与成功状态一起保存，不参与授权范围计算。版本报告按作品、单集、剧本版本和混音版本读取本轮 `approved_at` 至 `finished_at` 的耗时，按请求所属报价区分新录与复用。历史任务缺少版本关联时不推算耗时。
    - 页面卸载（`onBeforeUnmount`）仅退订前端事件监听器，**绝不中止后台已确认的制作任务**；用户切回页面时通过 `getActiveProductionJob(workId, episodeId)` 获取快照并依据单调 `seq` 续接事件流。
+   - 整集与单段人声沿用用户确认的原报价期限（默认 600 秒）。待生成音效还受自身 300 秒报价期限约束。派发前到期则暂停为 `paused / QUOTE_EXPIRED`，保留已完成项和在途结果，未发请求取消。重新规划和确认只针对剩余制作范围。
    - 用户点击「停止后续制作」仅置 `stopping` 并拦截尚未提交的新计费请求，已发出的请求继续等待回执落盘。
    - 应用异常退出重启时，`initializeDatabase` 自动调用 `recoverInterruptedTasks`：将活跃 `production_runs` 置为 `paused (PROCESS_EXIT)`，将 `sending` 中的 `generation_jobs / requests / production_run_effects` 置为 `unknown`，**绝不自动重发计费请求**。
 
@@ -206,6 +208,10 @@ flowchart LR
 
 ### 制作进度和导演报告
 
+- `studio-progress.vue` 共用粒子球、任务列表和停止键。仅时长使用本地时钟。准备按已验收分段计数，人声按本轮已保存录音计数。导出沿用 `TASK_STATUS`，按操作 ID 隔离。取消仅作用于当前导出，在主进程下一阶段检查。写入第一份交付文件前注销取消入口。
+- 模型步骤在结束时把 `reasoningTokens`、`visibleChars`、`outputLimit` 写入 `ai_steps.context_meta_json.usage`。准备流程在实际发起拆段重做时记录 `retryOfStep`。推理用量只读取回执中的数值，缺失不补零，不保存私有推理内容。
+- 当前稿的整集报告另列待核账与待下载请求。选段范围为所选剧本或混音版本的连续段号，主进程校验并裁剪。导出使用用户已预览的同一份文本。
+
 - `production/run-manager.ts` 按确认时间计算总耗时。人声阶段附带原段号、句号范围、角色、台词摘要、本段起点与真实下载量。只有完成校验和保存才增加本次新录计数。重连先取活跃任务，以事件序号排除迟到的响应。
 - `episodes/director-report.ts` 通过只读通道 `episodes:director-report` 按需整理 Markdown。当前稿使用所选录音，历史混音按 `mix_items` 取实际请求。导演稿的 `context_json` 关联准备任务与已采纳调整，编译快照记录新请求的 seed。旧记录缺失时显示未记录。
 - 报告将随段声音、独立混音安排和人声请求分开。原稿来自本地稿件的 UTF-16 偏移。报告包含原文，导出前提示核对。无需调用模型或新增数据表。
@@ -217,7 +223,7 @@ flowchart LR
 位于 `packages/shared/src/voice-design.ts`、`apps/main/src/modules/voices/` 与 `apps/renderer/src/components/business/voice-design-dialog/`：
 
 - **性别与年龄规范融合**：`compileVoiceDesignPrompt` 将下拉选择的性别与听感年龄自然融入百炼 `voice_prompt`（绝不提交百炼不支持的 `gender`/`age` 参数），`detectVoicePromptConflict` 前置拦截明显矛盾；音色名称不参与生成与去重；修改性别或年龄立即令旧候选失效。
-- **精准超时与异常分级**：`qwen.ts` 显式配置 undici `connectTimeout (15s)` / `headersTimeout (95s)` / `bodyTimeout (95s)`；DNS/TCP/TLS/代理握手前失败明确判为 `failed / CONNECT_FAILED`（0 扣费），HTTP 4xx（含无 `code` 网关错误）判为 `failed / AUTH|LIMIT|REJECTED`，仅发包后超时或不完整回执落为 `unknown / TIMEOUT|INVALID_RESPONSE` 并保存 `httpStatus` 与分阶段 `timings`。
+- **超时与异常分级**　建连 15 秒，响应体停顿 95 秒。音色设计、试听、独立音效与下载保留 95 秒响应头限制。单段试制与整集人声显式传入 `purpose: 'recording'`，响应头由 POST 的 180 秒总期限约束，下载另有 120 秒总期限。明确建连失败可重新确认，发包后结果未知须核账，已有回执时只重试下载。详见[人声请求](../apps/main/src/modules/production/recordings.ts)。
 - **真实分阶段反馈**：依次推送「正在提交音色设计 → 正在等待千问生成 → 正在获取试听音频 → 正在保存试听结果」及真实等待时长（零虚假百分比）。
 - **五态精准恢复与解除 `unknown` 死锁**：
   1. 明确失败（`failed`）→「重新生成」；
@@ -232,8 +238,9 @@ flowchart LR
 ## 11. SQLite 数据库与文件存储职责
 
 - **数据库迁移机制（`infrastructure/database/`）**：
-  - 当前 schema 版本为 `PRAGMA user_version = 2`（`application_id = 0x464f4c59`）。
+  - 当前 schema 版本为 `PRAGMA user_version = 3`（`application_id = 0x464f4c59`）。
   - 打开旧版 `v1` 数据库时，先验证基础安全触发器并在事务外用 `VACUUM INTO` 自动备份至 `<userData>/backups/foleystage-v1-<timestamp>.sqlite`（滚动保留最近 3 份），随后单事务增量创建 `production_runs`、`production_run_effects`、`job_cloud_deletions`、`production_runs_active` 与 `ai_steps` 三列观测字段（`prompt_version`、`first_response_ms`、`context_meta_json`），老作品、老音色、老录音与账单记录 100% 兼容保留。
+  - [v3 迁移](../apps/main/src/infrastructure/database/migrations/v3-recording-timings.ts)在 `requests` 追加首次请求起止、失败阶段、错误码与等待、响应头、下载和保存耗时。v2 升级前备份，v1 连续升级沿用本次 v1 备份。存量记录的新增字段为 NULL。等待回执包含等待响应头的时间，两者不相加。续传不改写首次请求耗时。
 - **受管资产存储（`infrastructure/storage/`）**：
   - 所有音频与图片按 SHA-256 去重原子落盘于 `<workRoot>` 并登记在 `assets` 表；作品级 `book.md` 存放在 `<workRoot>/projects/<workId>/book.md` 作为数据库权威稿的可重建磁盘副本；孤儿文件仅在确认数据库零引用后回收。
 

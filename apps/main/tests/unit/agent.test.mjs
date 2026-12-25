@@ -156,6 +156,13 @@ test('漏报不能伪造为零，总数仅在能证实时补算', () => {
   assert.equal(readUsage({ raw: { prompt_tokens: 1 }, outputTokens: 0 }, null).total, null);
   assert.equal(readUsage({ raw: { prompt_tokens: 0, completion_tokens: 2 } }, null).total, 2);
   assert.equal(readUsage({ raw: { total_tokens: 10 } }, null).output, null);
+  assert.equal(readUsage({ raw: { completion_tokens: 7 }, reasoningTokens: 0 }, null).reasoning, null);
+  assert.equal(readUsage({ raw: { completion_tokens_details: { reasoning_tokens: 0 } } }, null).reasoning, 0);
+  const usage = readUsage({ raw: { output_tokens: 11, output_tokens_details: { reasoning_tokens: 4 } } }, null);
+  assert.equal(usage.output, 11);
+  assert.equal(usage.reasoning, 4);
+  const google = readUsage({ raw: { promptTokenCount: 9, candidatesTokenCount: 6, thoughtsTokenCount: 3 } }, null);
+  assert.deepEqual([google.output, google.reasoning, google.total], [9, 3, 18]);
 });
 async function server(t, respond) {
   const bodies = [];
@@ -193,7 +200,15 @@ function reply(res, call = false) {
       },
     ],
   });
-  write({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+  write({
+    choices: [],
+    usage: {
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      completion_tokens_details: { reasoning_tokens: 2 },
+      total_tokens: 15,
+    },
+  });
   res.end('data: [DONE]\n\n');
 }
 async function run(input, signal = new AbortController().signal) {
@@ -250,6 +265,11 @@ test('实际 SDK 流式工具回传，步数耗尽只总结一次，推理内容
   assert.doesNotMatch(JSON.stringify(events), /隐藏推理/);
   assert.equal(events.find((e) => e.type === 'receipt').receipt.total, 15);
   assert.equal(events.filter((e) => e.phase === 'summary').length, 1);
+  assert.deepEqual(
+    events.filter((e) => e.type === 'receipt').map((e) => e.receipt.visibleChars),
+    [0, 4]
+  );
+  assert.equal(events.find((e) => e.type === 'receipt').receipt.reasoning, 2);
 });
 test('工具无依据时禁止空总结', async (t) => {
   const { baseUrl, bodies } = await server(t, (res) => reply(res, true));

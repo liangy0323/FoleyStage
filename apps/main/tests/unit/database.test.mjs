@@ -42,7 +42,7 @@ const settings = (db) => {
     recursive_triggers: 1,
     busy_timeout: 5000,
     journal_mode: 'wal',
-    user_version: 2,
+    user_version: 3,
     application_id: 0x464f4c59,
     integrity_check: 'ok',
   }))

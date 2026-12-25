@@ -27,6 +27,7 @@ export const createEpisodeProductionService = (
     codec?: SecretCodec;
     speechTransport?: SpeechTransport;
     speech?: SpeechEffectRunner;
+    effectConcurrency?: 1 | 2;
     jobs?: JobRegistryService;
     quoteTtlMs?: number;
   }
@@ -62,6 +63,7 @@ export const createEpisodeProductionService = (
       }),
     transport,
     speech: deps.speech,
+    effectConcurrency: deps.effectConcurrency,
     jobs: deps.jobs,
     activeControllers,
     codec: deps.codec,

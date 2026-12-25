@@ -87,6 +87,16 @@
     }
   }
 
+  &__reused-recovery {
+    font-size: var(--font-size-md);
+    color: var(--text-secondary);
+
+    summary {
+      color: var(--color-warning);
+      cursor: pointer;
+    }
+  }
+
   &__pending {
     display: flex;
     align-items: center;

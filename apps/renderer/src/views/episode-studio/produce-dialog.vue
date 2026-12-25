@@ -22,11 +22,13 @@
           <ul>
             <li v-for="(item, idx) in props.state.plan.issues" :key="idx">{{ item }}</li>
           </ul>
-          <small>以上问题已在本地提前拦截，未发起任何云端合成请求，也未产生费用。</small>
+          <small>本次检查未提交新的合成请求。已有请求的费用请以百炼账单为准。</small>
         </div>
+        <slot />
       </template>
 
       <template v-else-if="props.state.plan && props.state.plan.ok">
+        <slot />
         <div class="produce-dialog__summary">
           <strong class="u-tabular">
             <template v-if="props.state.plan.mode === 'remix_only'">
@@ -187,13 +189,13 @@
             >
               打开角色管理更换音色
             </base-button>
-            <base-button @click="emits('cancel')">关闭</base-button>
+            <base-button :disabled="busy" @click="emits('cancel')">关闭</base-button>
           </template>
 
           <template v-else-if="props.state.plan && props.state.plan.ok">
             <base-button :disabled="busy" @click="emits('cancel')">取消</base-button>
             <base-button
-              v-if="props.state.plan.mode === 'record_and_mix' && (isExpired || props.state.error.includes('过期'))"
+              v-if="isExpired || props.state.error.includes('过期')"
               variant="secondary"
               :disabled="busy"
               @click="emits('refresh')"
@@ -222,6 +224,7 @@ import TaskTime from '@/components/business/task-time.vue';
 import type { StudioProduceState } from '@/types';
 
 interface Props {
+  recovering?: boolean;
   effects: { count: number; requests: number; message: string; running: boolean; retries: number; task: string };
   state: StudioProduceState;
 }
@@ -243,7 +246,7 @@ const emits = defineEmits<Emits>();
 const approveCost = ref(false);
 const consentToUpload = ref(false);
 
-const busy = computed<boolean>(() => props.state.submitting || props.state.skippingCues);
+const busy = computed<boolean>(() => !!props.recovering || props.state.submitting || props.state.skippingCues);
 
 const dialogTitle = computed<string>(() => {
   const plan = props.state.plan;
@@ -266,15 +269,15 @@ const tick = window.setInterval(() => {
 onBeforeUnmount(() => window.clearInterval(tick));
 const isExpired = computed<boolean>(() => {
   const plan = props.state.plan;
-  return Boolean(plan && plan.ok && plan.mode === 'record_and_mix' && now.value >= plan.expiresAtMs);
+  return Boolean(plan && plan.ok && now.value >= plan.expiresAtMs);
 });
 
 const canSubmit = computed<boolean>(() => {
   const plan = props.state.plan;
-  if (!plan || !plan.ok || busy.value) return false;
+  if (!plan || !plan.ok || busy.value || isExpired.value) return false;
   if (plan.pendingCueLabels.length > 0) return false;
   if (plan.mode === 'remix_only') return !props.effects.requests || approveCost.value;
-  return approveCost.value && consentToUpload.value && !isExpired.value;
+  return approveCost.value && consentToUpload.value;
 });
 
 const formatRange = (first: number, last: number): string =>

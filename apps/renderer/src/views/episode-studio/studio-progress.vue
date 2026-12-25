@@ -1,260 +1,249 @@
 <template>
-  <section
-    v-if="mode === 'prepare' && status === 'running'"
-    class="studio-progress prepare"
-    aria-label="本集剧本准备进度"
-  >
-    <div class="prepare__body">
-      <div class="prepare__orb" aria-hidden="true">
-        <base-crystal-loading :canvas-size="240" />
-      </div>
-      <h2>正在准备本集剧本</h2>
-      <p class="prepare__meta">
-        <span :title="title">{{ title }}</span>
-        <span>{{ note }}</span>
-      </p>
-
-      <ol class="prepare__steps" aria-label="制作步骤">
-        <li
-          v-for="(item, i) in stages"
-          :key="item.name"
-          :class="{ current: step === i, done: step > i }"
-          :aria-current="step === i ? 'step' : undefined"
-        >
-          <span><base-icon :icon="step > i ? 'Check' : item.icon" :size="18" /></span>
-          {{ item.name }}
-        </li>
-      </ol>
-
-      <div class="prepare__panel">
-        <div class="prepare__status">
-          <div class="prepare__wave" aria-hidden="true">
-            <i v-for="n in 5" :key="n" />
-          </div>
-
-          <strong aria-live="polite">{{ message || stages[step]?.action }}</strong>
-          <span class="prepare__time u-tabular"
-            ><base-icon icon="Clock" :size="13" /><task-time :pulse="updatedAt"
-          /></span>
-        </div>
-        <div class="prepare__detail" :key="detail">
-          <span v-if="line && step === 0" class="prepare__speaker">{{ line.speaker || '待确认' }}</span>
-          <span :title="detail">{{ detail }}</span>
-        </div>
-        <div v-if="total" class="prepare__foot">
-          <div
-            class="prepare__track"
-            role="progressbar"
-            aria-label="剧本分段进度"
-            :aria-valuenow="done"
-            :aria-valuemin="0"
-            :aria-valuemax="total"
-          >
-            <i v-for="n in Math.min(total, 60)" :key="n" :class="{ filled: n <= filled, running: n === filled + 1 }" />
-          </div>
-          <span class="u-tabular"
-            >已验收 <b>{{ done }}</b> / {{ total }} 段</span
-          >
-        </div>
-      </div>
-
-      <div class="prepare__actions">
-        <base-button class="prepare__stop" variant="secondary" @click="emits('stop')">
-          <span aria-hidden="true" />停止准备
-        </base-button>
-      </div>
-    </div>
-  </section>
-  <section v-else class="studio-progress" aria-label="单集制作进度">
+  <section class="studio-progress" :aria-label="heading">
     <div class="studio-progress__body">
-      <div class="studio-progress__ball" aria-hidden="true">
-        <base-crystal-loading :canvas-size="260" />
+      <div class="studio-progress__orb" aria-hidden="true">
+        <base-crystal-loading v-if="running" :canvas-size="240" />
+        <span v-else class="studio-progress__mark">
+          <base-icon :icon="status === 'succeeded' ? 'Check' : 'Pause'" :size="36" />
+        </span>
       </div>
       <h2 aria-live="polite">{{ heading }}</h2>
-      <p :title="props.title">{{ props.title }}</p>
-      <div v-if="recording" class="studio-progress__segment">
-        <strong>{{ range }} · {{ recording.characters.join('、') }}</strong>
-        <div class="studio-progress__excerpt" :title="recording.excerpt">{{ recording.excerpt }}</div>
-        <div class="studio-progress__phase u-tabular">
-          {{ message
-          }}<template v-if="recording.stage === 'downloading' && recording.downloadedBytes">
-            · 已下载 {{ (recording.downloadedBytes / 1024).toFixed(1) }} KB</template
-          >
-          · 本段已用 {{ segmentSeconds }} 秒
-        </div>
-        <small v-if="recording.stage === 'waiting' && segmentSeconds >= 15">千问尚未返回结果，请勿重复提交</small>
-      </div>
-      <div v-else-if="mode !== 'prepare'" class="studio-progress__phase">{{ message }}</div>
-      <ol>
-        <li
-          v-for="(label, i) in stepLabels"
-          :key="label"
-          :class="{
-            'is-active': props.status === 'running' && props.stepIndex === i,
-            'is-done': props.stepIndex > i || props.status === 'succeeded',
-          }"
-          :aria-current="props.status === 'running' && props.stepIndex === i ? 'step' : undefined"
+      <p class="studio-progress__title" :title="title">{{ title }}</p>
+      <div class="studio-progress__card">
+        <header class="studio-progress__head">
+          <base-icon icon="AudioLines" :size="18" />
+          <strong>{{ phase }}</strong>
+          <span class="studio-progress__count u-tabular">{{ countLabel }}</span>
+          <span class="studio-progress__clock u-tabular"> <base-icon icon="Clock" :size="13" />{{ elapsed }} </span>
+        </header>
+        <div
+          class="studio-progress__track"
+          role="progressbar"
+          :aria-label="phase"
+          aria-valuemin="0"
+          :aria-valuemax="total || undefined"
+          :aria-valuenow="total ? done : undefined"
         >
-          <base-icon v-if="i < props.stepIndex || props.status === 'succeeded'" icon="Check" :size="16" />
-          <base-loading
-            v-else-if="props.status === 'running' && i === props.stepIndex"
-            :size="16"
-            color="currentColor"
-          />
-          <span v-else class="studio-progress__pending" />
-          {{ label }}
-          <small
-            v-if="props.mode === 'record_and_mix' && i === 1 && props.totalSegments > 0 && props.stepIndex >= 1"
-            class="u-tabular"
+          <span :style="{ width: total ? (done / total) * 100 + '%' : '0%' }" />
+        </div>
+        <div class="studio-progress__window">
+          <ol
+            class="studio-progress__list"
+            :style="{ transform: 'translateY(calc(-1 * var(--row-height) * ' + offset + '))' }"
           >
-            已保存 {{ props.doneSegments }} / {{ props.totalSegments }} 段
-          </small>
-        </li>
-      </ol>
-
-      <progress
-        v-if="props.mode === 'record_and_mix' && props.totalSegments > 0 && props.stepIndex >= 1"
-        class="studio-progress__meter"
-        aria-label="人声合成进度"
-        :max="props.totalSegments"
-        :value="props.doneSegments"
-      />
-
-      <div
-        v-if="props.mode === 'prepare' && props.status !== 'running' && props.status !== 'succeeded'"
-        class="studio-progress__notice"
-        role="alert"
-      >
-        <p>{{ props.message || '本集准备尚未完成，已保留原稿，可随时重试。' }}</p>
+            <li
+              v-for="(item, i) in rows"
+              :key="i"
+              class="studio-progress__row"
+              :class="{ 'studio-progress__row--current': i === current, 'studio-progress__row--done': i < current }"
+              :aria-current="i === current ? 'step' : undefined"
+              :aria-hidden="i < offset || i >= offset + 5"
+            >
+              <base-icon v-if="i < current" icon="Check" :size="14" />
+              <span v-else class="studio-progress__dot" />
+              <span class="studio-progress__label" :title="item.label">{{ item.label }}</span>
+              <span :key="item.detail" class="studio-progress__detail" :title="item.detail">
+                <span v-if="i === current && recording" class="studio-progress__excerpt">{{ recording.excerpt }}</span>
+                <template v-else-if="i === current && draft && stepIndex === 0 && mode === 'prepare'">
+                  <strong class="studio-progress__speaker">{{ draft.speaker || '待确认' }}</strong> {{ draft.excerpt }}
+                </template>
+                <template v-else>{{ item.detail }}</template>
+              </span>
+              <span v-if="i === current && running" class="studio-progress__wave" aria-hidden="true"
+                ><i v-for="n in 5" :key="n"
+              /></span>
+            </li>
+          </ol>
+        </div>
+        <footer class="studio-progress__footer">
+          <span class="studio-progress__phase" :title="footer">{{ footer }}</span>
+          <span v-if="recording" class="u-tabular">
+            <template v-if="recording.stage === 'downloading' && recording.downloadedBytes"
+              >{{ (recording.downloadedBytes / 1024).toFixed(1) }} KB ·
+            </template>
+            {{
+              recording.firstPosition === recording.lastPosition
+                ? '第 ' + recording.firstPosition + ' 句'
+                : '第 ' + recording.firstPosition + '–' + recording.lastPosition + ' 句'
+            }}
+            · {{ recording.stage === 'waiting' ? '已等待' : '本段已用' }} {{ segmentSeconds }} 秒
+          </span>
+          <span v-else-if="idle >= 15" class="u-tabular">{{ idle }} 秒未更新</span>
+          <span v-else-if="footer !== note" :title="note">{{ note }}</span>
+        </footer>
+      </div>
+      <div v-if="running" class="studio-progress__actions">
+        <button
+          type="button"
+          class="studio-progress__stop"
+          :aria-label="stopLabel"
+          :title="stopLabel"
+          :disabled="stopping || locked"
+          @click="emits('stop')"
+        >
+          <base-icon icon="Square" :size="13" fill="currentColor" />
+        </button>
+      </div>
+      <p v-if="stopping || locked" class="studio-progress__notice" role="status">{{ stopLabel }}</p>
+      <p v-else-if="recording?.stage === 'waiting' && segmentSeconds >= 15" class="studio-progress__notice">
+        千问尚未返回结果，请勿重复提交
+      </p>
+      <div v-if="!running && status !== 'succeeded'" class="studio-progress__notice" role="alert">
+        <p>{{ message || '本集准备尚未完成，已保留原稿，可随时重试。' }}</p>
         <div class="studio-progress__actions">
-          <base-button v-if="props.reason === 'CONFIG'" variant="primary" size="sm" @click="emits('open-settings')">
-            前往配置模型
-          </base-button>
-          <base-button :variant="props.reason === 'CONFIG' ? 'secondary' : 'primary'" size="sm" @click="emits('retry')">
-            <base-icon icon="RefreshCw" :size="14" aria-hidden="true" />
-            {{ props.completedChunks > 0 ? '继续准备' : '重新准备' }}
+          <base-button v-if="reason === 'CONFIG'" variant="primary" size="sm" @click="emits('open-settings')"
+            >前往配置模型</base-button
+          >
+          <base-button :variant="reason === 'CONFIG' ? 'secondary' : 'primary'" size="sm" @click="emits('retry')">
+            <base-icon icon="RefreshCw" :size="14" />{{ completedChunks > 0 ? '继续准备' : '重新准备' }}
           </base-button>
           <base-button variant="ghost" size="sm" @click="emits('back')">返回作品空间</base-button>
         </div>
       </div>
-
-      <div v-if="props.mode !== 'prepare' && props.status === 'running'" class="studio-progress__actions">
-        <base-button variant="secondary" size="sm" :disabled="props.stopping" @click="emits('stop')">
-          {{ props.stopping ? '正在停止后续制作…' : '停止后续制作' }}
-        </base-button>
-      </div>
-
-      <footer>
-        <span v-if="mode !== 'prepare' && startedAtMs" class="u-tabular"
-          >总用时 {{ secondsSince(startedAtMs) }} 秒</span
-        >
-        <span class="u-tabular">{{ props.note }}</span>
-        <span v-if="props.mode === 'prepare' && props.totalChunks && props.totalChunks > 1" class="u-tabular">
-          已验收 {{ props.completedChunks }} / {{ props.totalChunks }} 段
-        </span>
-      </footer>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import type { ProductionJobSnapshot } from '@foleystage/shared';
-import TaskTime from '@/components/business/task-time.vue';
-const stages = [
-  { name: '剧本规划', icon: 'FileText', action: '规划本集表演剧本', detail: '' },
-  { name: '台词归属', icon: 'Users', action: '核对旁白与台词归属', detail: '逐句核对说话人，标出归属不清的对白' },
-  { name: '角色音色', icon: 'Mic', action: '检查出场角色的音色', detail: '对照配音阵容，检查旁白和角色是否已选声' },
-  { name: '演播指导', icon: 'AudioLines', action: '整理演播指导', detail: '梳理情绪变化、停顿和角色之间的接话' },
-  { name: '音效配乐', icon: 'Music', action: '整理音效与配乐', detail: '核对音效落点和配乐的起止位置' },
-] as const;
-
-const step = computed(() => props.stepIndex);
-const done = computed(() => props.completedChunks);
-const total = computed(() => props.totalChunks ?? 0);
-const filled = computed(() => Math.floor((done.value * Math.min(total.value, 60)) / (total.value || 1)));
-const line = computed(() => props.draft);
-const detail = computed(
-  () => line.value?.excerpt || stages[step.value]?.detail || '按原稿顺序编排，核对通过后逐段保存'
-);
-const PREPARE_STEP_LABELS = [
-  '规划本集表演剧本',
-  '核对旁白与台词归属',
-  '检查出场角色的音色',
-  '整理情绪、停顿与接话',
-  '整理音效与配乐',
-] as const;
-
-const PRODUCE_STEP_LABELS = ['核对配音条件与参考音频', '合成并下载新录片段', '本地合成整集多轨母带'] as const;
-
-const REMIX_STEP_LABELS = ['核对可复用录音与声音素材', '本地合成整集多轨母带'] as const;
 
 interface Props {
-  startedAtMs?: number;
-  recording?: ProductionJobSnapshot['recording'];
-  generatingEffects?: boolean;
-  draft?: { speaker: string; excerpt: string; count: number };
-  updatedAt?: number;
-  mode?: 'prepare' | 'record_and_mix' | 'remix_only';
+  mode: 'prepare' | 'record_and_mix' | 'remix_only' | 'export';
   title: string;
   note: string;
   stepIndex: number;
   status: 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled';
+  startedAtMs?: number;
+  recording?: ProductionJobSnapshot['recording'];
+  generatingEffects?: boolean;
+  effects?: ProductionJobSnapshot['effects'];
+  doneEffects?: number;
+  draft?: { speaker: string; excerpt: string; count: number };
   completedChunks?: number;
   totalChunks?: number | null;
   doneSegments?: number;
   totalSegments?: number;
   stopping?: boolean;
+  locked?: boolean;
   reason?: string | null;
   message?: string;
+  updatedAt?: number;
+  exportSteps?: string[];
+  exportTotal?: number;
 }
-
 const props = withDefaults(defineProps<Props>(), {
-  mode: 'prepare',
   completedChunks: 0,
-  totalChunks: null,
   doneSegments: 0,
   totalSegments: 0,
-  stopping: false,
-  reason: null,
-  message: '',
+  doneEffects: 0,
+  effects: () => [],
+  exportSteps: () => [],
+  exportTotal: 0,
 });
-
 interface Emits {
   stop: [];
   retry: [];
   back: [];
   'open-settings': [];
 }
-
 const emits = defineEmits<Emits>();
-
-const stepLabels = computed<readonly string[]>(() => {
-  if (props.mode === 'record_and_mix') return PRODUCE_STEP_LABELS;
-  if (props.mode === 'remix_only') return REMIX_STEP_LABELS;
-  return PREPARE_STEP_LABELS;
-});
-
+const running = computed(() => props.status === 'running');
 const now = ref(Date.now());
-let timer: number | undefined;
-onMounted(() => {
-  if (props.mode !== 'prepare')
-    timer = window.setInterval(() => {
-      now.value = Date.now();
-    }, 1000);
-});
+const start = now.value;
+const timer = window.setInterval(() => {
+  if (running.value) now.value = Date.now();
+}, 1000);
 onBeforeUnmount(() => window.clearInterval(timer));
-
-const secondsSince = (start: number): number => Math.max(0, Math.floor((now.value - start) / 1000));
+const secondsSince = (at: number) => Math.max(0, Math.floor((now.value - at) / 1000));
+const elapsed = computed(() => {
+  const seconds = secondsSince(props.startedAtMs ?? start);
+  return [Math.floor(seconds / 60), seconds % 60].map((n) => String(n).padStart(2, '0')).join(':');
+});
+const idle = computed(() =>
+  running.value && props.mode === 'prepare' && props.updatedAt ? secondsSince(props.updatedAt) : 0
+);
+const footer = computed(() => {
+  if (!running.value || (props.mode === 'prepare' && !props.draft && props.stepIndex === 0)) return props.note;
+  return props.message || props.note;
+});
 const segmentSeconds = computed(() => (props.recording ? secondsSince(props.recording.startedAtMs) : 0));
-const range = computed(() => {
-  const segment = props.recording;
-  if (!segment) return '';
-  return segment.firstPosition === segment.lastPosition
-    ? '第 ' + segment.firstPosition + ' 句'
-    : '第 ' + segment.firstPosition + '–' + segment.lastPosition + ' 句';
+const stopLabel = computed(() => {
+  if (props.locked) return '正在写入文件，请稍候';
+  if (props.mode === 'export') return props.stopping ? '正在取消导出…' : '取消导出';
+  if (props.mode === 'prepare') return '停止准备';
+  return props.stopping ? '正在停止后续制作…' : '停止后续制作';
+});
+const prepareSteps = [
+  { label: '剧本规划', detail: '按原稿顺序编排，核对通过后逐段保存' },
+  { label: '台词归属', detail: '核对旁白与角色对白' },
+  { label: '角色音色', detail: '检查出场角色的配音' },
+  { label: '演播指导', detail: '整理情绪、停顿与接话' },
+  { label: '音效配乐', detail: '核对声音落点与起止位置' },
+];
+const mixing = computed(() => (props.mode === 'remix_only' ? props.stepIndex === 1 : props.stepIndex === 2));
+const phase = computed(() => {
+  if (props.mode === 'prepare') return prepareSteps[props.stepIndex]?.label ?? '剧本准备';
+  if (props.mode === 'export') return '成片导出';
+  if (props.generatingEffects) return '独立音效';
+  if (mixing.value) return '本地混音';
+  return props.stepIndex === 0 ? '配音检查' : '人声合成';
 });
 
+const progress = computed(() => {
+  if (props.mode === 'prepare') return [props.completedChunks, props.totalChunks ?? 0, '已验收', '段'] as const;
+  if (props.mode === 'export')
+    return [Math.max(0, props.exportSteps.length - 1), props.exportTotal, '已完成', '项'] as const;
+  if (props.generatingEffects) return [props.doneEffects, props.effects.length, '已挂接', '项'] as const;
+  return [props.doneSegments, props.totalSegments, '已保存', '段'] as const;
+});
+const total = computed(() => progress.value[1]);
+const done = computed(() => progress.value[0]);
+const countLabel = computed(() =>
+  total.value ? progress.value[2] + ' ' + done.value + ' / ' + total.value + ' ' + progress.value[3] : ''
+);
+const current = computed(() => {
+  if (props.mode === 'prepare')
+    return props.stepIndex === 0
+      ? Math.min(props.completedChunks, Math.max(0, (props.totalChunks ?? 1) - 1))
+      : Math.max(1, props.totalChunks ?? 1) + props.stepIndex - 1;
+  if (props.mode === 'export') return done.value;
+  if (props.generatingEffects) return props.doneEffects;
+  return (
+    props.effects.length + (mixing.value ? props.totalSegments + 1 : props.stepIndex === 0 ? 0 : 1 + props.doneSegments)
+  );
+});
+const rows = computed(() => {
+  if (props.mode === 'prepare') {
+    const chunks = Array.from({ length: Math.max(1, props.totalChunks ?? 1) }, (_, i) => ({
+      label: props.totalChunks ? '第 ' + (i + 1) + ' 段' : '剧本规划',
+      detail:
+        i < props.completedChunks
+          ? '已核对并保存'
+          : i === current.value
+            ? props.draft?.excerpt || props.message || prepareSteps[0].detail
+            : '等待规划',
+    }));
+    return [...chunks, ...prepareSteps.slice(1)];
+  }
+  if (props.mode === 'export') return props.exportSteps.map((detail, i) => ({ label: '步骤 ' + (i + 1), detail }));
+  const effects = props.effects.map((item, i) => ({ label: '音效 ' + (i + 1), detail: item.label }));
+  const segments = Array.from({ length: props.totalSegments }, (_, i) => {
+    const rec = props.recording;
+    if (i === props.doneSegments && rec) {
+      return { label: rec.characters.join('、'), detail: rec.excerpt };
+    }
+    return { label: '新录 ' + (i + 1), detail: i < props.doneSegments ? '录音已保存' : '等待录制' };
+  });
+  return [
+    ...effects,
+    { label: '配音检查', detail: props.mode === 'remix_only' ? '核对可复用录音与素材' : '核对配音条件与参考音频' },
+    ...segments,
+    { label: '本地混音', detail: '合成整集多轨母带' },
+  ];
+});
+const offset = computed(() => Math.max(0, Math.min(current.value - 3, rows.value.length - 5)));
 const heading = computed<string>(() => {
+  if (props.mode === 'export') return '正在导出成片';
   if (props.generatingEffects) return '正在准备独立音效';
   if (props.recording) return '正在录制第 ' + props.recording.segmentNumber + ' 段';
   if (props.mode === 'record_and_mix') {
@@ -274,5 +263,3 @@ const heading = computed<string>(() => {
 </script>
 
 <style lang="scss" src="./studio-progress.scss" scoped></style>
-
-<style lang="scss" scoped src="./prepare-progress.scss"></style>

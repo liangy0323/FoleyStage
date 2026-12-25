@@ -7,7 +7,8 @@ export interface SpeechTransport {
     config: SpeechConnection,
     action: 'customization' | 'SpeechSynthesizer',
     body: unknown,
-    signal: AbortSignal
+    signal: AbortSignal,
+    options?: { purpose: 'recording'; onHeaders: () => void }
   ) => Promise<{ status: number; body: unknown }>;
   download: (
     url: string,
@@ -59,6 +60,8 @@ export interface SpeechManifest {
 }
 export interface SpeechReply {
   requestId: string | null;
+  /** 仅供本地诊断，不能据此决定重试或计费状态。 */
+  diagnostic?: string;
   httpStatus?: number;
   remoteId?: string;
   wav?: Buffer;

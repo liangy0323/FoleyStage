@@ -246,6 +246,12 @@
         </details>
       </template>
 
+      <div v-if="single && mode !== 'script'" class="work-create__citation">
+        <base-switch v-model="compactPlan" :disabled="isSubmitting" aria-label="试用原句引用" />
+        试用原句引用
+        <small>仅本集生效。照读的句子从原稿取回，改编台词和演播指导仍由 AI 编写。</small>
+      </div>
+
       <p v-if="errorMessage" class="work-create__error" role="alert">{{ errorMessage }}</p>
 
       <footer>
@@ -434,6 +440,7 @@ const {
   raw,
   fileName,
   mode,
+  compactPlan,
   split,
   parsed,
   hasText,

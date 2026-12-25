@@ -147,6 +147,7 @@ const bridge: IpcBridge = {
     recover: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_RECOVER, input),
     readDirectorReport: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_REPORT, input),
     readMixAudio: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_MIX_AUDIO, input),
+    cancelExport: (id) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CANCEL_EXPORT, id),
     exportMix: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_EXPORT_MIX, input),
   },
   speech: {

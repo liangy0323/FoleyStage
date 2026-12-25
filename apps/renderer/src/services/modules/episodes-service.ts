@@ -381,9 +381,11 @@ const desktopEpisodesService: EpisodesAPI = {
       throw new Error(extractWorkErrorMessage(error, '读取整集混音音频失败。'), { cause: error });
     }
   },
+  cancelExport: (id) => desktopBridge().episodes.cancelExport(id),
   async exportMix(input) {
     try {
       return await desktopBridge().episodes.exportMix({
+        operationId: input.operationId,
         workId: String(input.workId),
         episodeId: String(input.episodeId),
         mixRev: Number(input.mixRev),

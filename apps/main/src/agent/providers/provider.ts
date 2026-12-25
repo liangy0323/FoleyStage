@@ -29,7 +29,15 @@ export const readUsage = (usage: LanguageModelUsage | undefined, requestId: stri
   const total =
     numeric(google ? raw.totalTokenCount : raw?.total_tokens) ??
     (input !== null && output !== null ? input + output : null);
-  return { input, output, total, requestId };
+  const details = raw?.output_tokens_details ?? raw?.completion_tokens_details;
+  const reasoning = numeric(
+    google
+      ? raw.thoughtsTokenCount
+      : details && typeof details === 'object' && 'reasoning_tokens' in details
+        ? details.reasoning_tokens
+        : raw?.reasoning_tokens
+  );
+  return { input, output, reasoning, total, requestId };
 };
 
 /**

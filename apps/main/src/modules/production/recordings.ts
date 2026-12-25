@@ -200,6 +200,51 @@ export const persistRecording = async (
   return { requestId, assetId, durationMs, createdAtMs };
 };
 
+const failureLabels: Record<string, string> = {
+  connect: '建立连接',
+  headers: '等待响应头',
+  body: '读取响应体',
+  parse: '校验服务响应',
+  receipt: '保存回执',
+  download: '下载录音',
+  save: '校验与保存录音',
+};
+
+const responseLabels: Record<string, string> = {
+  INTERNAL_ERROR: '百炼内部错误（InternalError）',
+  DATA_INSPECTION_FAILED: '内容审核未通过（DataInspectionFailed）',
+  PROVIDER_ERROR: '百炼返回错误，错误码未收录',
+  UNEXPECTED_STATUS: '未收到正常的成功响应',
+  INVALID_SCHEMA: '响应格式与接口约定不符',
+  MISSING_REQUEST_ID: '缺少百炼请求号',
+  MISSING_OUTPUT: '未返回合成结果（output）',
+};
+
+/** 原请求的失败证据。后续免费续传不改变这次请求的记录。 */
+export const describeRecordingFailure = (stage: unknown, code: unknown): string | null => {
+  if (typeof stage !== 'string' || !Object.hasOwn(failureLabels, stage)) return null;
+  if (typeof code !== 'string' || !/^[A-Z0-9_]{1,64}$/.test(code)) return null;
+  if (stage === 'parse') {
+    if (code === 'INVALID_RESPONSE') return '校验服务响应 · 旧回执未记录 HTTP 状态和百炼错误码';
+    const match = /^HTTP_(\d{3})_([A-Z_]+)$/.exec(code);
+    if (match && Object.hasOwn(responseLabels, match[2]!)) {
+      return '校验服务响应 · HTTP ' + match[1] + ' · ' + responseLabels[match[2]!];
+    }
+  }
+  return failureLabels[stage] + ' · ' + code;
+};
+
+/** 只记录底层错误码，不落库原始异常、请求内容或签名地址。 */
+const transportErrorCode = (error: unknown): string | null => {
+  let cursor = error;
+  for (let depth = 0; depth < 4 && cursor && typeof cursor === 'object'; depth++) {
+    const { code, cause } = cursor as { code?: unknown; cause?: unknown };
+    if (typeof code === 'string' && /^(?:UND_ERR_|ERR_|E)[A-Z0-9_]{2,56}$/.test(code)) return code;
+    cursor = cause;
+  }
+  return null;
+};
+
 /**
  * 执行单个已进入 sending 状态的千问 Next 请求：发包、写 received、下载校验 WAV、落盘与记 ready/segment_picks。
  */
@@ -249,7 +294,15 @@ export const executeSendingRequest = async (
   const activeKey = `${workId}:${episodeId}:${requestId}`;
   activeControllers.set(activeKey, ctrl);
   let providerRequestId: string | null = null;
-  let replyReceived = false;
+  let startedAt: number | null = null;
+  let headersMs: number | null = null;
+  let waitMs: number | null = null;
+  let downloadStart: number | null = null;
+  let downloadMs: number | null = null;
+  let saveStart: number | null = null;
+  let stage = 'headers';
+  let errorCode: string | null = null;
+  const deadline = AbortSignal.timeout(180_000);
 
   try {
     const notify = params.onProgress ?? taskStatus;
@@ -266,20 +319,31 @@ export const executeSendingRequest = async (
       },
     };
 
+    startedAt = Date.now();
+    db.prepare("UPDATE requests SET started_at=? WHERE id=? AND state='sending'").run(startedAt, requestId);
     const pendingReply = transport.post(
       speechConfig,
       'SpeechSynthesizer',
       requestBody,
-      AbortSignal.any([ctrl.signal, AbortSignal.timeout(180_000)])
+      AbortSignal.any([ctrl.signal, deadline]),
+      {
+        purpose: 'recording',
+        onHeaders: () => {
+          headersMs = Math.max(0, Date.now() - startedAt!);
+          stage = 'body';
+        },
+      }
     );
 
     notify('正在等待千问返回本段音频', 'waiting');
     const rawReply = await pendingReply;
-    replyReceived = true;
+    waitMs = Math.max(0, Date.now() - startedAt);
+    stage = 'parse';
     const parsedReply = parseReply('audition', rawReply.status, rawReply.body);
     providerRequestId = parsedReply.requestId;
 
     if (parsedReply.error) {
+      errorCode = parsedReply.diagnostic ?? parsedReply.reason ?? parsedReply.error;
       const nextState = parsedReply.error === 'UNKNOWN' ? 'unknown' : 'failed';
       db.prepare(
         `UPDATE requests SET state = ?, provider_request_id = ?, usage_json = ?, remote_receipt = ?
@@ -308,6 +372,7 @@ export const executeSendingRequest = async (
       };
     }
 
+    stage = 'receipt';
     const expires = parsedReply.expires;
     const until = expires ? (expires > 1e12 ? expires : expires * 1000) : Date.now() + 86400000;
     const sealed = await codec?.encrypt(parsedReply.url!).catch(() => null);
@@ -321,6 +386,9 @@ export const executeSendingRequest = async (
       requestId
     );
 
+    stage = 'download';
+    downloadStart = Date.now();
+    const downloadDeadline = AbortSignal.timeout(120_000);
     let rawAudio: Buffer;
     try {
       notify('正在下载录音', 'downloading');
@@ -328,7 +396,7 @@ export const executeSendingRequest = async (
       rawAudio = await transport.download(
         parsedReply.url!,
         speechConfig.proxyUrl,
-        AbortSignal.any([ctrl.signal, AbortSignal.timeout(120_000)]),
+        AbortSignal.any([ctrl.signal, downloadDeadline]),
         (bytes) => {
           const now = Date.now();
           if (now - lastUpdate < 300) return;
@@ -336,7 +404,8 @@ export const executeSendingRequest = async (
           notify('正在下载录音', 'downloading', bytes);
         }
       );
-    } catch {
+    } catch (error) {
+      errorCode = downloadDeadline.aborted ? 'DOWNLOAD_TIMEOUT' : (transportErrorCode(error) ?? 'DOWNLOAD_FAILED');
       return {
         ok: false,
         state: 'received',
@@ -346,6 +415,9 @@ export const executeSendingRequest = async (
       };
     }
 
+    downloadMs = Math.max(0, Date.now() - downloadStart);
+    stage = 'save';
+    saveStart = Date.now();
     notify('正在校验并保存录音', 'saving', rawAudio.length);
     const recording = await persistRecording(
       db,
@@ -361,7 +433,17 @@ export const executeSendingRequest = async (
     return { ok: true, recording, providerRequestId };
   } catch (error) {
     const latest = db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId);
-    if (latest?.state === 'sending' && !replyReceived && !ctrl.signal.aborted && isPreConnectNetworkError(error)) {
+    const timedOut = (stage === 'headers' || stage === 'body') && deadline.aborted;
+    errorCode = timedOut ? 'POST_TIMEOUT' : (transportErrorCode(error) ?? (ctrl.signal.aborted ? 'ABORTED' : null));
+    if (
+      latest?.state === 'sending' &&
+      stage === 'headers' &&
+      !timedOut &&
+      !ctrl.signal.aborted &&
+      isPreConnectNetworkError(error)
+    ) {
+      stage = 'connect';
+      errorCode ??= 'CONNECT_FAILED';
       db.prepare(
         "UPDATE requests SET state = 'failed', remote_receipt = 'CONNECT_FAILED' WHERE id = ? AND state = 'sending'"
       ).run(requestId);
@@ -374,6 +456,7 @@ export const executeSendingRequest = async (
       };
     }
     if (latest?.state === 'received') {
+      errorCode ??= 'SAVE_FAILED';
       return {
         ok: false,
         state: 'received',
@@ -382,6 +465,7 @@ export const executeSendingRequest = async (
         providerRequestId,
       };
     }
+    errorCode ??= 'NETWORK_UNKNOWN';
     if (latest?.state === 'sending') {
       db.prepare(
         "UPDATE requests SET state = 'unknown', remote_receipt = 'NETWORK_UNKNOWN' WHERE id = ? AND state = 'sending'"
@@ -391,10 +475,30 @@ export const executeSendingRequest = async (
       ok: false,
       state: 'unknown',
       code: 'NETWORK_UNKNOWN',
-      message: '网络中断或结果不明，已记为待核账且不会自动重发，请先核对百炼账单。',
+      message: timedOut
+        ? '等待千问响应已达 180 秒，结果待核账，不会自动重发。'
+        : errorCode === 'UND_ERR_BODY_TIMEOUT'
+          ? '读取千问响应时连续 95 秒未收到数据，结果待核账，不会自动重发。'
+          : '网络中断或结果不明，已记为待核账且不会自动重发，请先核对百炼账单。',
       providerRequestId,
     };
   } finally {
     activeControllers.delete(activeKey);
+    if (startedAt !== null) {
+      const end = Date.now();
+      db.prepare(
+        `UPDATE requests SET finished_at=?, failure_stage=?, error_code=?, wait_ms=?, headers_ms=?, download_ms=?, save_ms=?
+         WHERE id=?`
+      ).run(
+        end,
+        errorCode ? stage : null,
+        errorCode,
+        waitMs ?? Math.max(0, end - startedAt),
+        headersMs,
+        downloadMs ?? (downloadStart === null ? null : Math.max(0, end - downloadStart)),
+        saveStart === null ? null : Math.max(0, end - saveStart),
+        requestId
+      );
+    }
   }
 };

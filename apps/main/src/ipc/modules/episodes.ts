@@ -211,7 +211,31 @@ export const registerEpisodesHandlers = (service: EpisodesMainService): void => 
     runSafe(() => service.readMixAudio(input), '读取整集混音音频失败。')
   );
 
-  handleRendererRequest(IPC_CHANNELS.EPISODES_EXPORT_MIX, (_win, input: ExportMixInput) =>
-    runSafe(() => service.exportMix(input), '导出成片失败，请更换目录或检查权限后重试。')
+  const exportsInProgress = new Map<string, AbortController>();
+  handleRendererRequest(IPC_CHANNELS.EPISODES_CANCEL_EXPORT, (_win, id: string) => {
+    const controller = exportsInProgress.get(id);
+    if (!controller || controller.signal.aborted) return false;
+    controller.abort();
+    return true;
+  });
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_EXPORT_MIX, (win, input: ExportMixInput) =>
+    runSafe(async () => {
+      const id = input?.operationId;
+      if (!id) return service.exportMix(input);
+      if (exportsInProgress.has(id)) throw new WorkError('正在导出，请勿重复提交。');
+      const controller = new AbortController();
+      exportsInProgress.set(id, controller);
+      try {
+        return await withTaskStatus(win, id, () =>
+          service.exportMix(input, {
+            signal: controller.signal,
+            onCommit: () => exportsInProgress.delete(id),
+          })
+        );
+      } finally {
+        if (exportsInProgress.get(id) === controller) exportsInProgress.delete(id);
+      }
+    }, '导出成片失败，请更换目录或检查权限后重试。')
   );
 };

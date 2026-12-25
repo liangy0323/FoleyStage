@@ -18,6 +18,7 @@ import type {
   ResumeProductionJobInput,
   ResumeProductionJobResult,
   SaveSoundCueInput,
+  SpeechJob,
   StopProductionJobInput,
 } from '@foleystage/shared';
 import { sha, SpeechError } from '@/infrastructure/audio';
@@ -37,6 +38,7 @@ import type {
   SpeechTransport,
 } from '@/types';
 import { buildEffectSpeechInput, planScopedEffects } from './effect-planner';
+import { runEffectQueue } from './effect-queue';
 import { renderAndCommitMix } from './mix-commit';
 import { executeSendingRequest, recordingSeed } from './recordings';
 import { recoverProductionItem } from './recovery';
@@ -101,6 +103,7 @@ const parseManifest = (raw: string): ProductionRunManifest => {
     totalLines: Number(parsed.totalLines ?? 0),
     reusedLines: Number(parsed.reusedLines ?? 0),
     reusedSegmentCount: Number(parsed.reusedSegmentCount ?? 0),
+    result: parsed.result,
     estimatedMicros: parsed.estimatedMicros ?? null,
   };
 };
@@ -196,7 +199,7 @@ export const readProductionRunSnapshotFromDb = (db: DatabaseSync, runId: string)
   }
 
   const mixRow =
-    state === 'succeeded' && String(row.scope) === 'episode'
+    !manifest.result && state === 'succeeded' && String(row.scope) === 'episode'
       ? db
           .prepare(
             'SELECT rev FROM mixes WHERE work_id = ? AND episode_id = ? AND script_rev = ? AND created_at <= ? ORDER BY rev DESC LIMIT 1'
@@ -232,7 +235,7 @@ export const readProductionRunSnapshotFromDb = (db: DatabaseSync, runId: string)
     reasonCode: row.reason_code === null ? null : String(row.reason_code),
     errorMessage: row.error_message === null ? null : String(row.error_message),
     failedCueId: failedEffect?.cueIds[0] ?? null,
-    mixRev: mixRow ? Number(mixRow.rev) : null,
+    mixRev: manifest.result?.mixRev ?? (mixRow ? Number(mixRow.rev) : null),
     recordedCount: doneSegments,
     reusedCount: manifest.reusedSegmentCount,
     effects,
@@ -312,6 +315,7 @@ export const createProductionRunManager = (
     attachSoundCue: (input: SaveSoundCueInput) => Promise<EpisodeScriptMutationResult>;
     transport: SpeechTransport;
     speech?: SpeechEffectRunner;
+    effectConcurrency?: 1 | 2;
     jobs?: JobRegistryService;
     activeControllers: Map<string, AbortController>;
     codec?: SecretCodec;
@@ -387,6 +391,7 @@ export const createProductionRunManager = (
       reasonCode?: string | null;
       errorMessage?: string | null;
       finishedAt?: number | null;
+      result?: ProductionRunManifest['result'];
     }
   ): number => {
     const now = Date.now();
@@ -398,7 +403,9 @@ export const createProductionRunManager = (
            reason_code = ?,
            error_message = ?,
            updated_at = max(updated_at, ?),
-           finished_at = coalesce(?, finished_at)
+           finished_at = coalesce(?, finished_at),
+           manifest_json = CASE WHEN ? IS NULL THEN manifest_json
+             ELSE json_set(manifest_json, '$.result', json(?)) END
        WHERE id = ?`
     ).run(
       patch.state,
@@ -408,6 +415,8 @@ export const createProductionRunManager = (
       patch.errorMessage ?? null,
       now,
       patch.finishedAt ?? null,
+      patch.result?.mixRev ?? null,
+      patch.result ? JSON.stringify(patch.result) : null,
       runId
     );
     return now;
@@ -475,7 +484,7 @@ export const createProductionRunManager = (
       errorMessage?: string | null;
       message?: string;
       failedCueId?: string | null;
-      mixRev?: number | null;
+      result?: ProductionRunManifest['result'];
       recordedCount?: number;
       reusedCount?: number;
       detail?: EpisodeStudioDetail | null;
@@ -487,6 +496,7 @@ export const createProductionRunManager = (
         reasonCode: params.reasonCode ?? null,
         errorMessage: params.errorMessage ?? null,
         finishedAt,
+        result: params.result,
       });
       const detail =
         params.detail !== undefined
@@ -501,7 +511,7 @@ export const createProductionRunManager = (
         reasonCode: params.reasonCode ?? null,
         errorMessage: params.errorMessage ?? null,
         failedCueId: params.failedCueId ?? null,
-        mixRev: params.mixRev ?? entry.snapshot.mixRev,
+        mixRev: params.result?.mixRev ?? entry.snapshot.mixRev,
         recordedCount: params.recordedCount ?? entry.snapshot.recordedCount,
         reusedCount: params.reusedCount ?? entry.snapshot.reusedCount,
         message: params.message ?? defaultMessageForState(params.state, params.errorMessage ?? null),
@@ -526,23 +536,42 @@ export const createProductionRunManager = (
       });
 
       if (params.state === 'succeeded') return { status: 'completed', detail: entry.snapshot.message };
-      if (params.state === 'stopped' || params.state === 'cancelled') {
+      if (params.state === 'paused' || params.state === 'stopped' || params.state === 'cancelled') {
         return { status: 'killed', detail: entry.snapshot.message };
       }
       return { status: 'failed', detail: entry.snapshot.message };
     };
 
+    // 只在派发下一笔付费请求前检查。跨期返回的回执仍走完整下载、校验与保存流程。
+    const pauseForExpiry = (message: string, quoteId?: string) => {
+      if (quoteId) {
+        db.prepare("UPDATE requests SET state = 'cancelled' WHERE quote_id = ? AND state = 'planned'").run(quoteId);
+      }
+      for (const effect of entry.snapshot.effects) {
+        if (effect.state !== 'planned') continue;
+        updateRunEffectInDb(runId, effect.ordinal, { state: 'cancelled' });
+        effect.state = 'cancelled';
+        if (effect.generationJobId) deps.speech?.cancel(effect.generationJobId);
+      }
+      return settleRun({
+        state: 'paused',
+        reasonCode: 'QUOTE_EXPIRED',
+        errorMessage: message + '请重新确认剩余制作范围。',
+      });
+    };
+
     try {
       let currentScriptRev = entry.snapshot.currentScriptRev;
-      let latestDetail = await deps.readDetail(workId, episodeId);
-      if (!latestDetail || latestDetail.episode.scriptRev !== currentScriptRev) {
+      const initialDetail = await deps.readDetail(workId, episodeId);
+      if (!initialDetail || initialDetail.episode.scriptRev !== currentScriptRev) {
         return await settleRun({
           state: 'scope_changed',
           reasonCode: 'STALE',
           errorMessage: '本集剧本在制作启动前已发生变化，请重新确认制作范围。',
-          detail: latestDetail,
+          detail: initialDetail,
         });
       }
+      let latestDetail = initialDetail;
 
       // ================= 阶段一：生成并关联待生成音效 =================
       if (entry.snapshot.effects.length > 0) {
@@ -556,110 +585,88 @@ export const createProductionRunManager = (
         }
 
         const totalCueCount = entry.snapshot.effects.reduce((sum, item) => sum + item.cueIds.length, 0);
-        let doneCueCount = 0;
+        let doneCueCount = entry.snapshot.effects.reduce(
+          (sum, item) => sum + (item.state === 'attached' ? item.cueIds.length : 0),
+          0
+        );
 
-        for (let idx = 0; idx < entry.snapshot.effects.length; idx++) {
-          const effect = entry.snapshot.effects[idx];
-          if (effect.state === 'attached') {
-            doneCueCount += effect.cueIds.length;
-            continue;
+        const speech = deps.speech;
+        const effects = entry.snapshot.effects;
+        const concurrency = deps.effectConcurrency ?? 1;
+        let expired = false;
+        let changed = false;
+        const inScope = (): boolean => {
+          if (!changed) {
+            const row = db
+              .prepare('SELECT script_rev FROM episodes WHERE work_id=? AND id=? AND archived_at IS NULL')
+              .get(workId, episodeId);
+            changed = Number(row?.script_rev) !== currentScriptRev;
           }
+          return !changed && !entry.abortOnDelete.signal.aborted;
+        };
 
-          if (entry.stopping || entry.abortOnDelete.signal.aborted) {
-            for (let rest = idx; rest < entry.snapshot.effects.length; rest++) {
-              const pendingEffect = entry.snapshot.effects[rest];
-              if (pendingEffect.state === 'planned') {
-                updateRunEffectInDb(runId, pendingEffect.ordinal, { state: 'cancelled' });
-                pendingEffect.state = 'cancelled';
-              }
-            }
-            return await settleRun({
-              state: 'stopped',
-              reasonCode: 'USER_STOP',
-              errorMessage:
-                entry.snapshot.doneEffects > 0
-                  ? `已停止后续生成，已完成的 ${entry.snapshot.doneEffects} 项音效已保留。`
-                  : '已停止后续生成，未产生新的音效费用。',
-              detail: latestDetail,
-            });
-          }
-
+        const prepareEffect = async (effect: ProductionJobEffectItem): Promise<void> => {
           const firstCue = latestDetail.soundCues.find((c) => c.id === effect.cueIds[0]);
           const input = { kind: 'sfx' as const, prompt: effect.prompt, seconds: effect.seconds };
           const cueLabel = (firstCue?.label ?? effect.label).slice(0, 22);
 
           let libraryItemId = effect.libraryItemId;
           if (!libraryItemId) {
-            let genJobId = effect.generationJobId;
+            const genJobId = effect.generationJobId;
             const currentJobRow = genJobId
-              ? db
-                  .prepare('SELECT id, state, workspace_id, model, expires_at FROM generation_jobs WHERE id = ?')
-                  .get(genJobId)
+              ? db.prepare('SELECT state, expires_at FROM generation_jobs WHERE id = ?').get(genJobId)
               : undefined;
+            const jobState = currentJobRow ? String(currentJobRow.state) : effect.state;
+            const jobExpiresAt = Number(currentJobRow?.expires_at ?? 0);
 
-            let jobState = currentJobRow ? String(currentJobRow.state) : effect.state;
-            const jobExpiresAt = currentJobRow ? Number(currentJobRow.expires_at) : 0;
-
-            if (jobState === 'planned' && (!genJobId || Date.now() >= jobExpiresAt)) {
-              const replanned = (
-                await deps.speech.plan(input, effect.retryJobId ? { retryJobId: effect.retryJobId } : false)
-              ).job;
-              if (manifest.workspaceId && replanned.workspaceId !== manifest.workspaceId) {
-                return await settleRun({
-                  state: 'scope_changed',
-                  reasonCode: 'WORKSPACE_CHANGED',
-                  errorMessage: '语音服务业务空间已变更，请重新确认制作范围。',
-                  detail: latestDetail,
-                });
+            let speechJob: SpeechJob;
+            if (jobState === 'planned' && genJobId) {
+              const expiresAt = Math.min(runExpiresAt, jobExpiresAt);
+              if (Date.now() >= expiresAt) {
+                expired = true;
+                return;
               }
-              genJobId = replanned.id;
-              jobState = replanned.state;
-              effect.generationJobId = genJobId;
-              updateRunEffectInDb(runId, effect.ordinal, { generationJobId: genJobId, state: 'planned' });
-            }
-
-            if (entry.stopping || entry.abortOnDelete.signal.aborted) {
-              for (let rest = idx; rest < entry.snapshot.effects.length; rest++) {
-                const pendingEffect = entry.snapshot.effects[rest];
-                if (pendingEffect.state === 'planned') {
-                  updateRunEffectInDb(runId, pendingEffect.ordinal, { state: 'cancelled' });
-                  pendingEffect.state = 'cancelled';
-                }
-              }
-              return await settleRun({
-                state: 'stopped',
-                reasonCode: 'USER_STOP',
-                errorMessage: '已停止后续生成，已完成的音效已保留。',
-                detail: latestDetail,
+              updateRunEffectInDb(runId, effect.ordinal, { generationJobId: genJobId, state: 'sending' });
+              effect.state = 'sending';
+              pushProgress({
+                state: 'running_sfx',
+                activeTaskId: genJobId,
+                message: `音效 ${doneCueCount + 1}/${totalCueCount} · 正在生成 · ${cueLabel}`,
               });
+              try {
+                speechJob = await speech.confirm({
+                  jobId: genJobId,
+                  input,
+                  approveCost: true,
+                  ...(effect.retryJobId ? { retryJobId: effect.retryJobId } : {}),
+                });
+              } catch (error) {
+                // 读取语音配置期间也可能过期。只有账本仍为 planned 才能确定没有发送。
+                if (
+                  Date.now() >= expiresAt &&
+                  db.prepare("SELECT 1 FROM generation_jobs WHERE id=? AND state='planned'").get(genJobId)
+                ) {
+                  effect.state = 'planned';
+                  expired = true;
+                  return;
+                }
+                throw error;
+              }
+            } else {
+              speechJob = (await speech.plan(input)).job;
             }
 
-            let speechJob =
-              jobState === 'planned' && genJobId
-                ? await (async () => {
-                    updateRunEffectInDb(runId, effect.ordinal, { generationJobId: genJobId, state: 'sending' });
-                    effect.state = 'sending';
-                    pushProgress({
-                      state: 'running_sfx',
-                      activeTaskId: genJobId,
-                      message: `音效 ${doneCueCount + 1}/${totalCueCount} · 正在生成 · ${cueLabel}`,
-                    });
-                    return deps.speech!.confirm({
-                      jobId: genJobId,
-                      input,
-                      approveCost: true,
-                      ...(effect.retryJobId ? { retryJobId: effect.retryJobId } : {}),
-                    });
-                  })()
-                : (await deps.speech.plan(input)).job;
-
-            if (speechJob.state === 'received' && !entry.abortOnDelete.signal.aborted) {
+            if (
+              speechJob.state === 'received' &&
+              !entry.abortOnDelete.signal.aborted &&
+              (concurrency === 1 || jobState === 'received')
+            ) {
               pushProgress({
                 state: 'running_sfx',
                 activeTaskId: speechJob.id,
                 message: `音效 ${doneCueCount + 1}/${totalCueCount} · 正在下载 · ${cueLabel}`,
               });
-              speechJob = await deps.speech.recover(speechJob.id);
+              speechJob = await speech.recover(speechJob.id);
             }
 
             if (speechJob.state !== 'ready' || !speechJob.hasAudio) {
@@ -682,18 +689,7 @@ export const createProductionRunManager = (
                 state: failState,
                 errorMessage: errMsg,
               });
-              return await settleRun({
-                state: 'failed',
-                reasonCode:
-                  speechJob.state === 'unknown'
-                    ? 'EFFECT_UNKNOWN'
-                    : speechJob.state === 'received'
-                      ? 'DOWNLOAD_FAILED'
-                      : 'EFFECT_FAILED',
-                errorMessage: errMsg,
-                failedCueId: effect.cueIds[0] ?? null,
-                detail: latestDetail,
-              });
+              return;
             }
 
             pushProgress({
@@ -702,7 +698,7 @@ export const createProductionRunManager = (
               message: `音效 ${doneCueCount + 1}/${totalCueCount} · 正在保存 · ${cueLabel}`,
             });
             const category = firstCue?.kind === 'ambience' ? '环境' : '其他';
-            libraryItemId = await deps.speech.save({
+            libraryItemId = await speech.save({
               jobId: speechJob.id,
               input,
               name: [...input.prompt].slice(0, 100).join(''),
@@ -718,8 +714,13 @@ export const createProductionRunManager = (
             });
           }
 
-          // 将生成并入库的音效依次挂接到本次确认的每一个点位，并同步推进 current_script_rev
+        };
+
+        const attachEffect = async (effect: ProductionJobEffectItem): Promise<void> => {
+          const libraryItemId = effect.libraryItemId!;
+          // 每个点位沿用上一笔挂接后的版本，任何外部改稿都不能被覆盖。
           for (const cueId of effect.cueIds) {
+            if (!inScope()) return;
             const cue = latestDetail.soundCues.find((c) => c.id === cueId);
             if (!cue || cue.decision === 'matched') {
               doneCueCount += 1;
@@ -761,7 +762,40 @@ export const createProductionRunManager = (
             currentScriptRev,
             message: `已完成音效 ${doneCueCount}/${totalCueCount}`,
           });
+        };
+
+        await runEffectQueue(effects, concurrency, () => !entry.stopping && inScope(), prepareEffect, attachEffect);
+        const failed = effects.filter((item) => item.errorMessage);
+        if (failed.length || expired || changed || entry.stopping || entry.abortOnDelete.signal.aborted) {
+          for (const item of effects) {
+            if (item.state !== 'planned') continue;
+            updateRunEffectInDb(runId, item.ordinal, { state: 'cancelled' });
+            item.state = 'cancelled';
+            if (item.generationJobId) speech.cancel(item.generationJobId);
+          }
         }
+        if (failed.length) {
+          const issue = failed.find((item) => item.state === 'unknown') ?? failed[0];
+          return await settleRun({
+            state: 'failed',
+            reasonCode:
+              issue.state === 'unknown'
+                ? 'EFFECT_UNKNOWN'
+                : issue.state === 'received'
+                  ? 'DOWNLOAD_FAILED'
+                  : 'EFFECT_FAILED',
+            errorMessage: failed.map((item) => item.errorMessage).join('。'),
+            failedCueId: issue.cueIds[0] ?? null,
+            detail: latestDetail,
+          });
+        }
+        if (expired) return await pauseForExpiry('音效报价已到期，已完成的音效已保留。');
+        if (changed)
+          return await settleRun({
+            state: 'scope_changed',
+            reasonCode: 'SCOPE_CHANGED',
+            errorMessage: '制作期间本集剧本已被修改，已保留入库音效，请重新确认制作范围。',
+          });
       }
 
       // ================= 阶段二：重新核对人声与制作范围（verifying_scope） =================
@@ -898,7 +932,11 @@ export const createProductionRunManager = (
         // 在最新 currentScriptRev 上原子建报价并授权，完整满足 SQLite guard_send 等全部触发器约束
         const quoteId = randomUUID();
         const effectiveConsentAt = consentAt ?? approvedAt;
-        const quoteExpiresAt = Math.max(runExpiresAt, Date.now() + Math.max(deps.quoteTtlMs, 600_000));
+        // 沿用用户看到并确认的截止时间。处理音效、复核和读取参考音耗时都计入有效期。
+        const quoteExpiresAt = runExpiresAt;
+        if (Date.now() >= quoteExpiresAt) {
+          return await pauseForExpiry('制作报价已到期，已保留完成的音效，尚未发起人声录制。');
+        }
         const quoteManifest = {
           schemaVersion: 1,
           scope: scope === 'trial' ? 'segment' : 'episode',
@@ -1015,6 +1053,13 @@ export const createProductionRunManager = (
             });
           }
 
+          const pauseBeforeSegment = () =>
+            pauseForExpiry(
+              `制作报价已到期，已保存 ${doneSegments} / ${totalSegments} 段新录人声，第 ${job.segmentNumber} 段尚未发送。`,
+              quoteId
+            );
+          if (Date.now() >= quoteExpiresAt) return await pauseBeforeSegment();
+
           pushProgress({
             state: 'running_speech',
             stepIndex: 1,
@@ -1038,6 +1083,8 @@ export const createProductionRunManager = (
               }
             });
           } catch (error) {
+            // JS 检查与 SQLite guard_send 之间也可能跨过有效期。
+            if (Date.now() >= quoteExpiresAt) return await pauseBeforeSegment();
             db.prepare("UPDATE requests SET state = 'cancelled' WHERE quote_id = ? AND state = 'planned'").run(quoteId);
             return await settleRun({
               state: 'scope_changed',
@@ -1141,6 +1188,7 @@ export const createProductionRunManager = (
         message: mode === 'remix_only' ? '正在本地合成整集多轨母带…' : '人声已全部就绪，正在本地合成整集多轨母带…',
       });
 
+      const mixStartedAtMs = Date.now();
       const { detail: refreshed, mix } = await renderAndCommitMix(db, deps.readDetail, {
         workId,
         episodeId,
@@ -1149,7 +1197,7 @@ export const createProductionRunManager = (
 
       return await settleRun({
         state: 'succeeded',
-        mixRev: mix.rev,
+        result: { mixRev: mix.rev, mixStartedAtMs },
         recordedCount: doneSegments,
         reusedCount: manifest.reusedSegmentCount,
         message:
@@ -1436,6 +1484,15 @@ export const createProductionRunManager = (
           snapshot: existing,
         };
       }
+      const active = findInMemoryActiveByEpisode(workId, episodeId);
+      if (active) {
+        return {
+          ok: false,
+          code: 'IN_FLIGHT',
+          message: '本集已有正在执行的制作任务，请等待完成后再发起。',
+          snapshot: active,
+        };
+      }
       const expiresAt = Number(row.expires_at);
       if (Date.now() >= expiresAt) {
         return { ok: false, code: 'QUOTE_EXPIRED', message: '制作报价已过期，请重新核对范围后再确认。' };
@@ -1485,13 +1542,15 @@ export const createProductionRunManager = (
         }
       }
 
-      // 换绑音色不会推进剧本版本。先用当前角色重新核对授权范围，避免先为失效计划生成音效。
-      if (newEffectCount > 0) {
+      // 换绑音色、撤销参考音不一定推进剧本版本。续作即使只补人声也要复核原报价。
+      if (needsVocalRecord || newEffectCount > 0) {
         const current = await planVocalScope(db, settings, detail, {
           scope: manifest.scope,
           segmentId: manifest.segmentId,
           forceRerecord: manifest.forceRerecord,
         });
+        if (!current.ok && current.code === 'IN_FLIGHT')
+          return { ok: false, code: current.code, message: current.message };
         if (!current.ok || computeApprovedScopeHash(current.vocalScopeHash, effects) !== row.approved_scope_hash) {
           return { ok: false, code: 'STALE', message: '配音或音效范围已变更，请重新核对后再开始制作。' };
         }
@@ -1505,6 +1564,17 @@ export const createProductionRunManager = (
         transaction(db, () => {
           const ts = Date.now();
           if (ts >= expiresAt) throw new WorkError('制作报价已过期，请重新核对范围。');
+          if (
+            newEffectCount > 0 &&
+            db
+              .prepare(
+                `SELECT 1 FROM production_run_effects e JOIN generation_jobs g ON g.id=e.generation_job_id
+               WHERE e.run_id=? AND e.state='planned' AND g.state='planned' AND g.expires_at<=? LIMIT 1`
+              )
+              .get(jobId, ts)
+          ) {
+            throw new WorkError('音效报价已过期，请重新核对制作范围。');
+          }
           const res = db
             .prepare(
               `UPDATE production_runs

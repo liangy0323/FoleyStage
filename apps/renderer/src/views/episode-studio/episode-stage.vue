@@ -13,6 +13,8 @@
     :recording="produceProgress.recording"
     :started-at-ms="produceProgress.startedAtMs"
     :generating-effects="produceProgress.generatingEffects"
+    :effects="produceProgress.effects"
+    :done-effects="produceProgress.doneEffects"
     @stop="handleStopProduction"
   />
 
@@ -36,7 +38,7 @@
     @open-settings="handleOpenModelSettings"
   />
 
-  <base-page v-else editor>
+  <base-page v-else v-show="!exporting" editor>
     <template #header>
       <base-page-header :title="headerTitle" back-label="返回作品空间" @back="handleBackToWork">
         <template #actions>
@@ -106,30 +108,16 @@
             >{{ resumableProductionJob.stopping ? '正在停止…' : '停止后续制作' }}</base-button
           >
           <template v-else>
-            <base-button size="xs" :disabled="isMutating" @click="handleResumeProduction">继续制作</base-button>
+            <base-button size="xs" :disabled="isMutating" @click="handleResumeProduction">
+              {{ resumableProductionJob.reasonCode === 'QUOTE_EXPIRED' ? '确认剩余范围' : '继续制作' }}
+            </base-button>
             <base-button size="xs" variant="ghost" @click="handleDismissResumableJob">忽略</base-button>
           </template>
         </div>
 
-        <div v-if="detail.recovery?.length" class="episode-stage__notice" role="status">
-          <span
-            >{{ detail.recovery[0].downloadable ? '音频待下载' : '请核对百炼账单' }} ·
-            {{ detail.recovery[0].providerId || detail.recovery[0].segment }}</span
-          >
-          <base-button
-            v-if="detail.recovery[0].downloadable"
-            size="xs"
-            :disabled="isMutating"
-            @click="handleRecovery('download', detail.recovery[0].requestId)"
-            >重试下载</base-button
-          >
-          <base-button
-            size="xs"
-            variant="ghost"
-            :disabled="isMutating"
-            @click="handleRecovery('acknowledge', detail.recovery[0].requestId)"
-            >核账处理</base-button
-          >
+        <div v-if="detailRef.recovery?.length" class="episode-stage__notice" role="status">
+          <span>本集有 {{ detailRef.recovery.length }} 笔录音回执待处理</span>
+          <base-button size="xs" :disabled="isMutating" @click="showRecovery = true">核账与续传</base-button>
         </div>
 
         <div v-if="issues.length" class="episode-stage__notice" role="status">
@@ -628,9 +616,9 @@
 
         <div ref="chat" class="episode-stage__chat">
           <div v-if="!directorMessages.length && !directorBusy" class="episode-stage__intro">
-            <template v-if="detail.context?.intro || currentSceneNotes.length">
+            <template v-if="detailRef.context?.intro || currentSceneNotes.length">
               <strong><base-icon icon="AudioLines" :size="16" aria-hidden="true" />导演构思</strong>
-              <p v-if="detail.context?.intro">{{ detail.context.intro }}</p>
+              <p v-if="detailRef.context?.intro">{{ detailRef.context.intro }}</p>
               <small v-if="currentSceneNotes.length">第 {{ currentSceneIndex + 1 }} 场 · 演法</small>
               <p v-for="(note, n) in currentSceneNotes" :key="n">{{ note }}</p>
             </template>
@@ -718,7 +706,7 @@
               讨论整集
             </base-button>
             <base-button
-              v-else-if="!directorDraft && detail.soundCues.some((cue) => cue.kind === 'bgm')"
+              v-else-if="!directorDraft && detailRef.soundCues.some((cue) => cue.kind === 'bgm')"
               size="xs"
               variant="ghost"
               :disabled="directorBusy || isMutating"
@@ -750,7 +738,7 @@
     <mix-dialog
       v-if="mixEditor"
       :lines="lines"
-      :existing-cues="detail.soundCues"
+      :existing-cues="detailRef.soundCues"
       :kind="mixEditor.kind"
       :start-index="mixEditor.startIndex"
       :end-index="mixEditor.endIndex"
@@ -761,9 +749,23 @@
       @remove="handleRemoveMixCue"
     />
 
+    <base-dialog
+      v-if="detailRef.recovery?.length"
+      v-model="showRecovery"
+      title="核账与续传"
+      :width="560"
+      :show-close="!isMutating"
+      :close-on-click-modal="!isMutating"
+      :close-on-press-escape="!isMutating"
+      align-center
+    >
+      <recording-recovery :items="detailRef.recovery" :busy="isMutating" @recover="handleRecovery" />
+    </base-dialog>
+
     <trial-dialog
       v-if="trialState"
       :state="trialState"
+      :recovering="isMutating"
       :effects="effectBatch"
       @stop-effects="stopEffects"
       @cancel="handleCancelTrial"
@@ -772,11 +774,19 @@
       @play-reused="handlePlayReusedTrial"
       @open-settings="handleOpenSpeechSettings"
       @open-cast="handleOpenCastFromTrial"
-    />
+    >
+      <recording-recovery
+        v-if="trialState.plan && !trialState.plan.ok && trialState.plan.recovery?.length"
+        :items="trialState.plan.recovery"
+        :busy="isMutating"
+        @recover="handleRecovery"
+      />
+    </trial-dialog>
 
     <produce-dialog
       v-if="produceState"
       :state="produceState"
+      :recovering="isMutating"
       :effects="effectBatch"
       @resolve="goToSounds"
       @stop-effects="stopEffects"
@@ -786,21 +796,18 @@
       @skip-pending="handleSkipPendingCuesInProduce"
       @open-settings="handleOpenSpeechSettingsFromProduce"
       @open-cast="handleOpenCastFromProduce"
-    />
-
-    <export-dialog
-      v-if="dialog === 'export' && episode.mixRev !== null"
-      :work-id="work.id"
-      :episode-id="episode.id"
-      :work-title="work.title"
-      :episode-index="episode.index"
-      :episode-title="episode.title"
-      :mix-rev="episode.mixRev"
-      :duration-ms="selectedMix?.durationMs ?? 1000"
-      :history="detail.exports ?? []"
-      @close="dialog = ''"
-      @exported="handleExportCompleted"
-    />
+    >
+      <recording-recovery
+        v-if="produceState.plan && !produceState.plan.ok && produceState.plan.recovery?.length"
+        :items="produceState.plan.recovery"
+        :busy="isMutating"
+        @recover="handleRecovery"
+      />
+      <details v-else-if="reusedRecovery.length" class="episode-stage__reused-recovery">
+        <summary>本次沿用旧录音，另有 {{ reusedRecovery.length }} 笔返录待处理 · 查看回执</summary>
+        <recording-recovery :items="reusedRecovery" :busy="isMutating" @recover="handleRecovery" />
+      </details>
+    </produce-dialog>
 
     <director-report-dialog
       v-if="reportScope"
@@ -915,6 +922,20 @@
       <work-cast :work="work" @updated="handleCastUpdated" />
     </base-dialog>
   </base-page>
+  <export-dialog
+    v-if="dialog === 'export' && episode.mixRev !== null"
+    :work-id="work.id"
+    :episode-id="episode.id"
+    :work-title="work.title"
+    :episode-index="episode.index"
+    :episode-title="episode.title"
+    :mix-rev="episode.mixRev"
+    :duration-ms="selectedMix?.durationMs ?? 1000"
+    :history="detailRef.exports ?? []"
+    @close="dialog = ''"
+    @busy="exporting = $event"
+    @exported="handleExportCompleted"
+  />
 </template>
 
 <script setup lang="ts">
@@ -931,6 +952,7 @@ import ExportDialog from './export-dialog.vue';
 import LineEditors from './line-editors.vue';
 import MixDialog from './mix-dialog.vue';
 import ProduceDialog from './produce-dialog.vue';
+import RecordingRecovery from './recording-recovery.vue';
 import TaskTime from '@/components/business/task-time.vue';
 import StudioProgress from './studio-progress.vue';
 import TrialDialog from './trial-dialog.vue';
@@ -946,6 +968,7 @@ interface Emits {
 const props = defineProps<Props>();
 const emits = defineEmits<Emits>();
 
+const exporting = ref(false);
 const detailRef = ref<EpisodeStudioDetail>(props.detail);
 watch(
   () => props.detail,
@@ -1083,6 +1106,20 @@ const headerTitle = computed(() => `${work.value.title}  /  ${formatEpisodeFullT
 const rangeLabel = computed(
   () => `第 ${range.value[0] + 1}${range.value[0] === range.value[1] ? '' : `–${range.value[1] + 1}`} 句`
 );
+const showRecovery = ref(false);
+watch(
+  () => !detailRef.value.recovery?.length || !!produceState.value,
+  (shouldClose) => {
+    if (shouldClose) showRecovery.value = false;
+  }
+);
+const reusedRecovery = computed(() => {
+  const plan = produceState.value?.plan;
+  if (!plan?.ok) return [];
+  const reused = new Set(plan.reuseSegments.map((segment) => segment.segmentId));
+  return detailRef.value.recovery?.filter((item) => reused.has(item.segment)) ?? [];
+});
+
 const generateButtonLabel = computed<string>(() => {
   if (episode.value.status === 'ready') return '已生成';
   if (canRemixOnly.value) return '更新混音';

@@ -248,6 +248,11 @@ export interface WorkCreateController {
   mode: Ref<WorkDefaultMode>;
 
   /**
+   * 当前单集是否试用按原句编号生成导演稿
+   */
+  compactPlan: Ref<boolean>;
+
+  /**
    * 是否按整本原稿进入分集确认（false 表示作为一集）
    */
   split: Ref<boolean>;

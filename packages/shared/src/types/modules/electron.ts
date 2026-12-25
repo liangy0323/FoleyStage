@@ -89,7 +89,8 @@ export type EpisodesChannel =
   | 'episodes:production-job-event'
   | 'episodes:mix-audio'
   | 'episodes:recover'
-  | 'episodes:export-mix';
+  | 'episodes:export-mix'
+  | 'episodes:cancel-export';
 
 /**
  * 主进程与安全桥接层约定的全部通道。

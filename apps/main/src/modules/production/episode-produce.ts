@@ -869,6 +869,7 @@ export const createProduceActions = (
 
         try {
           transaction(db, () => {
+            if (Date.now() >= Number(quoteRow.expires_at)) throw new WorkError('报价已过期，请重新确认剩余制作范围。');
             const updatedReq = db
               .prepare("UPDATE requests SET state = 'sending' WHERE id = ? AND state = 'planned'")
               .run(job.requestId);
@@ -881,7 +882,7 @@ export const createProduceActions = (
           const refreshed = await deps.readDetail(workId, episodeId);
           return {
             state: doneSegments > 0 ? 'partial' : 'expired',
-            code: 'GUARD_REJECTED',
+            code: Date.now() >= Number(quoteRow.expires_at) ? 'QUOTE_EXPIRED' : 'GUARD_REJECTED',
             message: error instanceof Error ? error.message : '本段触发安全拦截，已保留此前成功的录音。',
             completedSegments: doneSegments,
             totalSegments,

@@ -1,3 +1,4 @@
+import { stepUsageJson } from '@/agent/runtime/step-usage';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AgentRequest, AgentResult, AgentUsage } from '@foleystage/shared';
@@ -218,7 +219,7 @@ export class AgentLedger {
         this.db
           .prepare(
             `UPDATE ai_steps SET state=?,finished_at=max(started_at,?),request_id=?,input_tokens=?,
-        output_tokens=?,total_tokens=?,first_response_ms=?,error_code=? WHERE run_id=? AND step_no=? AND attempt=? AND state='running'`
+        output_tokens=?,total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?,error_code=? WHERE run_id=? AND step_no=? AND attempt=? AND state='running'`
           )
           .run(
             failed ? 'failed' : 'succeeded',
@@ -227,6 +228,7 @@ export class AgentLedger {
             receipt.input,
             receipt.output,
             receipt.total,
+            stepUsageJson(receipt),
             this.firstResponseMs,
             failed ? 'CALL_FAILED' : null,
             this.id,

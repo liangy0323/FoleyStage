@@ -196,6 +196,10 @@ export interface PrepareEpisodeInput {
    * 显式恢复暂停任务时传入上次轮次
    */
   resumeAttempt?: number;
+  /**
+   * 仅新准备任务可选用原句编号，恢复时沿用已保存的协议。
+   */
+  compactPlan?: boolean;
 }
 
 /**
@@ -642,6 +646,7 @@ export type PlanSegmentTrialResult =
       code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
       message: string;
       issues: string[];
+      recovery?: EpisodeRecoveryItem[];
     };
 
 /**
@@ -761,6 +766,7 @@ export type PlanEpisodeProduceResult =
       message: string;
       firstIssueLineId: string | null;
       issues: string[];
+      recovery?: EpisodeRecoveryItem[];
     };
 
 /**
@@ -862,6 +868,7 @@ export interface EpisodeExportSummary {
  * 执行本地成片导出的入参（零语音请求，纯本地交付）
  */
 export interface ExportMixInput {
+  operationId?: string;
   workId: string;
   episodeId: string;
   mixRev: number;
@@ -885,15 +892,33 @@ export interface ExportMixResult {
 }
 
 /**
- * 单集导演台完整持久化视图模型
+ * 恢复历史版本、续传录音或确认已核账。
  */
 export type EpisodeRecoveryInput = { workId:string; episodeId:string } & (
   | { action:'restore'; mixRev:number; baseScriptRev:number; baseMixRev:number }
   | { action:'download' | 'acknowledge'; requestId:string }
 );
 
+/** 仅暴露处理单笔录音所需的定位信息，不传回下载地址或密文。 */
+export interface EpisodeRecoveryItem {
+  requestId: string;
+  providerId: string | null;
+  state: 'received' | 'unknown';
+  segment: string;
+  scriptRev: number;
+  segmentNumber: number;
+  firstPosition: number;
+  lastPosition: number;
+  startedAtMs: number | null;
+  failureDetail: string | null;
+  approvedAtMs: number | null;
+  downloadable: boolean;
+  reason: string | null;
+}
+
+/** 单集导演台完整持久化视图模型。 */
 export interface EpisodeStudioDetail {
-  recovery?: { requestId:string; providerId:string|null; state:'received'|'unknown'; downloadable:boolean; segment:string }[];
+  recovery?: EpisodeRecoveryItem[];
 
   work: WorkDetail;
   episode: {
@@ -1039,6 +1064,7 @@ export type PlanProductionJobResult =
       firstIssueLineId: string | null;
       issues: string[];
       activeJobId?: string | null;
+      recovery?: EpisodeRecoveryItem[];
     };
 
 /**
@@ -1233,6 +1259,12 @@ export interface PrecheckGenerateResult {
  * 单集创建、准备与导演台剧本核对桥接接口
  */
 export interface DirectorReportInput {
+  /**
+   * 本段旁白对照所用的转折句，按本集台词序号从 1 开始计数，仅生成文本。
+   */
+  narrationTurn?: number;
+  /** 从 1 开始的连录段闭区间，按所选版本定位。 */
+  range?: [number, number];
   workId: string;
   episodeId: string;
   segmentId?: string;
@@ -1278,5 +1310,6 @@ export interface EpisodesAPI {
   resumeProductionJob: (input: ResumeProductionJobInput) => Promise<ResumeProductionJobResult>;
   onProductionJobEvent: (listener: (event: ProductionJobEvent) => void) => () => void;
   readMixAudio: (input: ReadMixAudioInput) => Promise<Uint8Array>;
+  cancelExport: (operationId: string) => Promise<boolean>;
   exportMix: (input: ExportMixInput) => Promise<ExportMixResult>;
 }

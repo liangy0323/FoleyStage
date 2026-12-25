@@ -89,7 +89,7 @@ const transport = (proxy: string | null): ProxyAgent | Agent => {
 };
 
 export const qwenTransport: SpeechTransport = {
-  async post(config, action, body, signal) {
+  async post(config, action, body, signal, options) {
     const dispatcher = transport(config.proxyUrl);
     try {
       const url =
@@ -100,11 +100,15 @@ export const qwenTransport: SpeechTransport = {
       const response = await request(url, {
         method: 'POST',
         idempotent: false,
+        // 人声连录由录制层的 180 秒总期限约束。独立音效也用 SpeechSynthesizer，保留原等待上限。
+        headersTimeout: options?.purpose === 'recording' ? 0 : HEADERS_TIMEOUT_MS,
+        bodyTimeout: BODY_TIMEOUT_MS,
         dispatcher,
         signal,
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + config.apiKey },
         body: JSON.stringify(body),
       });
+      options?.onHeaders();
       const bytes = await readBytes(response.body, action === 'customization' ? 24 * 1024 * 1024 : 1024 * 1024);
       let result: unknown = null;
       try {
@@ -129,12 +133,15 @@ export const qwenTransport: SpeechTransport = {
   },
 };
 
-const responseSchema = z.object({
+const responseHeader = z.object({
   request_id: z
     .string()
     .regex(/^[a-zA-Z0-9._:-]{1,200}$/)
     .nullish(),
   code: z.string().nullish(),
+});
+
+const responseSchema = responseHeader.extend({
   output: z
     .object({
       voice_id: z
@@ -168,17 +175,32 @@ const cleanUsage = (raw: z.infer<typeof responseSchema>['usage']): Record<string
   return out;
 };
 
+/** 不记录服务消息和任意外部错误码，避免落盘原文、密钥或临时地址。 */
+const responseDiagnostic = (status: number, code: string | null | undefined, fallback: string): string => {
+  const prefix = 'HTTP_' + status + '_';
+  if (code === 'InternalError') return prefix + 'INTERNAL_ERROR';
+  if (code === 'DataInspectionFailed') return prefix + 'DATA_INSPECTION_FAILED';
+  return prefix + (code ? 'PROVIDER_ERROR' : fallback);
+};
+
 /** 服务已接受但无可验证结果时一律待核账。只有明确拒绝（4xx）的请求允许直接重新报价。 */
 export const parseReply = (kind: SpeechInput['kind'], status: number, body: unknown): SpeechReply => {
   const data = responseSchema.safeParse(body).data;
-  const receipt = { requestId: data?.request_id ?? null, httpStatus: status, usage: cleanUsage(data?.usage) };
+  const header = data ?? responseHeader.safeParse(body).data;
+  const receipt = { requestId: header?.request_id ?? null, httpStatus: status, usage: cleanUsage(data?.usage) };
   if ([400, 401, 403, 404, 413, 422, 429].includes(status)) {
     const error = status === 429 ? 'LIMIT' : status === 401 || status === 403 ? 'AUTH' : 'REJECTED';
     return { ...receipt, error };
   }
   const unknown = { ...receipt, error: 'UNKNOWN' as const };
   const output = data?.output;
-  if (status !== 200 || !data?.request_id || data.code || !output) return { ...unknown, reason: 'INVALID_RESPONSE' };
+  if (status !== 200 || !data?.request_id || data.code || !output) {
+    let detail = 'MISSING_OUTPUT';
+    if (status !== 200) detail = 'UNEXPECTED_STATUS';
+    else if (!data) detail = 'INVALID_SCHEMA';
+    else if (!data.request_id) detail = 'MISSING_REQUEST_ID';
+    return { ...unknown, reason: 'INVALID_RESPONSE', diagnostic: responseDiagnostic(status, header?.code, detail) };
+  }
   if (kind === 'clone' || kind === 'design') {
     if (!output.voice_id || (output.target_model && output.target_model !== PLUS)) return unknown;
     const cleaned = output.preview_audio?.data?.replace(/\s+/g, '');

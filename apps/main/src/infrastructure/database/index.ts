@@ -3,13 +3,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isAsyncFunction } from 'node:util/types';
 import { readBuiltinCatalog, registerBuiltins } from '@/infrastructure/storage';
+import { migrateV2ToV3 } from './migrations/v3-recording-timings';
 import { migrateV1ToV2, V1_REQUIRED_GUARDS } from './migrations/v2-production-runs';
 
 /**
  * 与应用目录中的 database/schema.sql 对应。
  */
 const APPLICATION_ID = 0x464f4c59;
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const SCHEMA_PATH = path.resolve(__dirname, '../../../database/schema.sql');
 
 /**
@@ -51,7 +52,7 @@ export const transaction = <T>(db: DatabaseSync, write: () => T extends PromiseL
 };
 
 /**
- * 首次执行的脚本自带事务。已有 v1 库先自动备份再执行兼容迁移至 v2；已有 v2 库只核验身份、版本和必要的业务约束，不能重放种子数据。
+ * 首次执行的脚本自带事务。旧库逐版校验、备份并迁移，不能重放种子数据。
  */
 const ensureSchema = (db: DatabaseSync, userDataDirectory: string): void => {
   const applicationId = db.prepare('PRAGMA application_id');
@@ -64,13 +65,17 @@ const ensureSchema = (db: DatabaseSync, userDataDirectory: string): void => {
     db.exec(readFileSync(SCHEMA_PATH, 'utf8'));
   }
 
-  if (applicationId.get()?.application_id === APPLICATION_ID && version.get()?.user_version === 1) {
+  const upgradingV1 = applicationId.get()?.application_id === APPLICATION_ID && version.get()?.user_version === 1;
+  if (upgradingV1) {
     migrateV1ToV2(db, userDataDirectory, transaction, () => {
       throw new DatabaseVersionError();
     });
   }
 
-  if (applicationId.get()?.application_id !== APPLICATION_ID || version.get()?.user_version !== SCHEMA_VERSION) {
+  if (
+    applicationId.get()?.application_id !== APPLICATION_ID ||
+    ![2, SCHEMA_VERSION].includes(Number(version.get()?.user_version))
+  ) {
     throw new DatabaseVersionError();
   }
 
@@ -88,6 +93,7 @@ const ensureSchema = (db: DatabaseSync, userDataDirectory: string): void => {
   if (!db.prepare('SELECT workspace_id, default_chat FROM preferences WHERE id=1').get()) {
     throw new DatabaseVersionError();
   }
+  if (version.get()?.user_version === 2) migrateV2ToV3(db, userDataDirectory, transaction, upgradingV1);
   db.exec(
     'CREATE TABLE IF NOT EXISTS voice_cloud_deletions (voice_id TEXT PRIMARY KEY REFERENCES voices(id), request_id TEXT NOT NULL, deleted_at INTEGER NOT NULL) STRICT;'
   );

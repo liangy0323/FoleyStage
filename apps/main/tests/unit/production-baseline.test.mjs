@@ -152,9 +152,9 @@ const seedPublishedEpisode = (db, { workId, episodeId, linId, zhouId, withAutoGe
 it('R1 基线锁定：数据库 v1 关键表/触发器完整，试制与整集规划、复用与参考槽输出确定一致', async (t) => {
   const { root, db } = setupIsolatedDb(t);
 
-  // 1. 锁定数据库 v2 标识、版本号与核心对象集合
+  // 1. 锁定数据库 v3 标识、版本号与核心对象集合
   assert.equal(db.prepare('PRAGMA application_id').get().application_id, 0x464f4c59);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
   const tableNames = new Set(
     db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")

@@ -5,10 +5,10 @@
     :title="`单段试制 · 第 ${props.state.segment.number} 段`"
     :width="560"
     align-center
-    :show-close="!props.state.submitting"
-    :close-on-click-modal="!props.state.submitting"
-    :close-on-press-escape="!props.state.submitting"
-    @update:model-value="!props.state.submitting && emits('cancel')"
+    :show-close="!props.state.submitting && !props.recovering"
+    :close-on-click-modal="!props.state.submitting && !props.recovering"
+    :close-on-press-escape="!props.state.submitting && !props.recovering"
+    @update:model-value="!props.state.submitting && !props.recovering && emits('cancel')"
   >
     <div class="trial-dialog">
       <div v-if="props.state.loading" class="trial-dialog__loading" role="status">
@@ -22,8 +22,9 @@
           <ul>
             <li v-for="(item, idx) in props.state.plan.issues" :key="idx">{{ item }}</li>
           </ul>
-          <small>以上问题均在本地提前拦截，未上传任何参考音频，也未产生费用。</small>
+          <small>本次检查未提交新的合成请求。已有请求的费用请以百炼账单为准。</small>
         </div>
+        <slot />
       </template>
 
       <template v-else-if="props.state.plan && props.state.plan.ok">
@@ -123,7 +124,7 @@
             >
               打开角色管理更换音色
             </base-button>
-            <base-button @click="emits('cancel')">关闭</base-button>
+            <base-button :disabled="props.recovering" @click="emits('cancel')">关闭</base-button>
           </template>
 
           <template v-else-if="props.state.plan && props.state.plan.ok">
@@ -132,7 +133,7 @@
               v-if="props.state.plan.reused"
               variant="secondary"
               :disabled="props.state.submitting"
-              @click="emits('refresh')"
+              @click="emits('refresh', true)"
             >
               仍要重新录制新候选
             </base-button>
@@ -175,6 +176,7 @@ import TaskTime from '@/components/business/task-time.vue';
 import type { StudioTrialState } from '@/types';
 
 interface Props {
+  recovering?: boolean;
   effects: { count: number; requests: number; message: string; running: boolean; retries: number; task: string };
   state: StudioTrialState;
 }
@@ -184,7 +186,7 @@ interface Emits {
 
   cancel: [];
   confirm: [approveCost: boolean, consentToUpload: boolean];
-  refresh: [];
+  refresh: [forceRerecord?: boolean];
   'play-reused': [];
   'open-settings': [];
   'open-cast': [];
@@ -203,7 +205,7 @@ const tick = window.setInterval(() => {
 onBeforeUnmount(() => window.clearInterval(tick));
 const isExpired = computed<boolean>(() => {
   const plan = props.state.plan;
-  return Boolean(plan && plan.ok && !plan.reused && now.value >= plan.expiresAtMs);
+  return Boolean(plan && plan.ok && (!plan.reused || props.effects.count) && now.value >= plan.expiresAtMs);
 });
 
 const canSubmit = computed<boolean>(

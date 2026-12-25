@@ -12,8 +12,6 @@ import type {
   ConfirmSegmentTrialResult,
   EpisodeProduceProgress,
   EpisodeStudioDetail,
-  ExportMixInput,
-  ExportMixResult,
   PlanEpisodeProduceInput,
   PlanEpisodeProduceResult,
   PlanProductionJobInput,
@@ -73,6 +71,7 @@ export const createEpisodesService = (
     codec: options.codec,
     speechTransport: options.speechTransport,
     speech: options.speech,
+    effectConcurrency: options.effectConcurrency,
     jobs: options.jobs,
     quoteTtlMs: options.quoteTtlMs,
   });
@@ -141,6 +140,6 @@ export const createEpisodesService = (
     recover: (input) => production.recover(input),
     readDirectorReport: async (input) => buildDirectorReport(db, input),
     readMixAudio: (rawInput: ReadMixAudioInput): Promise<Uint8Array> => production.readMixAudio(rawInput),
-    exportMix: (rawInput: ExportMixInput): Promise<ExportMixResult> => exportEpisodeMix(db, rawInput, readDetail),
+    exportMix: (input, control) => exportEpisodeMix(db, input, readDetail, control),
   };
 };

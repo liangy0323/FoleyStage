@@ -3,13 +3,9 @@ import { createPinia, setActivePinia } from 'pinia';
 import { createRenderer, defineComponent, h, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
-import {
-  resetEpisodesService,
-  resetWorkbenchService,
-  setEpisodesService,
-  setWorkbenchService,
-} from '@/services';
+import { resetEpisodesService, resetWorkbenchService, setEpisodesService, setWorkbenchService } from '@/services';
 import type { EpisodesAPI, EpisodeStudioDetail, ProductionJobEvent, ProductionJobSnapshot } from '@foleystage/shared';
+import { useConfirmHost } from '@/composables/modules/use-confirm';
 import { useEpisodeStudio } from '@/views/episode-studio/composables/use-episode-studio';
 
 const createSampleDetail = (): EpisodeStudioDetail => ({
@@ -110,6 +106,40 @@ const createSampleDetail = (): EpisodeStudioDetail => ({
   pendingPrepareRun: null,
 });
 
+const createSnapshot = (): ProductionJobSnapshot => ({
+  jobId: 'job-r2-1',
+  workId: 'w1',
+  episodeId: 'ep1',
+  scope: 'episode',
+  segmentId: null,
+  mode: 'record_and_mix',
+  state: 'running_speech',
+  stopping: false,
+  seq: 3,
+  baseScriptRev: 1,
+  currentScriptRev: 2,
+  stepIndex: 1,
+  doneEffects: 2,
+  totalEffects: 2,
+  doneSegments: 0,
+  totalSegments: 2,
+  doneLines: 0,
+  totalLines: 4,
+  reusedLines: 0,
+  activeTaskId: 'req-1',
+  message: '正在合成第 1 / 2 段新录人声…',
+  reasonCode: null,
+  errorMessage: null,
+  failedCueId: null,
+  mixRev: null,
+  recordedCount: 0,
+  reusedCount: 0,
+  effects: [],
+  createdAtMs: 1000,
+  updatedAtMs: 2000,
+  finishedAtMs: null,
+});
+
 const mountStudio = async (detail: EpisodeStudioDetail) => {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -177,39 +207,7 @@ describe('R2 渲染端薄订阅层：离开页面不中断后台制作、重连�
     const stopCalls: string[] = [];
     let unsubCount = 0;
 
-    let currentSnapshot: ProductionJobSnapshot = {
-      jobId: 'job-r2-1',
-      workId: 'w1',
-      episodeId: 'ep1',
-      scope: 'episode',
-      segmentId: null,
-      mode: 'record_and_mix',
-      state: 'running_speech',
-      stopping: false,
-      seq: 3,
-      baseScriptRev: 1,
-      currentScriptRev: 2,
-      stepIndex: 1,
-      doneEffects: 2,
-      totalEffects: 2,
-      doneSegments: 0,
-      totalSegments: 2,
-      doneLines: 0,
-      totalLines: 4,
-      reusedLines: 0,
-      activeTaskId: 'req-1',
-      message: '正在合成第 1 / 2 段新录人声…',
-      reasonCode: null,
-      errorMessage: null,
-      failedCueId: null,
-      mixRev: null,
-      recordedCount: 0,
-      reusedCount: 0,
-      effects: [],
-      createdAtMs: 1000,
-      updatedAtMs: 2000,
-      finishedAtMs: null,
-    };
+    let currentSnapshot = createSnapshot();
 
     const mockService = {
       async getActiveProductionJob() {
@@ -304,5 +302,130 @@ describe('R2 渲染端薄订阅层：离开页面不中断后台制作、重连�
     expect(second.detailRef.value.episode.mixRev).toBe(1);
 
     second.app.unmount();
+  });
+
+  it('A1 重新进入可继续制作，取消核账保留拦截，确认后只更新详情和范围', async () => {
+    const detail = createSampleDetail();
+    detail.recovery = [
+      {
+        requestId: 'pending-1',
+        providerId: null,
+        segment: 'seg1',
+        state: 'unknown',
+        scriptRev: 1,
+        segmentNumber: 1,
+        firstPosition: 1,
+        lastPosition: 1,
+        approvedAtMs: 1000,
+        startedAtMs: null,
+        failureDetail: null,
+        downloadable: false,
+        reason: 'NETWORK_UNKNOWN',
+      },
+    ];
+    const snapshot: ProductionJobSnapshot = { ...createSnapshot(), state: 'failed', finishedAtMs: 3000 };
+    const blocked = {
+      ok: false,
+      code: 'IN_FLIGHT',
+      issues: ['待核账'],
+      firstIssueLineId: 'L1',
+      message: '待核账',
+      recovery: detail.recovery,
+    };
+    const calls: string[] = [];
+    setEpisodesService({
+      getActiveProductionJob: async () => snapshot,
+      resumeProductionJob: async () => ({ action: 'replan_required', detail, plan: blocked }),
+      async recover(input: { requestId: string; action: string }) {
+        calls.push(input.action + '/' + input.requestId);
+        return { ...detail, recovery: [] };
+      },
+      async planProductionJob(input: { scope: string }) {
+        calls.push('plan/' + input.scope);
+        return { ...blocked, code: 'CONFIG', recovery: [] };
+      },
+      async confirmProductionJob() {
+        calls.push('confirm');
+      },
+      onProductionJobEvent: () => () => {},
+      onPrepareProgress: () => () => {},
+      onDirectorProgress: () => () => {},
+      onProduceProgress: () => () => {},
+      stopPrepare: async () => false,
+      directorStop: async () => false,
+    } as unknown as EpisodesAPI);
+
+    const first = await mountStudio(detail);
+    await first.studio.handleResumeProduction();
+    expect(first.studio.produceState.value?.plan).toEqual(blocked);
+    expect(first.studio.resumableProductionJob.value?.jobId).toBe(snapshot.jobId);
+    const host = useConfirmHost();
+    const cancelled = first.studio.handleRecovery('acknowledge', 'pending-1');
+    expect(host.activeRequest.value?.message).toContain('pending-1');
+    host.handleCancel();
+    await cancelled;
+    await first.studio.handleCancelProduce();
+    expect(first.detailRef.value.recovery).toEqual(detail.recovery);
+    expect(calls).toEqual([]);
+    first.app.unmount();
+
+    const second = await mountStudio(detail);
+    await second.studio.handleResumeProduction();
+    const confirmed = second.studio.handleRecovery('acknowledge', 'pending-1');
+    await host.handleConfirm();
+    await confirmed;
+    expect(second.detailRef.value.recovery).toEqual([]);
+    expect(second.studio.produceState.value?.plan).toMatchObject({ code: 'CONFIG', recovery: [] });
+    expect(calls).toEqual(['acknowledge/pending-1', 'plan/episode']);
+    second.app.unmount();
+  });
+
+  it('A3 暂停后重新报价，取消仅撤销新报价，同页可再次查看剩余范围', async () => {
+    const detail = createSampleDetail();
+    const paused: ProductionJobSnapshot = {
+      ...createSnapshot(),
+      state: 'paused',
+      reasonCode: 'QUOTE_EXPIRED',
+      finishedAtMs: 3000,
+    };
+    const calls: string[] = [];
+    setEpisodesService({
+      getActiveProductionJob: async () => paused,
+      async resumeProductionJob({ jobId }: { jobId: string }) {
+        calls.push('resume/' + jobId);
+        return {
+          action: 'replan_required',
+          detail,
+          plan: {
+            ok: true,
+            jobId: 'renewed',
+            effects: { cueCount: 0, newRequestCount: 0, retryRequestCount: 0 },
+            episode: {
+              mode: 'record_and_mix',
+              reuseSegments: [{ segmentId: 'seg1' }],
+              recordSegments: [{ segmentId: 'seg2' }],
+            },
+          },
+        };
+      },
+      async cancelProductionJob({ jobId }: { jobId: string }) {
+        calls.push('cancel/' + jobId);
+        return true;
+      },
+      onProductionJobEvent: () => () => {},
+      onPrepareProgress: () => () => {},
+      onDirectorProgress: () => () => {},
+      onProduceProgress: () => () => {},
+      stopPrepare: async () => false,
+      directorStop: async () => false,
+    } as unknown as EpisodesAPI);
+    const { studio, app } = await mountStudio(detail);
+    await studio.handleResumeProduction();
+    expect(studio.produceState.value?.jobId).toBe('renewed');
+    await studio.handleCancelProduce();
+    expect(studio.resumableProductionJob.value?.jobId).toBe(paused.jobId);
+    await studio.handleResumeProduction();
+    expect(calls).toEqual(['resume/' + paused.jobId, 'cancel/renewed', 'resume/' + paused.jobId]);
+    app.unmount();
   });
 });

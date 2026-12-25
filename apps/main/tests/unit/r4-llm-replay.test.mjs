@@ -289,6 +289,20 @@ it('R4 回放-6：模型输出截断(override truncate)自动拆段续跑，以�
   assert.equal(prep.state, 'succeeded', JSON.stringify(prep));
   assert.equal(truncReplay.requests.length, 3);
   truncReplay.assertConsumed();
+  const steps = db
+    .prepare("SELECT step_no,context_meta_json FROM ai_steps WHERE kind='model' AND phase='plan' ORDER BY step_no")
+    .all();
+  const metadata = steps.map((s) => JSON.parse(s.context_meta_json));
+  assert.equal(metadata[0].usage.outputLimit, true);
+  assert.equal(metadata[1].retryOfStep, steps[0].step_no);
+  assert.equal(metadata[2].retryOfStep, undefined);
+  assert.ok(metadata[1].usage.visibleChars > 0);
+  assert.equal(metadata[1].usage.reasoningTokens, null);
+  const report = await episodes.readDirectorReport({ workId, episodeId });
+  assert.match(report, /模型输出达上限/);
+  assert.match(report, /超限重做，原步骤/);
+  assert.match(report, /推理 token 未报告/);
+  assert.match(report, /可见正文 \d+ 字符/);
 
   // 2) 429 限流暂停 + hang 确定性停止
   let resolveHangReady;

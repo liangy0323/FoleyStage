@@ -376,6 +376,7 @@ export const buildPrepareChunkContext = (params: {
   episodeTitle: string;
   mode: 'adapt' | 'faithful' | 'script';
   planFormat: EpisodePlanFormat;
+  numberedManuscript?: string;
   chunkIndex: number;
   totalChunks: number;
   cast: ReadonlyArray<CharacterContextItem>;
@@ -387,7 +388,7 @@ export const buildPrepareChunkContext = (params: {
 }): BuiltAgentContext => {
   const budgetBytes = params.budgetBytes ?? 108_000;
   const trimmedSections: string[] = [];
-  const promptVersion = episodePlanPromptVersion(params.planFormat);
+  let planFormat = params.planFormat;
   const workSynopsis = trimTextAtSemanticBoundary(params.workSynopsis, 1000);
   if (workSynopsis.length < params.workSynopsis.length) trimmedSections.push('workSynopsis');
   const storyOutline = params.storyOutline ? trimTextAtSemanticBoundary(params.storyOutline, 2500) : null;
@@ -522,10 +523,21 @@ export const buildPrepareChunkContext = (params: {
     payload = JSON.stringify(doc);
   }
 
+  // 选角、素材与裁剪均以原文为准。编号装不下时单块退回 full，不挤占前情或改变切块。
+  if (planFormat === 'compact') {
+    const numbered = JSON.stringify({ ...doc, manuscriptChunk: params.numberedManuscript });
+    if (params.numberedManuscript && stringPayloadBytes(numbered) <= budgetBytes) {
+      doc.manuscriptChunk = params.numberedManuscript;
+      payload = numbered;
+    } else {
+      planFormat = 'full';
+    }
+  }
+  const promptVersion = episodePlanPromptVersion(planFormat);
   const meta: ContextMeta = {
     taskKind: 'prepare',
     promptVersion,
-    planFormat: params.planFormat,
+    planFormat,
     sources: {
       workId: params.workId,
       episodeId: params.episodeId,
@@ -547,10 +559,10 @@ export const buildPrepareChunkContext = (params: {
   return {
     payload,
     promptVersion,
-    planFormat: params.planFormat,
+    planFormat,
     meta,
   };
-};;
+};
 
 /**
  * 8. AI 导演台讨论与局部提案上下文（预算受限时优先保留作者要求与选区台词）。

@@ -547,17 +547,30 @@ if (!process.versions.electron) {
           }
 
           prepareCalls += 1;
+          // 第 2 集选择原句引用，故障重试时也要收到同一份带编号的原稿。
+          const compactReply = (reply) => {
+            const rows = reqPayload.manuscriptChunk.split('\n');
+            assert.equal(rows.map((row) => row.replace(/【S\d+】/gu, '')).join('\n'), EP2_MANUSCRIPT);
+            reply.lines = reply.lines.map(({ sourceQuote: _sourceQuote, body, ...line }, i) => {
+              const refs = Array.from(rows[i].matchAll(/【(S\d+)】/gu), (match) => match[1]);
+              assert.ok(refs.length);
+              return refs.length === 1
+                ? { ...line, ref: refs[0] }
+                : { ...line, body, sourceRelation: 'adapt', ref: refs[0], through: refs.at(-1) };
+            });
+            return reply;
+          };
           if (mockMode === '429') {
             res.writeHead(429, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: { message: 'Rate limit exceeded (local mock)' } }));
             return;
           }
           if (mockMode === 'incomplete') {
-            await sendSseJson(res, buildIncompleteResponse(), 80);
+            await sendSseJson(res, compactReply(buildIncompleteResponse()), 80);
             return;
           }
           if (Number(reqPayload.episodeNumber) === 2) {
-            await sendSseJson(res, buildEp2Response(), 120);
+            await sendSseJson(res, compactReply(buildEp2Response()), 120);
             return;
           }
           // 第 1 集等待页面拍完 5 步准备页（最多等 6s 兜底）后再释放完成，确保稳定捕获准备进度页
@@ -822,15 +835,19 @@ if (!process.versions.electron) {
           await click('.role-review__footer button', '开始制作');
           await wait(() => find('.studio-progress', '正在准备本集剧本'), '进入 5 步准备进度页');
           assertOk(
-            list('.studio-progress ol li').length === 5,
+            list('.studio-progress ol li').length >= 5 && find('.studio-progress__stop[aria-label="停止准备"]'),
             '准备进度页应展示 5 个标准步骤'
           );
           assertNoDevJargon('5步准备页');
+          await delay(1300);
           await shot('02-studio-progress-1366x768.png');
           await fetch('/__test/release-ep1', { method: 'POST' });
-          await wait(() => find('.prepare__status','草稿') && find('.prepare__speaker'), '首段还在流式生成时就有可读摘录');
-          assertOk(find('.prepare__track').getAttribute('aria-valuenow') === '0','未校验草稿误计为已验收');
-          assertOk(!find('.prepare__detail').innerText.includes('speakerType'), '不可展示原始 JSON');
+          await wait(
+            () => find('.studio-progress__phase', '草稿') && find('.studio-progress__speaker'),
+            '首段还在流式生成时就有可读摘录'
+          );
+          assertOk(find('.studio-progress__track').getAttribute('aria-valuenow') === '0', '未校验草稿误计为已验收');
+          assertOk(!find('.studio-progress__detail').innerText.includes('speakerType'), '不可展示原始 JSON');
 
           await wait(() => find('.episode-stage') && list('.episode-stage__line').length === 5, '第 1 集准备完成进入导演台');
           assertNoDevJargon('第1集导演台');
@@ -964,6 +981,12 @@ if (!process.versions.electron) {
           await delay(100);
           assertOk(Boolean(find('footer button', '开始制作')), '续集直接显示开始制作，不重走首集选角');
           assertOk(!find('footer button', '先选角色与音色'), '续集不展示先选角色与音色');
+          await click('.work-create__options button', '有声剧改编');
+          const toggle = await wait(() => find('[aria-label="试用原句引用"]'), '出现本集原句引用选项');
+          assertOk(!toggle.checked, '默认沿用完整协议');
+          toggle.click();
+          await delay(100);
+          assertOk(toggle.checked, '本集启用原句引用');
           await shot('07-episode-create-1366x768.png');
 
           // 故障 1：注入整场遗漏 -> 暂停且不发布残缺剧本、不重复建集

@@ -1,5 +1,19 @@
 <template>
+  <studio-progress
+    v-if="exporting"
+    mode="export"
+    :title="workTitle + ' / 第 ' + episodeIndex + ' 集 · ' + episodeTitle"
+    :note="formatLabels[format] + ' · 混音 v' + mixRev"
+    :step-index="Math.max(0, steps.length - 1)"
+    :export-steps="steps"
+    :export-total="totalSteps"
+    :locked="writing"
+    :stopping="stopping"
+    status="running"
+    @stop="handleCancelExport"
+  />
   <base-dialog
+    v-else
     :model-value="true"
     title="导出成片"
     :width="560"
@@ -119,6 +133,7 @@
 </template>
 
 <script setup lang="ts">
+import StudioProgress from './studio-progress.vue';
 import { toast } from '@/composables';
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
 import { useSettingsStore } from '@/stores';
@@ -146,6 +161,7 @@ interface Props {
 interface Emits {
   close: [];
   exported: [detail: EpisodeStudioDetail];
+  busy: [active: boolean];
 }
 
 const props = defineProps<Props>();
@@ -165,6 +181,30 @@ const defaultDir = (): string => {
 };
 const destinationDir = ref<string>(defaultDir());
 const exporting = ref(false);
+const steps = ref<string[]>([]);
+const stopping = ref(false);
+const totalSteps = computed(() => 4 + Number(loudness.value !== null) + Number(withLrc.value));
+const writing = computed(() => steps.value.length >= totalSteps.value);
+let operationId = '';
+const unsubscribe = window.electronAPI?.onTaskStatus((id, label) => {
+  if (operationId && id === operationId) steps.value.push(label);
+});
+onBeforeUnmount(() => unsubscribe?.());
+
+const handleCancelExport = async () => {
+  if (writing.value || stopping.value || !operationId) return;
+  const id = operationId;
+  stopping.value = true;
+  try {
+    const accepted = await getEpisodesService().cancelExport(id);
+    if (!accepted && operationId === id) stopping.value = false;
+  } catch {
+    if (operationId === id) {
+      stopping.value = false;
+      toast.error('取消请求未送达，请重试。');
+    }
+  }
+};
 const errorMessage = ref('');
 const lastResult = ref<ExportMixResult | null>(null);
 
@@ -219,10 +259,15 @@ const handleReveal = async (filePath: string): Promise<void> => {
 
 const handleExport = async (): Promise<void> => {
   if (exporting.value || !destinationDir.value.trim() || !baseName.value.trim()) return;
+  operationId = crypto.randomUUID();
+  steps.value = [];
+  stopping.value = false;
   exporting.value = true;
+  emits('busy', true);
   errorMessage.value = '';
   try {
     const result = await getEpisodesService().exportMix({
+      operationId,
       workId: props.workId,
       episodeId: props.episodeId,
       mixRev: props.mixRev,
@@ -238,7 +283,9 @@ const handleExport = async (): Promise<void> => {
   } catch (error) {
     errorMessage.value = extractWorkErrorMessage(error, '导出失败，请更换目录后重试。');
   } finally {
+    operationId = '';
     exporting.value = false;
+    emits('busy', false);
   }
 };
 </script>

@@ -1,3 +1,4 @@
+import { stepUsageJson } from '@/agent/runtime/step-usage';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -150,7 +151,7 @@ export const createDirectorDiscussActions = (
         transaction(db, () => {
           db.prepare(
             `UPDATE ai_steps
-             SET state = ?, finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?, first_response_ms = ?, error_code = ?
+             SET state = ?, finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?, error_code = ?
              WHERE run_id = ? AND step_no = 1 AND attempt = 1 AND state = 'running'`
           ).run(
             stepState,
@@ -159,6 +160,7 @@ export const createDirectorDiscussActions = (
             receipt?.input ?? null,
             receipt?.output ?? null,
             receipt?.total ?? null,
+            stepUsageJson(receipt),
             firstResponseMs,
             reasonCode,
             input.operationId
@@ -502,7 +504,7 @@ export const createDirectorDiscussActions = (
       transaction(db, () => {
         db.prepare(
           `UPDATE ai_steps
-           SET state = 'succeeded', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?, first_response_ms = ?
+           SET state = 'succeeded', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?
            WHERE run_id = ? AND step_no = 1 AND attempt = 1 AND state = 'running'`
         ).run(
           nowDone,
@@ -510,6 +512,7 @@ export const createDirectorDiscussActions = (
           outcome.receipt.input,
           outcome.receipt.output,
           outcome.receipt.total,
+          stepUsageJson(outcome.receipt),
           outcome.firstResponseMs,
           input.operationId
         );

@@ -122,6 +122,8 @@ export interface StudioProduceProgressState {
   startedAtMs?: number;
   recording?: ProductionJobSnapshot['recording'];
   generatingEffects?: boolean;
+  effects?: ProductionJobSnapshot['effects'];
+  doneEffects?: number;
   jobId: string;
   mode: 'record_and_mix' | 'remix_only';
   stepIndex: number;
@@ -255,7 +257,7 @@ export interface UseEpisodeStudioReturn {
   openSceneSoundDialog: (seg: SegmentHeadView) => void;
   handleSaveSceneSound: () => Promise<void>;
   openSegmentTrial: (seg: SegmentHeadView, forceRerecord?: boolean) => Promise<void>;
-  handleRefreshTrialPlan: () => Promise<void>;
+  handleRefreshTrialPlan: (forceRerecord?: boolean) => Promise<void>;
   handleCancelTrial: () => Promise<void>;
   handleConfirmTrial: (approveCost: boolean, consentToUpload: boolean) => Promise<void>;
   handlePlaySegmentTrial: (seg: SegmentHeadView) => Promise<void>;

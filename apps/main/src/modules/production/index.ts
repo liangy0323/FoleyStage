@@ -10,8 +10,14 @@ export {
   MIX_SAMPLE_RATE,
   renderMixPlanToAudio,
 } from './mixer';
-export { actingDirection, compileNextSegmentPrompt } from './prompt-compiler';
-export { executeSendingRequest, persistRecording, readEpisodeMixesList, readSegmentRecordingsMap } from './recordings';
+export { actingDirection, compileNextSegmentPrompt, compareNarrationPrompts } from './prompt-compiler';
+export {
+  describeRecordingFailure,
+  executeSendingRequest,
+  persistRecording,
+  readEpisodeMixesList,
+  readSegmentRecordingsMap,
+} from './recordings';
 export { readLatestResumableProductionRun, readProductionRunSnapshotFromDb } from './run-manager';
 export { fitSegments, MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS, planBoundaries } from './segment-limits';
 export { createEpisodeProductionService } from './service';

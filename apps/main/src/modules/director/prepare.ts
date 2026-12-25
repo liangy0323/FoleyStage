@@ -1,3 +1,4 @@
+import { stepUsageJson } from '@/agent/runtime/step-usage';
 import { cleanManuscript } from '@foleystage/shared';
 import type {
   EpisodeDirectorContext,
@@ -25,6 +26,7 @@ import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
 import { RESERVED_NARRATOR_NAME, rootOf, WorkError } from '@/modules/works/shared';
 import type {
+  AnchoredLineRange,
   ChatConnection,
   ChunkCheckpointData,
   DraftPendingPayload,
@@ -41,6 +43,7 @@ import {
   splitManuscriptChunks,
   verifyChunkQualityAndCoverage,
 } from './prepare-helpers';
+import { createCompactPlan } from './compact-plan';
 import { createLinePreview } from './prepare-preview';
 import { emptyUsage, readRunUsage, reasonMessage, reviewNoise, runWorkerJsonCall } from './worker-call';
 
@@ -52,6 +55,7 @@ const prepareEpisodeSchema = z.strictObject({
   workId: idSchema,
   episodeId: idSchema,
   resumeAttempt: z.number().int().positive().optional(),
+  compactPlan: z.boolean().optional(),
 });
 
 const stopPrepareSchema = z.strictObject({
@@ -197,7 +201,10 @@ export const runPrepareEpisode = async (
   );
   let totalChunks = chunks.length;
 
+  // B1.1 只对新建的非署名规划做显式对照，恢复任务沿用首次选择。
+  let compact = mode !== 'script' && parsed.data.compactPlan === true;
   const baseObj = {
+    compact,
     schemaVersion: 1,
     sourceRev,
     bookRev: Number(workRow.book_rev),
@@ -231,6 +238,7 @@ export const runPrepareEpisode = async (
             )
             .run(now, operationId, expectedAttempt);
           if (updated.changes !== 1) throw new WorkError('准备任务轮次已过期，请刷新重试。');
+          compact = JSON.parse(String(existingRun.base_json)).compact === true;
           attempt = expectedAttempt + 1;
           stepNo = Number(
             db.prepare('SELECT coalesce(max(step_no), 0) AS n FROM ai_steps WHERE run_id = ?').get(operationId)?.n ?? 0
@@ -395,7 +403,7 @@ export const runPrepareEpisode = async (
         },
         (receipt, error, firstResponseMs) => {
           db.prepare(
-            `UPDATE ai_steps SET state=?,finished_at=max(started_at,?),request_id=?,input_tokens=?,output_tokens=?,total_tokens=?,first_response_ms=?,error_code=?
+            `UPDATE ai_steps SET state=?,finished_at=max(started_at,?),request_id=?,input_tokens=?,output_tokens=?,total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?,error_code=?
              WHERE run_id=? AND step_no=? AND state='running'`
           ).run(
             error ? 'failed' : 'succeeded',
@@ -404,6 +412,7 @@ export const runPrepareEpisode = async (
             receipt?.input ?? null,
             receipt?.output ?? null,
             receipt?.total ?? null,
+            stepUsageJson(receipt),
             firstResponseMs ?? null,
             error ?? null,
             operationId,
@@ -452,6 +461,7 @@ export const runPrepareEpisode = async (
 
     let refinements = 0;
     let lastRefined = -1;
+    let retryOfStep: number | undefined;
     const refine = (cursor: number): boolean => {
       const chunk = chunks[cursor];
       if (chunk.text.trim().length <= 200 || refinements >= 12) return false;
@@ -490,7 +500,7 @@ export const runPrepareEpisode = async (
       const previousTail = prevChunk ? buildPreviousTail(prevChunk.parsed.lines, 4) : [];
 
       const index = mode === 'script' ? scriptIndex(chunk.text) : null;
-      const planFormat = index ? ('indexed_script' as const) : ('full' as const);
+      const candidate = compact ? createCompactPlan(chunk, mode) : null;
       const builtContext = buildPrepareChunkContext({
         workId,
         episodeId,
@@ -503,7 +513,8 @@ export const runPrepareEpisode = async (
         episodeNumber: Number(epRow.number),
         episodeTitle: String(epRow.title),
         mode,
-        planFormat,
+        planFormat: index ? 'indexed_script' : candidate ? 'compact' : 'full',
+        numberedManuscript: candidate?.manuscript,
         chunkIndex: chunk.index,
         totalChunks,
         cast: existingCharacters,
@@ -533,11 +544,14 @@ export const runPrepareEpisode = async (
         config.provider,
         config.model,
         builtContext.promptVersion,
-        JSON.stringify(builtContext.meta),
+        JSON.stringify({ ...builtContext.meta, effort: config.effort ?? 'default', retryOfStep }),
         stepStart
       );
 
-      const preview = createLinePreview(index);
+      retryOfStep = undefined;
+      const planFormat = builtContext.planFormat;
+      const compactPlan = planFormat === 'compact' ? candidate : null;
+      const preview = createLinePreview(index, compactPlan?.previewBody);
       let firstResponseMs: number | null = null;
       let firstLineMs: number | null = null;
       const chunkNumber = cursor + 1;
@@ -578,7 +592,7 @@ export const runPrepareEpisode = async (
       if (!outcome.ok) {
         db.prepare(
           `UPDATE ai_steps
-           SET state = ?, finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?, first_response_ms = ?, error_code = ?
+           SET state = ?, finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?, error_code = ?
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
         ).run(
           outcome.code === 'STOP' ? 'cancelled' : outcome.code === 'PROCESS_EXIT' ? 'interrupted' : 'failed',
@@ -587,6 +601,7 @@ export const runPrepareEpisode = async (
           outcome.receipt?.input ?? null,
           outcome.receipt?.output ?? null,
           outcome.receipt?.total ?? null,
+          stepUsageJson(outcome.receipt, firstLineMs),
           firstResponseMs ?? outcome.firstResponseMs,
           outcome.code,
           operationId,
@@ -595,6 +610,7 @@ export const runPrepareEpisode = async (
         );
         if (outcome.code === 'BUDGET') {
           if (refine(cursor)) {
+            retryOfStep = currentStepNo;
             cursor--;
             continue;
           }
@@ -607,17 +623,20 @@ export const runPrepareEpisode = async (
       }
 
       let parsedChunk: PrepareChunkOutput;
+      let anchors: AnchoredLineRange[];
+      let complete = true;
       try {
         const json = extractJsonObject(outcome.text);
-        const validated = prepareChunkOutputSchema.safeParse(expandIndexedLines(json, index));
-        if (!validated.success) {
-          throw new Error('SCHEMA');
+        if (compactPlan) {
+          ({ parsed: parsedChunk, anchors, complete } = compactPlan.parse(json));
+        } else {
+          parsedChunk = prepareChunkOutputSchema.parse(expandIndexedLines(json, index));
+          anchors = anchorChunkLinesToManuscript(chunk, parsedChunk.lines);
         }
-        parsedChunk = validated.data;
       } catch {
         db.prepare(
           `UPDATE ai_steps
-           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?, first_response_ms = ?, error_code = 'INVALID_OUTPUT'
+           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?, error_code = 'INVALID_OUTPUT'
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
         ).run(
           stepEnd,
@@ -625,6 +644,7 @@ export const runPrepareEpisode = async (
           outcome.receipt.input,
           outcome.receipt.output,
           outcome.receipt.total,
+          stepUsageJson(outcome.receipt, firstLineMs),
           firstResponseMs ?? outcome.firstResponseMs,
           operationId,
           currentStepNo,
@@ -634,12 +654,17 @@ export const runPrepareEpisode = async (
       }
 
       emit('plan', 0, 'running', `正在核对第 ${chunkNumber} 段的台词与演播指导`, preview(''));
-      const anchors = anchorChunkLinesToManuscript(chunk, parsedChunk.lines);
-      const quality = verifyChunkQualityAndCoverage(chunk, mode, parsedChunk, anchors);
+      const quality = complete
+        ? verifyChunkQualityAndCoverage(chunk, mode, parsedChunk, anchors)
+        : ({
+            ok: false,
+            reasonCode: 'INCOMPLETE_COVERAGE',
+            message: '本集准备未完整覆盖原稿，已暂停发布，请核对后重试。',
+          } as const);
       if (!quality.ok) {
         db.prepare(
           `UPDATE ai_steps
-           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?, first_response_ms = ?, error_code = ?
+           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?, error_code = ?
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
         ).run(
           stepEnd,
@@ -647,6 +672,7 @@ export const runPrepareEpisode = async (
           outcome.receipt.input,
           outcome.receipt.output,
           outcome.receipt.total,
+          stepUsageJson(outcome.receipt, firstLineMs),
           firstResponseMs ?? outcome.firstResponseMs,
           quality.reasonCode,
           operationId,
@@ -668,7 +694,7 @@ export const runPrepareEpisode = async (
       transaction(db, () => {
         db.prepare(
           `UPDATE ai_steps
-           SET state = 'succeeded', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens = ?, first_response_ms = ?
+           SET state = 'succeeded', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
         ).run(
           stepEnd,
@@ -676,6 +702,7 @@ export const runPrepareEpisode = async (
           outcome.receipt.input,
           outcome.receipt.output,
           outcome.receipt.total,
+          stepUsageJson(outcome.receipt, firstLineMs),
           firstResponseMs ?? outcome.firstResponseMs,
           operationId,
           currentStepNo,

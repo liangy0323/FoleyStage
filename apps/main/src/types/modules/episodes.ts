@@ -248,6 +248,10 @@ export interface EpisodesServiceOptions {
   speechTransport?: SpeechTransport;
   /** 可选共享音效生成服务（用于统一后台制作流水线） */
   speech?: SpeechEffectRunner;
+  /**
+   * 隔离回放可注入两路音效。正式入口维持串行。
+   */
+  effectConcurrency?: 1 | 2;
   /** 可选共享后台任务注册表 */
   jobs?: JobRegistryService;
   /** 可选试制报价有效期毫秒数（默认 10 分钟，单测可设极短验证过期拦截） */
@@ -428,6 +432,8 @@ export interface ProductionRunManifest {
   reusedLines: number;
   reusedSegmentCount: number;
   estimatedMicros: number | null;
+  /** 仅整集成功后追加，不参与授权范围计算。 */
+  result?: { mixRev: number; mixStartedAtMs: number };
 }
 
 /**
@@ -546,7 +552,13 @@ export interface EpisodesMainService {
   subscribeProductionJobEvents: (listener: (event: ProductionJobEvent) => void) => () => void;
   recover: (input: EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   readMixAudio: (rawInput: ReadMixAudioInput) => Promise<Uint8Array>;
-  exportMix: (rawInput: ExportMixInput) => Promise<ExportMixResult>;
+  exportMix: (rawInput: ExportMixInput, control?: ExportControl) => Promise<ExportMixResult>;
+}
+
+/** 开始落盘后锁定取消，保证同批分轨和字幕一起写完。 */
+export interface ExportControl {
+  signal: AbortSignal;
+  onCommit: () => void;
 }
 
 export type ProductionLine = Pick<EpisodeLine, 'id'|'position'|'body'|'gapAfterMs'|'characterId'|'triggers'>;
