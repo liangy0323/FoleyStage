@@ -13,13 +13,6 @@ import {
   resampleMono,
 } from './wav-encoder';
 
-export type {
-  AudioInputDeviceOption,
-  VoiceRecorderErrorCode,
-  VoiceRecorderStartOptions,
-  VoiceRecordingResult,
-} from '@/types';
-
 /**
  * 区分设备、权限与运行时异常的专用错误对象
  */

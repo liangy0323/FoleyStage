@@ -12,18 +12,17 @@ import type {
   WorkDetail,
   WorkStoryMessage,
 } from '@foleystage/shared';
-import { buildBookResearchContext, buildStoryOutlineContext, type ContextMeta } from '@/agent/context';
-import { bookResearchOutputSchema, storyOutlineOutputSchema } from '@/agent/prompts';
+import { buildBookResearchContext, buildStoryOutlineContext } from '@/agent/context';
+import { bookResearchOutputSchema, extractJsonObject, storyOutlineOutputSchema } from '@/agent/prompts';
 import { eventSchema } from '@/agent/runtime/protocol';
 import { transaction } from '@/infrastructure/database';
 import { taskStatus } from '@/infrastructure/jobs';
 import { logDiagnostic } from '@/infrastructure/logging';
-import { extractJsonPayload } from '@/modules/director/prepare-helpers';
 import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
 import { getWorkDetail } from '@/modules/works/repository';
 import { rootOf, WorkError } from '@/modules/works/shared';
-import type { AgentTask, ChatConnection, Receipt, WorkerLike } from '@/types';
+import type { AgentTask, ChatConnection, ContextMeta, Receipt, WorkerLike } from '@/types';
 import { syncWorkBookMdCopy } from './archive';
 import { lookupPublishedBook } from './search';
 
@@ -282,7 +281,7 @@ export const createStoryAndResearchService = (
       }
 
       try {
-        const rawJson = extractJsonPayload(outcome.text);
+        const rawJson = extractJsonObject(outcome.text);
         const validated = bookResearchOutputSchema.safeParse(rawJson);
         if (!validated.success) {
           return { ok: false, code: 'INVALID_OUTPUT', message: errorMessage('INVALID_OUTPUT') };
@@ -429,7 +428,7 @@ export const createStoryAndResearchService = (
           return { state: 'failed', code, message: errorMessage(outcome.code), usage: emptyUsage() };
         }
 
-        const rawJson = extractJsonPayload(outcome.text);
+        const rawJson = extractJsonObject(outcome.text);
         const validated = storyOutlineOutputSchema.safeParse(rawJson);
         if (!validated.success) {
           return {

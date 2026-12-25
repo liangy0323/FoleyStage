@@ -9,6 +9,7 @@ import {
   type ConfirmProductionJobInput,
   type ConfirmSegmentTrialInput,
   type CreateSingleEpisodeInput,
+  type DirectorReportInput,
   type DirectorAcceptInput,
   type DirectorDiscussInput,
   type DirectorStopInput,
@@ -200,6 +201,10 @@ export const registerEpisodesHandlers = (service: EpisodesMainService): void => 
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_RECOVER, (_win, input: EpisodeRecoveryInput) =>
     runSafe(() => service.recover(input), '恢复录音失败，请重试。')
+  );
+
+  handleRendererRequest(IPC_CHANNELS.EPISODES_DIRECTOR_REPORT, (_win, input: DirectorReportInput) =>
+    runSafe(() => service.readDirectorReport(input), '读取导演报告失败，请刷新后重试。')
   );
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_MIX_AUDIO, (_win, input: ReadMixAudioInput) =>

@@ -1,71 +1,12 @@
 import type { ComputedRef, Ref } from 'vue';
 import type { RouteLocationRaw } from 'vue-router';
 import type {
-  ApplyCastInput,
-  BindCharacterVoiceInput,
   BookPlanPart,
-  ConfirmBookPlanInput,
-  ConfirmBookPlanResult,
-  CreateEpisodeFromPlanInput,
-  CreateEpisodeFromPlanResult,
-  CreateWorkInput,
-  DeleteCharacterInput,
-  ImportBookInput,
-  ImportBookResult,
-  ResearchBookInput,
-  ResearchBookResult,
-  SaveCharacterInput,
-  StoryAcceptInput,
-  StoryDiscussInput,
-  StoryDiscussResult,
-  StoryStopInput,
-  UpdateReadingPlanInput,
-  UpdateWorkInput,
-  WorkBookManuscript,
+  DraftCastCharacter,
   WorkCharacterRoleType,
-  WorkCharacterSummary,
-  WorkCharacterVoiceSource,
   WorkDefaultMode,
   WorkDetail,
-  WorkEpisodeSummary,
-  WorkOrigin,
-  WorksAPI,
-  WorkStoryMessage,
-  WorkSummary,
 } from '@foleystage/shared';
-
-export type {
-  ApplyCastInput,
-  BindCharacterVoiceInput,
-  BookPlanPart,
-  ConfirmBookPlanInput,
-  ConfirmBookPlanResult,
-  CreateEpisodeFromPlanInput,
-  CreateEpisodeFromPlanResult,
-  CreateWorkInput,
-  DeleteCharacterInput,
-  ImportBookInput,
-  ImportBookResult,
-  ResearchBookInput,
-  ResearchBookResult,
-  SaveCharacterInput,
-  StoryAcceptInput,
-  StoryDiscussInput,
-  StoryDiscussResult,
-  StoryStopInput,
-  UpdateReadingPlanInput,
-  UpdateWorkInput,
-  WorkBookManuscript,
-  WorkCharacterRoleType,
-  WorkCharacterSummary,
-  WorkCharacterVoiceSource,
-  WorkDefaultMode,
-  WorkDetail,
-  WorkEpisodeSummary,
-  WorkOrigin,
-  WorkStoryMessage,
-  WorkSummary,
-};
 
 /**
  * 角色管理新增与编辑弹窗的表单草稿模型
@@ -106,11 +47,6 @@ export interface CharacterDraft {
    */
   avatarDirty: boolean;
 }
-
-/**
- * 渲染端作品管理服务适配接口（正式桌面端默认直连 window.electronAPI.works）
- */
-export type WorksService = WorksAPI;
 
 /**
  * 原稿本地识别出的单个分集范围（UTF-16 左闭右开区间）
@@ -424,7 +360,7 @@ export interface WorkCreateController {
   /**
    * 提交单集创建事务（新建作品首集或向已有作品新增单集）并进入单集导演台
    */
-  handleCreateSingleEpisode: (cast?: import('./episodes').DraftCastCharacter[]) => Promise<void>;
+  handleCreateSingleEpisode: (cast?: DraftCastCharacter[]) => Promise<void>;
 
   /**
    * 打开整本「确认分集」审核步骤
@@ -436,7 +372,7 @@ export interface WorkCreateController {
    */
   handleImportBook: (
     action: 'skip' | 'first' | 'confirm',
-    cast?: import('./episodes').DraftCastCharacter[],
+    cast?: DraftCastCharacter[],
     opening?: string
   ) => Promise<void>;
 

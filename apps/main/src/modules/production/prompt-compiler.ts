@@ -38,7 +38,13 @@ export const compileNextSegmentPrompt = (params: {
   carryIn: string | null;
   sceneSound: string | null;
   roleSlots: ReadonlyArray<{ characterId?: string; characterName: string; slot: number }>;
-  lines: ReadonlyArray<{ characterId?: string; characterName: string; direction: string; body: string }>;
+  lines: ReadonlyArray<{
+    characterId?: string;
+    characterName: string;
+    direction: string;
+    body: string;
+    manualDirection?: boolean;
+  }>;
 }): string => {
   const note = (value?: string | null): string =>
     (value ?? '')
@@ -63,14 +69,28 @@ export const compileNextSegmentPrompt = (params: {
       ? '随段环境与动作声音：' + note(params.sceneSound) + '。'
       : '录制干声，不加环境音、拟音或配乐。',
   ];
-  const lineParagraphs = params.lines.map((line) => {
+  const hasNarration = params.lines.some((line) => line.characterId === 'narrator');
+  if (hasNarration) {
+    headerParts.push(
+      '旁白保持参考音色，像把事情讲给眼前的人听，跟着信息的变化自然推进。相邻旁白连成一次讲述，换行不重新起调。遇到对白让出话头，接回旁白时承接刚发生的事。'
+    );
+  }
+  const lineParagraphs = params.lines.map((line, index) => {
     const slot = line.characterId ? slotsById.get(line.characterId) : slotsByName.get(line.characterName);
     if (!slot || slot > MAX_NEXT_REFS) throw new Error('缺少角色的参考音色映射');
     const body = line.body
       .trim()
       .replace(/@voice(?=\s*\d)/giu, '＠voice')
       .replace(/[\r\n]+/gu, ' ');
-    return `【${note(line.characterName)} · 演法：${note(line.direction)}】\n@voice${slot} 说：“${body}”`;
+    const previous = params.lines[index - 1];
+    const carryNarration =
+      line.characterId === 'narrator' &&
+      previous?.characterId === 'narrator' &&
+      !line.manualDirection &&
+      !line.direction.includes('说完停顿约') &&
+      note(previous.direction) === note(line.direction);
+    const direction = carryNarration ? '顺着上句接着讲' : note(line.direction);
+    return `【${note(line.characterName)} · 演法：${direction}】\n@voice${slot} 说：“${body}”`;
   });
 
   return [headerParts.join(''), ...lineParagraphs].join('\n\n');

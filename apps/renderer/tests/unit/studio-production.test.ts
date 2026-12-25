@@ -9,12 +9,7 @@ import {
   setEpisodesService,
   setWorkbenchService,
 } from '@/services';
-import type {
-  EpisodesService,
-  EpisodeStudioDetail,
-  ProductionJobEvent,
-  ProductionJobSnapshot,
-} from '@/types';
+import type { EpisodesAPI, EpisodeStudioDetail, ProductionJobEvent, ProductionJobSnapshot } from '@foleystage/shared';
 import { useEpisodeStudio } from '@/views/episode-studio/composables/use-episode-studio';
 
 const createSampleDetail = (): EpisodeStudioDetail => ({
@@ -236,7 +231,7 @@ describe('R2 渲染端薄订阅层：离开页面不中断后台制作、重连�
       onProduceProgress: () => () => {},
       stopPrepare: async () => false,
       directorStop: async () => false,
-    } as unknown as EpisodesService;
+    } as unknown as EpisodesAPI;
 
     setEpisodesService(mockService);
 

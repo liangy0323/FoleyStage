@@ -9,14 +9,14 @@
   background: var(--bg-editor);
 
   &__body {
-    width: min(400px, 100%);
+    width: min(480px, 100%);
     min-width: 0;
     text-align: center;
   }
 
   &__ball {
     position: relative;
-    width: clamp(120px, 28vh, 260px);
+    width: clamp(88px, 20vh, 200px);
     aspect-ratio: 1;
     margin: 0 auto;
   }
@@ -62,6 +62,30 @@
     svg {
       color: var(--color-primary);
     }
+  }
+
+  &__segment {
+    padding: 14px 16px;
+    margin-bottom: 16px;
+    border-radius: var(--radius-md);
+    background: var(--bg-subtle);
+    overflow-wrap: anywhere;
+    text-align: left;
+    line-height: 1.6;
+  }
+
+  &__excerpt {
+    margin-top: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+  }
+
+  &__phase {
+    margin: 8px 0;
+    color: var(--color-primary);
+    font-size: var(--font-size-base);
   }
 
   &__pending {
@@ -122,6 +146,8 @@
   footer {
     display: flex;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
     padding: 12px 4px;
     border-top: 1px solid var(--border-default);
     color: var(--text-secondary);

@@ -238,6 +238,8 @@ it('R3-2：按需上下文预算裁剪保留目标原文/选区，语义边界�
   assert.equal(parsedBudgeted.manuscriptChunk, '林夏听见木门敲击两声，立刻压低脚步。');
   assert.ok(budgeted.meta.trimmedSections.includes('inactiveCast'));
   assert.ok(budgeted.meta.finalBytes < budgeted.meta.rawBytes);
+  assert.ok(budgeted.meta.finalBytes <= budgeted.meta.budgetBytes);
+  assert.equal(trimTextAtSemanticBoundary('🌙夜', 1), '');
   assert.equal(JSON.stringify(budgeted.meta).includes('林夏听见木门敲击两声'), false);
 
   // 导演台预算裁剪：优先保留选中台词与作者要求
@@ -285,6 +287,7 @@ it('R3-2：按需上下文预算裁剪保留目标原文/选区，语义边界�
     budgetBytes: 6000,
   });
   const parsedDir = JSON.parse(directorBuilt.payload);
+  assert.ok(directorBuilt.meta.finalBytes <= directorBuilt.meta.budgetBytes);
   assert.equal(parsedDir.authorRequest, '把第20句再压低一些');
   assert.ok(parsedDir.lines.some((l) => l.id === 'L20'));
   assert.ok(parsedDir.lines.length < manyLines.length);
@@ -346,7 +349,7 @@ it('R3-3：ai_steps 真实持久化 prompt_version、first_response_ms 与脱敏
   assert.equal(res.usage.knownTokens, 0);
 
   const step = db.prepare("SELECT * FROM ai_steps WHERE kind = 'model' AND phase = 'plan'").get();
-  assert.equal(step.prompt_version, 'episode-plan@2.0.0:indexed_script');
+  assert.equal(step.prompt_version, 'episode-plan@2.1.0:indexed_script');
   assert.equal(typeof step.first_response_ms, 'number');
   assert.ok(step.first_response_ms >= 0);
   // 缺失 Token 用量必须保留 SQL NULL，绝不写 0

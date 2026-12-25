@@ -66,7 +66,7 @@
 import { toast, useAudioPlayer } from '@/composables';
 import { speechError } from '@/services/modules/desktop-voice';
 import { useVoiceLibraryStore } from '@/stores';
-import type { WorkCharacterSummary } from '@/types';
+import type { WorkCharacterSummary } from '@foleystage/shared';
 import { projectAvatar } from '@/utils';
 
 /**

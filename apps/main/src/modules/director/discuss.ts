@@ -15,12 +15,12 @@ import type {
   EpisodeStudioDetail,
 } from '@foleystage/shared';
 import { buildDirectorChatContext, readPerformanceMemoryContext } from '@/agent/context';
+import { directorOutputSchema, directorSoundChangeSchema, extractJsonObject, isWeakDirection } from '@/agent/prompts';
 import { transaction } from '@/infrastructure/database';
 import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
 import { WorkError } from '@/modules/works/shared';
 import type { ChatConnection, PublishScriptParams, Receipt, ScriptSnapshot, WorkerLike } from '@/types';
-import { directorOutputSchema, directorSoundSchema, extractJsonPayload, isWeakDirection } from './prepare-helpers';
 import { emptyUsage, readRunUsage, reasonMessage, runWorkerJsonCall } from './worker-call';
 
 const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -62,7 +62,7 @@ const directorAcceptSchema = z
         })
       )
       .max(200),
-    soundChanges: z.array(directorSoundSchema).max(500).default([]),
+    soundChanges: z.array(directorSoundChangeSchema).max(500).default([]),
   })
   .refine((value) => value.changes.length + value.soundChanges.length > 0, '提案中没有可采纳的修改。');
 
@@ -222,7 +222,15 @@ export const createDirectorDiscussActions = (
       };
 
       const validLineIds = new Set(detail.lines.map((line) => line.id));
-      const selectedLineIds = [...new Set(input.selectedLineIds.filter((id) => validLineIds.has(id)))];
+      if (input.selectedLineIds.some((id) => !validLineIds.has(id))) {
+        return {
+          state: 'stale',
+          code: 'STALE',
+          message: '选中的台词已变更，请重新选择后再讨论。',
+          usage: emptyUsage(),
+        };
+      }
+      const selectedLineIds = [...new Set(input.selectedLineIds)];
       const baseObj = {
         schemaVersion: 1,
         scriptRev: detail.episode.scriptRev,
@@ -249,6 +257,14 @@ export const createDirectorDiscussActions = (
         actingMemory,
       });
 
+      if (built.meta.finalBytes > built.meta.budgetBytes) {
+        return {
+          state: 'failed',
+          code: 'LIMIT',
+          message: '本次导演讨论内容过长，请缩小选区后再试。',
+          usage: emptyUsage(),
+        };
+      }
       const nowStart = Date.now();
       try {
         transaction(db, () => {
@@ -318,7 +334,8 @@ export const createDirectorDiscussActions = (
           outcome.receipt,
           outcome.firstResponseMs
         );
-        const mappedCode = outcome.code === 'BUDGET' || outcome.code === 'PROCESS_EXIT' ? 'NETWORK' : outcome.code;
+        const mappedCode =
+          outcome.code === 'BUDGET' ? 'LIMIT' : outcome.code === 'PROCESS_EXIT' ? 'NETWORK' : outcome.code;
         return {
           state: isStop ? 'cancelled' : 'failed',
           code: mappedCode,
@@ -330,7 +347,7 @@ export const createDirectorDiscussActions = (
       report({ operationId: input.operationId, workId: input.workId, episodeId: input.episodeId, phase: 'validating' });
       let parsedDirector: ReturnType<typeof directorOutputSchema.parse>;
       try {
-        const rawJson = extractJsonPayload(outcome.text);
+        const rawJson = extractJsonObject(outcome.text);
         const validated = directorOutputSchema.safeParse(rawJson);
         if (!validated.success) {
           throw new Error('SCHEMA');
@@ -599,7 +616,10 @@ export const createDirectorDiscussActions = (
         sourceRev: current.episode.sourceRev!,
         bookRev,
         mode: current.episode.mode,
-        context: current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} },
+        context: {
+          ...(current.context ?? { schemaVersion: 1, intro: '', sceneNotes: {} }),
+          acceptedDirections: [...new Set([...(current.context?.acceptedDirections ?? []), ...changeById.keys()])],
+        },
         scenes: current.scenes,
         lines: updatedLines,
         segments: current.segments,

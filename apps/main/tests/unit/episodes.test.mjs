@@ -340,6 +340,11 @@ it('S7.3 单集原稿入库、缺模型保留原稿、五步准备、开篇补�
   assert.equal(llmCalls, 1);
 
   const detail1 = await episodes.get(created.workId, created.episodeId);
+  const report = await episodes.readDirectorReport({ workId: created.workId, episodeId: created.episodeId });
+  assert.match(report, /episode-plan@2\.1\.0/);
+  assert.match(report, /演法（AI 初稿）/);
+  assert.match(report, /原稿 门外响了两下/);
+  assert.match(report, /暂无请求记录/);
   assert.equal(detail1?.episode.manuscriptBody, SHORT_SCRIPT);
   assert.equal(detail1?.episode.scriptRev, 1);
   assert.equal(detail1?.lines.length, 5);
@@ -861,6 +866,11 @@ it('S7.4 与 AI 导演讨论不改稿、停止保护、越界拦截、手改冲�
 
   // 1. 纯讨论：只落 conversation，绝不改 script_rev，也不刷新 works.updated_at
   mode = 'discuss';
+  const staleSelection = await episodes.directorDiscuss({
+    operationId: randomUUID(),workId:work.id,episodeId:ep.episodeId,baseScriptRev:2,
+    request:'只调整选中句',selectedLineIds:['removed-line'],
+  },()=>{});
+  assert.equal(staleSelection.state,'stale');
   const rDiscuss = await episodes.directorDiscuss(
     {
       operationId: randomUUID(),
@@ -939,6 +949,8 @@ it('S7.4 与 AI 导演讨论不改稿、停止保护、越界拦截、手改冲�
     proposalId: rPropose.proposal.id,
     changes: rPropose.proposal.changes.map((c) => ({ lineId: c.lineId, direction: c.direction })),
   });
+  const updatedReport = await episodes.readDirectorReport({ workId: work.id, episodeId: ep.episodeId });
+  assert.match(updatedReport, /演法（已采纳调整）先抢半拍/);
   assert.equal(accepted.previousScriptRev, 2);
   assert.equal(accepted.detail.episode.scriptRev, 3);
   assert.equal(accepted.detail.lines[2].direction, '先抢半拍脱口而出，说到“明晚”立刻压低收声');

@@ -223,6 +223,9 @@ export const deletePersonalVoices = async (
 
 const cleaningJobs = new Set<string>();
 
+/** 保存事务与异步云端删除共用同一候选互斥标记。 */
+export const isCleaningCandidate = (id: string): boolean => cleaningJobs.has(id);
+
 /**
  * 安全清理未采用的云端设计候选音色（结合 S7-029 与 job_cloud_deletions 审计表）：
  * 五重保护：仅限 design + ready + remote_id 非空、尚未清理、未保存到 voices、未被 characters 引用、且匹配原业务空间与模型。

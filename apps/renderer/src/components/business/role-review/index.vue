@@ -159,14 +159,8 @@ import VoiceDialogs from '@/components/business/role-card/voice-dialogs.vue';
 import { toast } from '@/composables';
 import { getEpisodesService } from '@/services';
 import { useAppStore, useSettingsStore, useVoiceLibraryStore } from '@/stores';
-import type {
-  DraftCastCharacter,
-  RoleReviewCandidate,
-  SegmentedOption,
-  VoiceActorOption,
-  WorkCharacterSummary,
-  WorkDefaultMode,
-} from '@/types';
+import type { DraftCastCharacter, WorkCharacterSummary, WorkDefaultMode } from '@foleystage/shared';
+import type { RoleReviewCandidate, SegmentedOption, VoiceActorOption } from '@/types';
 import { rolePortraits } from '@/utils';
 
 interface Props {

@@ -411,7 +411,8 @@ import RoleReview from '@/components/business/role-review/index.vue';
 import { toast } from '@/composables';
 import { extractWorkErrorMessage, getWorksService } from '@/services';
 import { useAppStore, useSettingsStore } from '@/stores';
-import type { SegmentedOption, WorkDefaultMode } from '@/types';
+import type { WorkDefaultMode } from '@foleystage/shared';
+import type { SegmentedOption } from '@/types';
 
 import { useWorkCreate } from './composables/use-work-create';
 

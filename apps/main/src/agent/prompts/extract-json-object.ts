@@ -1,11 +1,3 @@
-export type {
-  EpisodePlanFormat,
-  PromptRegressionSample,
-  PromptSpec,
-  PromptTaskKind,
-  PromptValidationResult,
-} from '@/types';
-
 /**
  * 从模型输出中提取最外层 JSON 对象，兼容 Markdown 代码块包裹。
  */

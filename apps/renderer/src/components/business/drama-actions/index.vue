@@ -70,7 +70,8 @@
 import { confirmDialog, toast, useAudioPlayer, useCoverImage } from '@/composables';
 import { extractWorkErrorMessage } from '@/services';
 import { useWorkbenchStore } from '@/stores';
-import type { WorkbenchDramaSummary, WorkDetail } from '@/types';
+import type { WorkDetail } from '@foleystage/shared';
+import type { WorkbenchDramaSummary } from '@/types';
 import { encodeSquareCoverPng } from '@/utils';
 
 /**

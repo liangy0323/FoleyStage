@@ -71,6 +71,7 @@ export const IPC_CHANNELS = {
   EPISODES_RESUME_PRODUCTION_JOB: 'episodes:resume-production-job',
   EPISODES_PRODUCTION_JOB_EVENT: 'episodes:production-job-event',
   EPISODES_RECOVER: 'episodes:recover',
+  EPISODES_DIRECTOR_REPORT: 'episodes:director-report',
   EPISODES_MIX_AUDIO: 'episodes:mix-audio',
   EPISODES_EXPORT_MIX: 'episodes:export-mix',
   SPEECH_PLAN: 'speech:plan',

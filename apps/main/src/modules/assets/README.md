@@ -9,7 +9,7 @@
 - `library.ts`：`createLibrary(db, settings, client)` — 构造完整 `LibraryAPI` 实例。
 - `management.ts`：`libraryManagement(db)` — `updateVoice`、`importAsset`、`removeAssets`。
 - `studio-counts.ts`：`readStudioCounts(db)` — 工作台作品/音色/素材计数查询。
-- `builtin-library.ts`：重导出内置素材目录扫描与幂等注册原语。
+- 内置素材目录扫描和注册由 [infrastructure/storage](../../infrastructure/storage/index.ts) 提供。
 
 ## 上下游依赖
 

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AgentRequest, AgentResult, AgentUsage } from '@foleystage/shared';
-import { buildVoiceDesignContext, buildWorkDiscussionContext, type ContextMeta } from '../context';
+import { buildVoiceDesignContext, buildWorkDiscussionContext } from '../context';
 import { transaction } from '@/infrastructure/database';
-import type { ChatConnection, Receipt, ReadInput } from '@/types';
+import type { ChatConnection, ContextMeta, Receipt, ReadInput } from '@/types';
 
 /**
  * 只将原文的摘要用于判重，原文和连接信息不进入任务表。

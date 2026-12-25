@@ -80,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import type { WorkCharacterSummary } from '@/types';
+import type { WorkCharacterSummary } from '@foleystage/shared';
 
 interface Props {
   speakerMenu: string;

@@ -51,7 +51,7 @@
 <script setup lang="ts">
 import { cleanManuscript } from '@foleystage/shared';
 import { toast } from '@/composables';
-import type { BookPlanPart, WorkBookManuscript } from '@/types';
+import type { BookPlanPart, WorkBookManuscript } from '@foleystage/shared';
 import { mapTextareaCursorToRawOffset, mergeBookPlanParts, splitBookPlanPart } from '@/utils';
 
 interface Props {

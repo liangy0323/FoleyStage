@@ -1,5 +1,6 @@
 import { productionText } from '@foleystage/shared';
-import type { BookPlanPart, ManuscriptPart, ParsedManuscript, WorkDefaultMode } from '@/types';
+import type { BookPlanPart, WorkDefaultMode } from '@foleystage/shared';
+import type { ManuscriptPart, ParsedManuscript } from '@/types';
 
 /**
  * 识别独立章节标题（支持中文数字、阿拉伯数字及 Markdown 标题），完整保留原字符串与换行位置。

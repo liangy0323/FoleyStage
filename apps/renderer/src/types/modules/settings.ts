@@ -1,33 +1,14 @@
 import type { ComputedRef, Ref } from 'vue';
 import type {
   AppRuntimeInfo,
-  LocalInspection,
-  ChatModelSettings,
   ConnectionCheck,
-  ModelFields,
-  ModelProvider,
+  LocalInspection,
   ServiceProxy,
   SettingsChange,
   SettingsSnapshot,
-  SpeechDraft,
   StudioPreferences,
-  ThinkingCapability,
   ThinkingEffort,
 } from '@foleystage/shared';
-
-export type {
-  ChatModelSettings,
-  ConnectionCheck,
-  ModelFields,
-  ModelProvider,
-  ServiceProxy,
-  SettingsChange,
-  SettingsSnapshot,
-  SpeechDraft,
-  StudioPreferences,
-  ThinkingCapability,
-  ThinkingEffort,
-};
 
 /**
  * 导出音频格式：与共享 StudioPreferences['exportFormat'] 完全一致
@@ -48,11 +29,6 @@ export type SettingsTabId = 'models' | 'speech' | 'proxy' | 'export' | 'storage'
  * 单个模型或语音服务的网络代理策略
  */
 export type ProxyMode = ServiceProxy['proxyMode'];
-
-/**
- * 预设服务商标识别名（复用共享 ModelProvider）
- */
-export type LlmPresetId = ModelProvider;
 
 /**
  * 聊天模型唯一标识（预设为服务商名，个人新增为 model-*）

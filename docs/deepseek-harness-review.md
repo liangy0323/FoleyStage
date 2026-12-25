@@ -128,3 +128,35 @@ apps/renderer/tests/              页面交互与状态展示
 | **R3 · AI 上下文与提示词工程** | 已完成 | 拆分 8 类独立版本化提示词至 `agent/prompts/*`，建立按需读取与优先级预算裁剪体系 `agent/context/*`；彻底废除 `execute.ts` 中的 JSON 字符串前缀判断，改由显式 `planFormat` 路由；升级 `compileNextSegmentPrompt` 按稳定 `characterId` 映射参考槽位；`ai_steps` 真实落盘 `prompt_version`、`first_response_ms` 与脱敏 `context_meta_json`（缺失 Token 保持 `NULL`）。 |
 | **R4 · 离线回放、10 大回归与性能基准** | 已完成 | 建立 `apps/main/tests/support/llm-replay/` 无密钥 SSE 回放器与 `fixtures/llm-replay/` 脱敏夹具；新增 `r3-context-and-prompts.test.mjs`、`r4-llm-replay.test.mjs`、`r4-regression-suite.test.mjs`（完整覆盖 10 大重点回归案例）及 `tests/benchmark/pipeline-benchmark.mjs` 离线基准脚本；全仓 `pnpm test` 168/168 通过，9 组 Electron 隔离冒烟全绿。 |
 | **R5 · 原创有声剧分支** | 预留未开发 | 产品流程确定后可直接复用 `works / books / characters / episodes / director / production` 与 `agent/{prompts,context,runtime}`，无需重写授权、恢复和混音链路。 |
+
+<a id="review-r1-r4"></a>
+
+## 8. 正式仓库复查（基线 `9e9e350`）
+
+**建议保留 R1–R4 的方向，先把制作授权、恢复和实听验收做稳。** 目录职责比原来清楚，导演台已改用统一制作入口。最容易出错的地方是用户在等待确认或恢复期间修改了作品，程序仍沿用旧计划。另一个风险是同一套规则在新旧入口分别实现。
+
+本次以本仓库的 Harness 评审与架构文档为基准。对主进程全部 TypeScript 文件做运行时引用图检查，追踪共享契约、Preload、IPC、制作页、数据库写入及恢复链路，并用本地回放和隔离窗口验证主要路径。未连接真实付费服务。
+
+### 已修复的问题
+
+| 优先级 | 核查发现 | 处理及验证 |
+| --- | --- | --- |
+| P1 | [制作确认](../apps/main/src/modules/production/run-manager.ts)只看剧本版本容易漏掉换绑。原先会先生成收费音效，之后才发现人声范围不同。 | 有新音效时先以当前绑定重算制作范围并与保存的授权指纹核对。确认前换绑使旧计划失效，模拟请求为零。音效执行中换绑仍保留已完成音效并阻止继续录人声。 |
+| P1 | 指定任务恢复缺少归属及状态检查。免费续传范围可能扩大至其他报价，旧音效可能重新挂到已改动的声音安排。 | 核对作品、单集、可恢复状态及原报价。仅自动关联仍待生成且描述、时长一致的音效，排除 BGM。人声提交前再次核对业务空间。 |
+| P1 | [导演讨论](../apps/main/src/modules/director/discuss.ts)过滤失效句号后，空选区可退化为整集。编导和讨论在裁剪后仍可能超出预算。 | 任一选中 ID 失效即要求刷新。保留目标原文和作者要求，按字节复查，编导可继续分块，讨论超限则要求缩小范围。 |
+| P1 | [保存音色](../apps/main/src/modules/voices/save.ts)与清理云端候选有并发窗口。 | 在保存事务内检查正在删除和已删除的候选。延迟删除回执时禁止保存，失败后可重新操作。 |
+| P2 | [录音](../apps/main/src/modules/production/recordings.ts)把明确的建连失败也记为结果未知。进度在首段落盘前几乎不变，重连或迟到的响应还可能回退状态。 | 对建连失败和发送后断线分别验证。以实际任务事件显示阶段与原段号，终态序号重查保持一致，限制进程内保留的已完成任务数量。 |
+| P2 | 实听时难以分清旁白演法、连录安排及不同录音版本。 | 见 [S7-033 至 S7-035](bug.md#s7-033)。新增只读报告。验证修改第二段后只新增该段请求，旧混音报告保持不变。 |
+
+### 仍需关注的边界
+
+- **R1 · 依赖方向**　清理冗余转发后复扫 136 个主进程源文件，解析到 380 条运行时引用，未发现环。运行时仍通过 `agent/runtime/service.ts` 引用 `modules/settings` 的 `SettingsError`。将来独立复用 Agent 时，可在连接配置的边界统一转译配置错误。
+- **R2 · 双入口**　[旧的单段和整集 IPC](../apps/main/src/ipc/modules/episodes.ts) 仍在，`trial.ts`、`episode-produce.ts` 和 `vocal-planner.ts` 分别组装部分请求。新页面走 `planProductionJob / confirmProductionJob`。后续先核对调用者和回归用例，再逐步收敛旧入口。本轮保留现有契约。约 1800 行的 `run-manager.ts` 也应避免再接入无关业务。
+- **R3 · 预算范围**　硬限制本轮落实在单集规划与导演讨论。查书、故事档案、音色设计等任务仍需分别核对各自的预算策略。不能从 `context_meta_json` 中存在预算字段推断所有调用均被拦截。
+- **R4 · 验收范围**　离线回放能验证实际请求数量、顺序、请求体和复用，不能代表百炼线上等待时间、计费结果和旁白听感。真实音色删除需在明确授权的测试账号复验。S7-020、S7-034 保留实听验收。
+
+### 复验记录
+
+- `pnpm typecheck`、`pnpm lint`、`pnpm test` 通过。共 171 项测试，主进程 111 项、渲染进程 57 项、共享包 3 项。
+- 运行 `apps/main/tests/smoke/` 下的 `episodes.mjs`、`director.mjs`、`trial-and-sound.mjs`、`produce.mjs`、`voice-design.mjs`。覆盖准备、采纳撤销、单段、音效、混音、报告、保存失败后重试与重启恢复。音色脚本主动注入首次保存失败，验证仅重试保存。
+- `node apps/main/tests/benchmark/pipeline-benchmark.mjs` 在离线夹具下跑通编导与本地混音。

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { DirectorSoundChange, SoundCueOutput } from '@/types';
+import type { DirectorSoundChange } from '@foleystage/shared';
+import type { SoundCueOutput } from '@/types';
 
 export const SOUND_DESIGN_VERSION = 'sound-design@1.0.0';
 

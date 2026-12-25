@@ -1,4 +1,5 @@
 import type { ComputedRef, Ref } from 'vue';
+import type { SpeechCandidateCleanupResult, SpeechInput } from '@foleystage/shared';
 
 import type { SelectedAudioFile } from './audio-recorder';
 import type { SegmentedOption, SelectOption } from './ui';
@@ -292,7 +293,7 @@ export interface CreateClonedVoiceInput {
   style: string;
   /** 试镜任务及生成时的原始快照，用于保存时再次核对。 */
   jobId: string;
-  input: Extract<import('@foleystage/shared').SpeechInput, { kind: 'clone' }>;
+  input: Extract<SpeechInput, { kind: 'clone' }>;
 }
 
 /**
@@ -430,7 +431,7 @@ export interface VoiceLibraryService {
    */
   cleanupDesignCandidates?: (
     jobIds: readonly string[]
-  ) => Promise<import('@foleystage/shared').SpeechCandidateCleanupResult>;
+  ) => Promise<SpeechCandidateCleanupResult>;
 
   /**
    * 生成或解析指定音色的本地可播放试听地址

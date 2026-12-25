@@ -294,7 +294,12 @@ test('S7-032 「换一个」多候选对比、新候选失败保留上一版、�
 
   // 5. 同时传入候选 1（已保存绑定）与候选 2（未采用）调用安全清理：
   //    候选 1 必须跳过保护，候选 2 安全云端删除并记入 job_cloud_deletions，且原始核账记录保留！
-  const cleanup = await service.cleanupCandidates([c1.id, c2.id]);
+  const gate = Promise.withResolvers();
+  client.post = async (...args) => { await gate.promise; return origPost(...args); };
+  const deleting = service.cleanupCandidates([c1.id, c2.id]);
+  await assert.rejects(service.save({jobId:c2.id,input,name:'并发保存',profile:{gender:'female',age:'young',style:''}}), /正在清理/);
+  gate.resolve();
+  const cleanup = await deleting;
   assert.deepEqual(cleanup.skippedIds, [c1.id]);
   assert.deepEqual(cleanup.cleanedIds, [c2.id]);
   assert.deepEqual(cleanup.failures, []);

@@ -1,6 +1,7 @@
 import { transaction } from '@/infrastructure/database';
 import { sha, SpeechError, waveInfo } from '@/infrastructure/audio';
 import { readAudio } from '@/infrastructure/storage';
+import { isCleaningCandidate } from './cloud-delete';
 import { manifestOf, receiptOf, requestHash, saveSchema, type SpeechLedger } from './jobs';
 
 /** 只有明确保存才把候选写入全局库。更名、补风格、设分类都不会重新发声。 */
@@ -56,6 +57,7 @@ export const saveCandidate = async (ledger: SpeechLedger, raw: unknown): Promise
       return jobId;
     }
     if (!profile || !parent.remote_id) throw new SpeechError('请填写音色资料。');
+    if (isCleaningCandidate(parent.id)) throw new SpeechError('该候选正在清理，无法保存。');
     if (db.prepare('SELECT 1 FROM job_cloud_deletions WHERE job_id=?').get(parent.id))
       throw new SpeechError('该云端候选音色已被清理，请重新生成或选择其他候选。');
     const old = db.prepare('SELECT id,archived_at FROM voices WHERE job_id=?').get(parent.id);

@@ -7,12 +7,9 @@ import type {
   EpisodeScene,
   EpisodeSegment,
   EpisodeStudioDetail,
-  SegmentHeadView,
-  StudioIssueGroup,
-  UseEpisodeStudioReturn,
-  VoiceActorOption,
   WorkCharacterSummary,
-} from '@/types';
+} from '@foleystage/shared';
+import type { SegmentHeadView, StudioIssueGroup, UseEpisodeStudioReturn, VoiceActorOption } from '@/types';
 
 const ISSUE_LABELS: Record<EpisodeIssueKind, string> = {
   speaker: '说话人待确认',

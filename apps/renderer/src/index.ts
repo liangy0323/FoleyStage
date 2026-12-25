@@ -4,7 +4,7 @@ import App from './App.vue';
 import { router } from './router';
 import { applyDevFixtureScenario } from './services';
 import { useAppStore, useAssetLibraryStore, useSettingsStore, useVoiceLibraryStore, useWorkbenchStore } from './stores';
-import type { DevFixtureScenario, SettingsTabId } from './types';
+import type { DevFixtureScenario, SettingsTabId } from '@/types';
 
 const app = createApp(App);
 const pinia = createPinia();

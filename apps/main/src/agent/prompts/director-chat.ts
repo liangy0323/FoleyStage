@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { DirectorChatPromptInput, DirectorOutput, PromptSpec } from '@/types';
 import { directorSoundChangeSchema } from './sound-design';
-import { extractJsonObject } from './types';
+import { extractJsonObject } from './extract-json-object';
 
 export const DIRECTOR_CHAT_PROMPT_VERSION = 'director-chat@1.0.0';
 

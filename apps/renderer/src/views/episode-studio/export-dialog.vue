@@ -128,8 +128,8 @@ import type {
   EpisodeLoudnessLufs,
   EpisodeStudioDetail,
   ExportMixResult,
-  SegmentedOption,
-} from '@/types';
+} from '@foleystage/shared';
+import type { SegmentedOption } from '@/types';
 import { formatAudioDuration, formatFileSize } from '@/utils';
 
 interface Props {

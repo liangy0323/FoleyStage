@@ -1,7 +1,5 @@
 import type { RgbColor, RibbonLayer, SilkWaveMode } from '@/types';
 
-export type { SilkWaveMode } from '@/types';
-
 const RIBBON_LAYERS: readonly RibbonLayer[] = [
   {
     freq1: 2.1,

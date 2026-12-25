@@ -3,12 +3,12 @@ import type { AgentUsage, ExtractCastCandidate, ExtractCastInput, ExtractCastRes
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { buildCastExtractContext, readBookContext } from '@/agent/context';
+import { castOutputSchema, extractJsonObject } from '@/agent/prompts';
 import { taskStatus } from '@/infrastructure/jobs';
 import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
 import { RESERVED_NARRATOR_NAME } from '@/modules/works/shared';
 import type { ChatConnection, WorkerLike } from '@/types';
-import { castOutputSchema, extractJsonPayload } from './prepare-helpers';
 import { emptyUsage, reasonMessage, reviewNoise, runWorkerJsonCall } from './worker-call';
 
 const idSchema = z.string().trim().min(1).max(160);
@@ -128,7 +128,7 @@ export const extractCastCandidates = async (
       return { ok: false, code, message: reasonMessage(outcome.code) };
     }
 
-    const rawJson = extractJsonPayload(outcome.text);
+    const rawJson = extractJsonObject(outcome.text);
     const validated = castOutputSchema.safeParse(rawJson);
     if (!validated.success) {
       return { ok: false, code: 'INVALID_OUTPUT', message: '角色识别结果格式异常，请重试或手动添加角色。' };

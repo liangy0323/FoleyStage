@@ -1,4 +1,4 @@
-import type { SpeechVoiceAge, SpeechVoiceGender, VoicePromptConflict } from './types/modules/speech';
+import type { SpeechVoiceAge, SpeechVoiceGender, VoicePromptConflict } from './types';
 
 const MAX_VOICE_PROMPT_CHARS = 500;
 

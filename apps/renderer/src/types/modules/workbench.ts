@@ -1,5 +1,6 @@
 import type { ComputedRef, Ref } from 'vue';
 import type { RouteLocationRaw } from 'vue-router';
+import type { WorkDefaultMode, WorkOrigin } from '@foleystage/shared';
 
 /**
  * 侧栏一级导航路由标识：home 工作台，dramas 有声剧，voice-design 音色设计，assets 素材
@@ -143,12 +144,12 @@ export interface WorkbenchDramaSummary {
   /**
    * 作品来源标识
    */
-  origin?: import('@foleystage/shared').WorkOrigin;
+  origin?: WorkOrigin;
 
   /**
    * 默认制作方式
    */
-  defaultMode?: import('@foleystage/shared').WorkDefaultMode;
+  defaultMode?: WorkDefaultMode;
 
   /**
    * 自定义封面地址，缺省时按作品标识映射固定默认封面

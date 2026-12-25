@@ -39,7 +39,8 @@
 import { useVoiceLibraryStore } from '@/stores';
 import VoiceDesignDialog from '@/components/business/voice-design-dialog/index.vue';
 import VoicePickerDialog from '@/components/business/voice-picker-dialog/index.vue';
-import type { VoiceActorOption, WorkCharacterSummary } from '@/types';
+import type { WorkCharacterSummary } from '@foleystage/shared';
+import type { VoiceActorOption } from '@/types';
 
 /**
  * 角色选声与设计音色弹窗容器入参

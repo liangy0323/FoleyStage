@@ -2,7 +2,6 @@ import { toast } from '@/composables';
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
 import { useAppStore, useWorkbenchStore } from '@/stores';
 import type {
-  AiPromptSendOptions,
   DirectorDiscussProgress,
   DirectorLineChange,
   DirectorProposal,
@@ -10,8 +9,8 @@ import type {
   EpisodeLine,
   EpisodeSegment,
   EpisodeStudioDetail,
-  UseEpisodeStudioReturn,
-} from '@/types';
+} from '@foleystage/shared';
+import type { AiPromptSendOptions, UseEpisodeStudioReturn } from '@/types';
 
 const createOperationId = (): string =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

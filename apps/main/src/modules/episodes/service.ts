@@ -42,6 +42,7 @@ import {
   updateEpisodeLine,
   updateEpisodeSegmentSound,
 } from './mutations';
+import { buildDirectorReport } from './director-report';
 import { precheckEpisodeGenerate } from './precheck';
 import { insertPublishedScriptInTx, readEpisodeDetailInternal, readScriptSnapshotByRev } from './snapshot';
 
@@ -138,6 +139,7 @@ export const createEpisodesService = (
     subscribeProductionJobEvents: (listener: (event: ProductionJobEvent) => void): (() => void) =>
       production.subscribeProductionJobEvents(listener),
     recover: (input) => production.recover(input),
+    readDirectorReport: async (input) => buildDirectorReport(db, input),
     readMixAudio: (rawInput: ReadMixAudioInput): Promise<Uint8Array> => production.readMixAudio(rawInput),
     exportMix: (rawInput: ExportMixInput): Promise<ExportMixResult> => exportEpisodeMix(db, rawInput, readDetail),
   };

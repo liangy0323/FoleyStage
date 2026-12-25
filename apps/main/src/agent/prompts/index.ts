@@ -10,7 +10,7 @@ import { buildEpisodePlanSystemPrompt, episodePlanPromptSpec, episodePlanPromptV
 import { manuscriptCleanPromptSpec } from './manuscript-clean';
 import { voiceDesignPromptSpec } from './voice-design';
 
-export * from './types';
+export * from './extract-json-object';
 export * from './performance-guide';
 export * from './sound-design';
 export * from './manuscript-clean';

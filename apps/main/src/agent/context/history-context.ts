@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { trimTextAtSemanticBoundary } from './episode-context';
 import type { ConversationHistoryEntry } from '@/types';
 
 /**
@@ -39,5 +40,5 @@ export const compactConversationHistory = (
 ): ConversationHistoryEntry[] =>
   messages.slice(-maxTurns).map((msg) => ({
     speaker: msg.speaker,
-    body: msg.body.length > maxCharsPerTurn ? msg.body.slice(0, maxCharsPerTurn) : msg.body,
+    body: trimTextAtSemanticBoundary(msg.body, maxCharsPerTurn),
   }));

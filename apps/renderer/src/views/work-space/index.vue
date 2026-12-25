@@ -220,13 +220,11 @@ import type {
   BookPlanPart,
   DraftCastCharacter,
   EpisodeStatus,
-  SectionLoadStatus,
-  SegmentedOption,
-  SelectOption,
   WorkBookManuscript,
   WorkDetail,
   WorkEpisodeSummary,
-} from '@/types';
+} from '@foleystage/shared';
+import type { SectionLoadStatus, SegmentedOption, SelectOption } from '@/types';
 import { collectBookRoleExcerpts, formatDramaDuration, formatEpisodeFullTitle } from '@/utils';
 
 import DramaHero from './components/drama-hero/index.vue';

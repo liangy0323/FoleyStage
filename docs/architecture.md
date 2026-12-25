@@ -11,7 +11,7 @@
 ```text
 FoleyStage/
 ├── packages/
-│   ├── shared/                           跨进程共享类型、常量、IPC 通道契约（103 条唯一通道）、纯校验工具
+│   ├── shared/                           跨进程共享类型、常量、IPC 通道契约（104 条唯一通道）、纯校验工具
 │   │   └── src/
 │   │       ├── constants/modules/ipc.ts  唯一 IPC 通道定义
 │   │       ├── types/modules/            跨进程命令、结果、事件与错误类型
@@ -92,7 +92,7 @@ FoleyStage/
 
 ## 3. 模块单向依赖方向
 
-全主进程 137 个 `.ts` 文件保持严格有向无环图（运行期循环依赖数为 **0**）：
+主进程运行时依赖图未发现循环。各模块的主要依赖方向如下。
 
 ```mermaid
 flowchart TD
@@ -104,9 +104,11 @@ flowchart TD
   AgentRT --> AgentCtx
   AgentRT --> AgentProv["agent/providers & guards & tools"]
   AgentRT --> Infra
+  AgentRT --> Settings["modules/settings · SettingsError"]
   AgentCtx --> AgentPrompts["agent/prompts"]
 ```
 
+- 应用私有类型由 `src/types/modules/` 声明，业务代码从 `@/types` 导入。跨进程类型直接从 `@foleystage/shared` 导入。业务模块只导出本域能力，避免转发这些类型。
 - `infrastructure/*` 位于最底层，不依赖任何 `modules/*` 或 `agent/*`。
 - `agent/prompts` 与 `agent/context` 仅依赖 `@foleystage/shared`、`@/types` 与 `node:sqlite`，不反向依赖 `modules/director`、`modules/episodes` 或 `modules/production`。
 - `modules/director` 与 `modules/production` 通过依赖注入（`readDetail`、`readSnapshot`、`publishScript`、`attachSoundCue`）由 `modules/episodes/service.ts` 组合，彼此之间零直接耦合。
@@ -119,7 +121,7 @@ flowchart TD
 | 进程 | 职责 | 严格禁止事项 |
 | --- | --- | --- |
 | **Renderer（沙箱化渲染进程）** | 页面交互、表单校验提示、流式进度展示、音频回放与用户显式授权确认 | 禁止持有 API Key、禁止直接联网调用厂商、禁止前端编排多步计费制作流程、禁止页面卸载时强停已确认的后台制作任务 |
-| **Preload（桥接层）** | 通过 `contextBridge` 仅暴露 `packages/shared` 声明的 103 条受控通道与事件订阅包装 | 禁止暴露 Node.js 原生模块或任意 IPC 通道 |
+| **Preload（桥接层）** | 通过 `contextBridge` 仅暴露 `packages/shared` 声明的 104 条受控通道与事件订阅包装 | 禁止暴露 Node.js 原生模块或任意 IPC 通道 |
 | **Main（主进程）** | 唯一 SQLite 写入口、密钥系统级加解密、资产目录管理、所有计费范围与授权核验、后台制作流水线与任务状态广播 | 禁止把明文密钥、签名下载链接或完整原稿写入诊断日志 |
 | **Agent UtilityProcess（独立工作进程）** | 懒启动执行单轮 Vercel AI SDK Core `streamText` 流式模型请求，按白名单向上回传 `thinking / delta / read / receipt / complete / error` 事件 | 无本地数据库写入权与磁盘写权限；工具读取必须发 `read` 请求经主进程校验作用域与页码 |
 
@@ -149,6 +151,7 @@ flowchart TD
   - `history-context.ts`：读取近期有效对话并排除失败/未完成提问轮次。
 - **确定性预算裁剪（`context-builder.ts`）**：
   - 优先级严格固定：用户要求与硬约束 → 目标原文/选区台词 → 出场角色与跨块衔接 → 故事档案摘要与演播记忆 → 本地素材与历史对话。
+  - 单集导演规划在发送前按 UTF-8 字节数核对预算。逐级精简可选资料后仍超限，则细分当前分块或暂停。导演讨论先校验全部选区 ID，保留作者要求和目标台词，无法容纳时提示缩小选区。其他任务的预算字段仅代表组装目标，不能一概视为发送上限。
   - 每次组装同步产出脱敏 `ContextMeta`（记录来源版本号 `bookRev/sourceRev/scriptRev`、`rawBytes`、`finalBytes`、`budgetBytes`、`trimmedSections` 与 `sectionBytes`），绝不写入小说全文、API Key 或参考干声数据。
 
 ---
@@ -163,8 +166,8 @@ flowchart TD
 | `book-outline.ts` | `research` / `story` / `discussion` | `book-outline.{research,story,discussion}@1.0.0` | 公开书目核验整理、故事档案编剧修订、大纲只读工具讨论 |
 | `character-extract.ts` | `cast` | `character-extract@1.0.0` | 提取出场角色与独立旁白声线建议（未知性别/年龄填 `null`） |
 | `voice-design.ts` | `voice_prompt` | `voice-design@1.0.0` | 生成 500 字内可听辨声线描述，不写人物小传 |
-| `episode-plan.ts` | `prepare` | `episode-plan@2.0.0:{full,indexed_script}` | 显式区分完整规划与署名剧本行号短协议，字段顺序变动不影响路由 |
-| `performance-guide.ts` | 共享规范 | `performance-guide@1.0.0` | 演播指导核心规则与空泛指导校验器（`isWeakDirection`） |
+| `episode-plan.ts` | `prepare` | `episode-plan@2.1.0:{full,indexed_script}` | 显式区分完整规划与署名剧本行号短协议，字段顺序变动不影响路由 |
+| `performance-guide.ts` | 共享规范 | `performance-guide@1.1.0` | 演播指导核心规则与空泛指导校验器（`isWeakDirection`） |
 | `sound-design.ts` | 共享规范 | `sound-design@1.0.0` | 声音安排规则、`soundCueOutputSchema`、锚点与素材 ID 校验 |
 | `director-chat.ts` | `director` | `director-chat@1.0.0` | 严格区分 `discuss` 讨论与 `propose` 局部演法/独立声音提案 |
 
@@ -174,7 +177,7 @@ flowchart TD
 
 主进程由两层协同管理后台任务：
 
-1. **进程内任务注册表（`infrastructure/jobs/registry.ts`）**：管理活跃任务句柄、按单调递增 `seq` 广播状态变更、按 `ownerKey` 查询与取消任务。
+1. **进程内任务注册表（`infrastructure/jobs/job-registry.ts`）**：管理活跃任务句柄、按单调递增 `seq` 广播状态变更、按 `ownerKey` 查询与取消任务。
 2. **SQLite 持久化状态机（`production_runs`、`production_run_effects`、`generation_jobs`、`quotes`、`requests`、`ai_runs`）**：
    - `production_runs` 通过部分唯一索引 `production_runs_active` 强制同一单集同时只允许一条处于 `running_sfx | verifying_scope | running_speech | mixing` 的活跃制作任务。
    - 页面卸载（`onBeforeUnmount`）仅退订前端事件监听器，**绝不中止后台已确认的制作任务**；用户切回页面时通过 `getActiveProductionJob(workId, episodeId)` 获取快照并依据单调 `seq` 续接事件流。
@@ -197,9 +200,15 @@ flowchart LR
   Speech --> Mix["6. 48kHz 离线混音与落盘<br/>(mixing -> succeeded)"]
 ```
 
-- **参考音槽位精确映射**：`compileNextSegmentPrompt` 优先按稳定 `characterId` 绑定 `@voice1..3`（消除同名角色或演播指导中提及他人称呼引起的串声），单段严格受 3 种参考音色与 120 秒上限校验约束。
+- **参考音槽位精确映射**：`compileNextSegmentPrompt` 优先按稳定 `characterId` 绑定 `@voice1..3`（避免同名角色导致的错误映射，实际串声仍须听验），单段严格受 3 种参考音色与 120 秒上限校验约束。
 - **范围指纹解耦**：`computeVocalScopeHash` 与 `computeApprovedScopeHash` 将「授权音效挂接引起的预期 `script_rev` 推进」与「外部修改角色音色/台词/拆段」彻底分离；前者自动无缝进入配音无需二次弹窗，后者立即暂停在 `scope_changed`。
 - **费用与复用铁律**：已有可用录音（`compatible_takes` 且角色绑定未变）自动复用；已生成音效自动入库并跨段/整集复用；回执已到但下载中断（`received`）恢复时仅发起 `GET` 下载续传；`unknown` 态阻断自动重发。
+
+### 制作进度和导演报告
+
+- `production/run-manager.ts` 按确认时间计算总耗时。人声阶段附带原段号、句号范围、角色、台词摘要、本段起点与真实下载量。只有完成校验和保存才增加本次新录计数。重连先取活跃任务，以事件序号排除迟到的响应。
+- `episodes/director-report.ts` 通过只读通道 `episodes:director-report` 按需整理 Markdown。当前稿使用所选录音，历史混音按 `mix_items` 取实际请求。导演稿的 `context_json` 关联准备任务与已采纳调整，编译快照记录新请求的 seed。旧记录缺失时显示未记录。
+- 报告将随段声音、独立混音安排和人声请求分开。原稿来自本地稿件的 UTF-16 偏移。报告包含原文，导出前提示核对。无需调用模型或新增数据表。
 
 ---
 

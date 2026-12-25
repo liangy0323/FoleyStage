@@ -188,6 +188,7 @@ export const createTrialActions = (
       lines: segLines.map((line) => ({
         characterId: line.characterId!,
         characterName: charById.get(line.characterId!)!.name,
+        manualDirection: line.manualFields.includes('direction'),
         direction: actingDirection(detail, line, line === segLines.at(-1)),
         body: line.body,
       })),

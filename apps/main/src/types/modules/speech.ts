@@ -9,7 +9,12 @@ export interface SpeechTransport {
     body: unknown,
     signal: AbortSignal
   ) => Promise<{ status: number; body: unknown }>;
-  download: (url: string, proxy: string | null, signal: AbortSignal) => Promise<Buffer>;
+  download: (
+    url: string,
+    proxy: string | null,
+    signal: AbortSignal,
+    onBytes?: (bytes: number) => void
+  ) => Promise<Buffer>;
 }
 export interface SpeechRow {
   id: string;

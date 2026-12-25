@@ -38,7 +38,7 @@ import type {
 } from '@/types';
 import { buildEffectSpeechInput, planScopedEffects } from './effect-planner';
 import { renderAndCommitMix } from './mix-commit';
-import { executeSendingRequest } from './recordings';
+import { executeSendingRequest, recordingSeed } from './recordings';
 import { recoverProductionItem } from './recovery';
 import { hashJson, idSchema } from './schemas';
 import { computeApprovedScopeHash } from './scope-hash';
@@ -163,7 +163,7 @@ export const readProductionRunSnapshotFromDb = (db: DatabaseSync, runId: string)
   const row = db
     .prepare(
       `SELECT id, work_id, episode_id, scope, segment_id, mode, base_script_rev, current_script_rev,
-              manifest_json, quote_id, state, reason_code, error_message, created_at, updated_at, finished_at
+              manifest_json, quote_id, state, reason_code, error_message, created_at, approved_at, updated_at, finished_at
        FROM production_runs WHERE id = ?`
     )
     .get(runId);
@@ -198,8 +198,10 @@ export const readProductionRunSnapshotFromDb = (db: DatabaseSync, runId: string)
   const mixRow =
     state === 'succeeded' && String(row.scope) === 'episode'
       ? db
-          .prepare('SELECT rev FROM mixes WHERE work_id = ? AND episode_id = ? AND script_rev = ? ORDER BY rev DESC LIMIT 1')
-          .get(String(row.work_id), String(row.episode_id), Number(row.current_script_rev))
+          .prepare(
+            'SELECT rev FROM mixes WHERE work_id = ? AND episode_id = ? AND script_rev = ? AND created_at <= ? ORDER BY rev DESC LIMIT 1'
+          )
+          .get(String(row.work_id), String(row.episode_id), Number(row.current_script_rev), row.finished_at)
       : undefined;
 
   const failedEffect = effects.find((item) => item.state === 'failed' || item.state === 'unknown' || item.state === 'received');
@@ -213,7 +215,8 @@ export const readProductionRunSnapshotFromDb = (db: DatabaseSync, runId: string)
     mode,
     state,
     stopping: false,
-    seq: 1,
+    // 活跃事件使用进程内递增序号。终态以同一个落库时间封口，重查任务时序号不会退回 1。
+    seq: row.finished_at === null ? 1 : Number(row.finished_at),
     baseScriptRev: Number(row.base_script_rev),
     currentScriptRev: Number(row.current_script_rev),
     stepIndex: stepIndexForState(mode, state),
@@ -234,6 +237,7 @@ export const readProductionRunSnapshotFromDb = (db: DatabaseSync, runId: string)
     reusedCount: manifest.reusedSegmentCount,
     effects,
     createdAtMs: Number(row.created_at),
+    startedAtMs: row.approved_at === null ? undefined : Number(row.approved_at),
     updatedAtMs: Number(row.updated_at),
     finishedAtMs: row.finished_at === null ? null : Number(row.finished_at),
   };
@@ -337,6 +341,7 @@ export const createProductionRunManager = (
 
   const cloneSnapshot = (snapshot: ProductionJobSnapshot): ProductionJobSnapshot => ({
     ...snapshot,
+    recording: snapshot.recording && { ...snapshot.recording, characters: [...snapshot.recording.characters] },
     effects: snapshot.effects.map((item) => ({ ...item, cueIds: [...item.cueIds] })),
   });
 
@@ -475,12 +480,13 @@ export const createProductionRunManager = (
       reusedCount?: number;
       detail?: EpisodeStudioDetail | null;
     }): Promise<{ status: 'completed' | 'killed' | 'failed'; detail?: string }> => {
-      const finishedAt = updateRunStateInDb(runId, {
+      const finishedAt = Date.now();
+      updateRunStateInDb(runId, {
         state: params.state,
         currentScriptRev: entry.snapshot.currentScriptRev,
         reasonCode: params.reasonCode ?? null,
         errorMessage: params.errorMessage ?? null,
-        finishedAt: Date.now(),
+        finishedAt,
       });
       const detail =
         params.detail !== undefined
@@ -499,7 +505,7 @@ export const createProductionRunManager = (
         recordedCount: params.recordedCount ?? entry.snapshot.recordedCount,
         reusedCount: params.reusedCount ?? entry.snapshot.reusedCount,
         message: params.message ?? defaultMessageForState(params.state, params.errorMessage ?? null),
-        seq: entry.snapshot.seq + 1,
+        seq: finishedAt,
         updatedAtMs: finishedAt,
         finishedAtMs: finishedAt,
       };
@@ -852,6 +858,14 @@ export const createProductionRunManager = (
           });
         }
 
+        if (speechConfig.workspaceId !== manifest.workspaceId) {
+          return await settleRun({
+            state: 'scope_changed',
+            reasonCode: 'WORKSPACE_CHANGED',
+            errorMessage: '语音服务业务空间已变更，请重新确认后再配音。',
+          });
+        }
+        pushProgress({ message: '正在准备并校验参考干声…' });
         // 先在内存中校验并读取全部参考干声 SHA-256，校验失败不建报价不扣费
         const root = rootOf(db);
         const refDataUrlCache = new Map<string, string>();
@@ -953,7 +967,7 @@ export const createProductionRunManager = (
                 job.inputHash,
                 job.segmentId,
                 job.sceneSound,
-                JSON.stringify(job.compiledInput)
+                JSON.stringify({ ...job.compiledInput, seed: recordingSeed(requestId) })
               );
               for (const ref of job.refs) {
                 insRef.run(requestId, ref.slot, ref.refId, ref.voiceId, ref.voiceVersion, ref.assetId, ref.sha256);
@@ -1038,8 +1052,9 @@ export const createProductionRunManager = (
             audio_data: refDataUrlCache.get(`${ref.assetId}:${ref.sha256}`)!,
           }));
 
+          const segmentStart = Date.now();
           const outcome = await executeSendingRequest(db, deps.transport, deps.activeControllers, deps.codec, {
-            onProgress: (label) =>
+            onProgress: (label, stage, downloadedBytes) =>
               pushProgress({
                 state: 'running_speech',
                 stepIndex: 1,
@@ -1047,7 +1062,17 @@ export const createProductionRunManager = (
                 totalSegments,
                 doneLines,
                 activeTaskId: requestId,
-                message: scope === 'trial' ? label : `第 ${i + 1} / ${totalSegments} 段 · ${label}`,
+                recording: {
+                  segmentNumber: job.segmentNumber,
+                  firstPosition: job.firstPosition,
+                  lastPosition: job.lastPosition,
+                  characters: job.characterNames,
+                  excerpt: [...job.compiledInput.lines[0].body].slice(0, 48).join(''),
+                  startedAtMs: segmentStart,
+                  stage,
+                  downloadedBytes,
+                },
+                message: label,
               }),
             workId,
             episodeId,
@@ -1067,7 +1092,7 @@ export const createProductionRunManager = (
               state: 'failed',
               reasonCode: outcome.code,
               recordedCount: doneSegments,
-              errorMessage: `${partialPrefix}${outcome.message}`,
+              errorMessage: `${partialPrefix}第 ${job.segmentNumber} 段（第 ${job.firstPosition}–${job.lastPosition} 句）${outcome.message}`,
             });
           }
 
@@ -1079,6 +1104,9 @@ export const createProductionRunManager = (
             doneSegments,
             totalSegments,
             doneLines,
+            recording: undefined,
+            activeTaskId: null,
+            message: `已保存第 ${job.segmentNumber} 段`,
             recordedCount: doneSegments,
           });
         }
@@ -1392,7 +1420,7 @@ export const createProductionRunManager = (
       const row = db
         .prepare(
           `SELECT id, scope, segment_id, mode, workspace_id, base_script_rev, current_script_rev,
-                  manifest_json, state, expires_at, created_at
+                  manifest_json, approved_scope_hash, state, expires_at, created_at
            FROM production_runs WHERE id = ? AND work_id = ? AND episode_id = ?`
         )
         .get(jobId, workId, episodeId);
@@ -1454,6 +1482,18 @@ export const createProductionRunManager = (
         }
         if (speechConfig.workspaceId !== String(row.workspace_id)) {
           return { ok: false, code: 'WORKSPACE_CHANGED', message: '百炼业务空间已切换，请重新核对制作范围。' };
+        }
+      }
+
+      // 换绑音色不会推进剧本版本。先用当前角色重新核对授权范围，避免先为失效计划生成音效。
+      if (newEffectCount > 0) {
+        const current = await planVocalScope(db, settings, detail, {
+          scope: manifest.scope,
+          segmentId: manifest.segmentId,
+          forceRerecord: manifest.forceRerecord,
+        });
+        if (!current.ok || computeApprovedScopeHash(current.vocalScopeHash, effects) !== row.approved_scope_hash) {
+          return { ok: false, code: 'STALE', message: '配音或音效范围已变更，请重新核对后再开始制作。' };
         }
       }
 
@@ -1521,6 +1561,7 @@ export const createProductionRunManager = (
         reusedCount: manifest.reusedSegmentCount,
         effects,
         createdAtMs: Number(row.created_at),
+        startedAtMs: approvedAt,
         updatedAtMs: approvedAt,
         finishedAtMs: null,
       };
@@ -1614,11 +1655,30 @@ export const createProductionRunManager = (
         ? readProductionRunSnapshotFromDb(db, jobId)
         : readLatestResumableProductionRun(db, workId, episodeId);
 
+      if (
+        jobId &&
+        (!targetRun ||
+          targetRun.workId !== workId ||
+          targetRun.episodeId !== episodeId ||
+          !RESUMABLE_RUN_STATES.has(targetRun.state))
+      ) {
+        throw new WorkError('该任务不属于当前单集或已不可恢复，请刷新后重试。');
+      }
+
       // 1. 优先免费续传所有已收到云端回执但尚未落盘的人声录音与音效（零新计费请求）
       let recoveredCount = 0;
       let latestDetail = initialDetail;
 
-      const downloadableSpeech = (latestDetail.recovery ?? []).filter((item) => item.downloadable);
+      const downloadableSpeech = (latestDetail.recovery ?? []).filter(
+        (item) =>
+          item.downloadable &&
+          (!targetRun ||
+            db
+              .prepare(
+                'SELECT 1 FROM production_runs p JOIN requests r ON r.quote_id = p.quote_id WHERE p.id = ? AND r.id = ?'
+              )
+              .get(targetRun.jobId, item.requestId))
+      );
       for (const item of downloadableSpeech) {
         try {
           latestDetail = await recoverProductionItem(
@@ -1645,12 +1705,17 @@ export const createProductionRunManager = (
         let currentScriptRev = latestDetail.episode.scriptRev!;
         for (const eff of receivedEffects) {
           try {
+            const eligible = latestDetail.soundCues.filter((cue) => {
+              if (!eff.cueIds.includes(cue.id) || cue.decision !== 'pending' || !cue.autoGenerate || cue.kind === 'bgm')
+                return false;
+              const expected = buildEffectSpeechInput(cue);
+              return expected.prompt === eff.prompt && expected.seconds === eff.seconds;
+            });
+            if (!eligible.length) continue;
             const recovered = await deps.speech.recover(eff.generationJobId!);
             if (recovered.state !== 'ready' || !recovered.hasAudio) continue;
-            const firstCue = latestDetail.soundCues.find((c) => c.id === eff.cueIds[0]);
-            const input = firstCue
-              ? buildEffectSpeechInput(firstCue)
-              : { kind: 'sfx' as const, prompt: eff.prompt, seconds: eff.seconds };
+            const firstCue = eligible[0];
+            const input = buildEffectSpeechInput(firstCue);
             const category = firstCue?.kind === 'ambience' ? '环境' : '其他';
             const libraryItemId = await deps.speech.save({
               jobId: recovered.id,
@@ -1658,9 +1723,7 @@ export const createProductionRunManager = (
               name: [...input.prompt].slice(0, 100).join(''),
               effect: { category, keywords: [category], loop: firstCue?.playMode === 'loop' },
             });
-            for (const cueId of eff.cueIds) {
-              const cue = latestDetail.soundCues.find((c) => c.id === cueId);
-              if (!cue || cue.decision === 'matched') continue;
+            for (const cue of eligible) {
               const attached = await deps.attachSoundCue({
                 workId,
                 episodeId,

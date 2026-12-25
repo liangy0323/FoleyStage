@@ -7,7 +7,7 @@ import type {
   StoryOutlinePromptOutput,
   WorkDiscussionPromptInput,
 } from '@/types';
-import { extractJsonObject } from './types';
+import { extractJsonObject } from './extract-json-object';
 
 export const BOOK_RESEARCH_PROMPT_VERSION = 'book-outline.research@1.0.0';
 export const STORY_OUTLINE_PROMPT_VERSION = 'book-outline.story@1.0.0';

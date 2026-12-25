@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { EpisodeMixSummary, SegmentRecordingSummary } from '@foleystage/shared';
+import type { EpisodeMixSummary, SegmentRecordingSummary, ProductionJobSnapshot } from '@foleystage/shared';
 import { normalizeQwenWav, waveInfo } from '@/infrastructure/audio';
 import { formatLocalDateKey, transaction } from '@/infrastructure/database';
 import { taskStatus } from '@/infrastructure/jobs';
 import { storeAudio } from '@/infrastructure/storage';
-import { NEXT, parseReply } from '@/modules/voices/qwen';
+import { isPreConnectNetworkError, NEXT, parseReply } from '@/modules/voices/qwen';
 import { rootOf } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
+
+/** 与实际下发使用同一规则，新任务持久化 seed 供导演报告核对。 */
+export const recordingSeed = (requestId: string): number =>
+  createHash('sha256').update(requestId).digest().readUInt32BE(0) >>> 1;
 
 /**
  * 查询当前单集已发布剧本各连录段最新可用的兼容录音（同时核验当前角色绑定音色未被替换或解绑）。
@@ -205,7 +209,11 @@ export const executeSendingRequest = async (
   activeControllers: Map<string, AbortController>,
   codec: SecretCodec | undefined,
   params: {
-    onProgress?: (label: string) => void;
+    onProgress?: (
+      label: string,
+      stage: NonNullable<ProductionJobSnapshot['recording']>['stage'],
+      downloadedBytes?: number
+    ) => void;
     workId: string;
     episodeId: string;
     scriptRev: number;
@@ -241,14 +249,15 @@ export const executeSendingRequest = async (
   const activeKey = `${workId}:${episodeId}:${requestId}`;
   activeControllers.set(activeKey, ctrl);
   let providerRequestId: string | null = null;
+  let replyReceived = false;
 
   try {
     const notify = params.onProgress ?? taskStatus;
-    notify('正在合成配音');
+    notify('正在提交配音请求', 'submitting');
     const requestBody = {
       model: NEXT,
       input: {
-        seed: createHash('sha256').update(requestId).digest().readUInt32BE(0) >>> 1,
+        seed: recordingSeed(requestId),
         text_prompt: compiled.textPrompt,
         references: referencesPayload,
         format: compiled.format,
@@ -257,13 +266,16 @@ export const executeSendingRequest = async (
       },
     };
 
-    const rawReply = await transport.post(
+    const pendingReply = transport.post(
       speechConfig,
       'SpeechSynthesizer',
       requestBody,
       AbortSignal.any([ctrl.signal, AbortSignal.timeout(180_000)])
     );
 
+    notify('正在等待千问返回本段音频', 'waiting');
+    const rawReply = await pendingReply;
+    replyReceived = true;
     const parsedReply = parseReply('audition', rawReply.status, rawReply.body);
     providerRequestId = parsedReply.requestId;
 
@@ -311,11 +323,18 @@ export const executeSendingRequest = async (
 
     let rawAudio: Buffer;
     try {
-      notify('正在下载录音');
+      notify('正在下载录音', 'downloading');
+      let lastUpdate = 0;
       rawAudio = await transport.download(
         parsedReply.url!,
         speechConfig.proxyUrl,
-        AbortSignal.any([ctrl.signal, AbortSignal.timeout(120_000)])
+        AbortSignal.any([ctrl.signal, AbortSignal.timeout(120_000)]),
+        (bytes) => {
+          const now = Date.now();
+          if (now - lastUpdate < 300) return;
+          lastUpdate = now;
+          notify('正在下载录音', 'downloading', bytes);
+        }
       );
     } catch {
       return {
@@ -327,7 +346,7 @@ export const executeSendingRequest = async (
       };
     }
 
-    notify('正在校验并保存录音');
+    notify('正在校验并保存录音', 'saving', rawAudio.length);
     const recording = await persistRecording(
       db,
       workId,
@@ -340,8 +359,20 @@ export const executeSendingRequest = async (
       parsedReply.usage.duration
     );
     return { ok: true, recording, providerRequestId };
-  } catch {
+  } catch (error) {
     const latest = db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId);
+    if (latest?.state === 'sending' && !replyReceived && !ctrl.signal.aborted && isPreConnectNetworkError(error)) {
+      db.prepare(
+        "UPDATE requests SET state = 'failed', remote_receipt = 'CONNECT_FAILED' WHERE id = ? AND state = 'sending'"
+      ).run(requestId);
+      return {
+        ok: false,
+        state: 'failed',
+        code: 'CONNECT_FAILED',
+        message: '未能连接百炼，请检查网络或代理设置后重新确认制作。',
+        providerRequestId,
+      };
+    }
     if (latest?.state === 'received') {
       return {
         ok: false,

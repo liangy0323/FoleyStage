@@ -108,7 +108,7 @@ import DramaActions from '@/components/business/drama-actions/index.vue';
 import { toast } from '@/composables';
 import { extractWorkErrorMessage } from '@/services';
 import { useWorkbenchStore } from '@/stores';
-import type { WorkDetail } from '@/types';
+import type { WorkDetail } from '@foleystage/shared';
 import { formatWorkTime, projectAvatar } from '@/utils';
 
 /**

@@ -152,7 +152,8 @@ import VoiceDialogs from '@/components/business/role-card/voice-dialogs.vue';
 import { confirmDialog, toast, useCoverImage } from '@/composables';
 import { extractWorkErrorMessage } from '@/services';
 import { useVoiceLibraryStore, useWorkbenchStore } from '@/stores';
-import type { CharacterDraft, SegmentedOption, VoiceActorOption, WorkCharacterSummary, WorkDetail } from '@/types';
+import type { WorkCharacterSummary, WorkDetail } from '@foleystage/shared';
+import type { CharacterDraft, SegmentedOption, VoiceActorOption } from '@/types';
 import { encodeSquareCoverPng, projectAvatar, rolePortraits } from '@/utils';
 
 /**

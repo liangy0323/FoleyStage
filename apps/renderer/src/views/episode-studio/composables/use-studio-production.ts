@@ -2,7 +2,6 @@ import { confirmDialog, toast } from '@/composables';
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
 import { useAssetLibraryStore, useWorkbenchStore } from '@/stores';
 import type {
-  AudioPlayerController,
   DirectorProposal,
   EpisodeMixSummary,
   EpisodeSegment,
@@ -13,6 +12,9 @@ import type {
   PlanSegmentTrialResult,
   ProductionJobEvent,
   ProductionJobSnapshot,
+} from '@foleystage/shared';
+import type {
+  AudioPlayerController,
   SegmentHeadView,
   StudioProduceProgressState,
   StudioProduceState,
@@ -393,6 +395,9 @@ export const useStudioProduction = (deps: {
       produceState.value = null;
       produceProgress.value = {
         jobId: snapshot.jobId,
+        startedAtMs: snapshot.startedAtMs,
+        recording: snapshot.recording,
+        generatingEffects: snapshot.state === 'running_sfx',
         mode: snapshot.mode === 'remix_only' ? 'remix_only' : 'record_and_mix',
         stepIndex: snapshot.stepIndex,
         doneSegments: snapshot.doneSegments,
@@ -911,6 +916,8 @@ export const useStudioProduction = (deps: {
         episodeId: deps.episode.value.id,
         ...(targetJobId ? { jobId: targetJobId } : {}),
       });
+      if (result.action === 'already_running' && (lastSeqByJob.get(result.snapshot.jobId) ?? 0) >= result.snapshot.seq)
+        return;
       deps.detail.value = result.detail;
       if (result.action === 'already_running') {
         lastSeqByJob.set(result.snapshot.jobId, result.snapshot.seq);
@@ -977,10 +984,14 @@ export const useStudioProduction = (deps: {
 
   const reconnectOnMount = async (): Promise<void> => {
     try {
-      const snapshot =
-        (await getEpisodesService().getActiveProductionJob(deps.work.value.id, deps.episode.value.id)) ??
-        deps.detail.value.activeProductionJob ??
-        null;
+      const snapshot = await getEpisodesService().getActiveProductionJob(deps.work.value.id, deps.episode.value.id);
+      if (
+        !snapshot &&
+        deps.detail.value.activeProductionJob &&
+        !lastSeqByJob.has(deps.detail.value.activeProductionJob.jobId)
+      ) {
+        await deps.onReload();
+      }
       if (!snapshot) return;
       const prevSeq = lastSeqByJob.get(snapshot.jobId) ?? 0;
       if (snapshot.seq <= prevSeq) return;

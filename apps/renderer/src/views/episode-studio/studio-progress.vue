@@ -72,6 +72,19 @@
       </div>
       <h2 aria-live="polite">{{ heading }}</h2>
       <p :title="props.title">{{ props.title }}</p>
+      <div v-if="recording" class="studio-progress__segment">
+        <strong>{{ range }} · {{ recording.characters.join('、') }}</strong>
+        <div class="studio-progress__excerpt" :title="recording.excerpt">{{ recording.excerpt }}</div>
+        <div class="studio-progress__phase u-tabular">
+          {{ message
+          }}<template v-if="recording.stage === 'downloading' && recording.downloadedBytes">
+            · 已下载 {{ (recording.downloadedBytes / 1024).toFixed(1) }} KB</template
+          >
+          · 本段已用 {{ segmentSeconds }} 秒
+        </div>
+        <small v-if="recording.stage === 'waiting' && segmentSeconds >= 15">千问尚未返回结果，请勿重复提交</small>
+      </div>
+      <div v-else-if="mode !== 'prepare'" class="studio-progress__phase">{{ message }}</div>
       <ol>
         <li
           v-for="(label, i) in stepLabels"
@@ -94,7 +107,7 @@
             v-if="props.mode === 'record_and_mix' && i === 1 && props.totalSegments > 0 && props.stepIndex >= 1"
             class="u-tabular"
           >
-            {{ props.doneSegments }} / {{ props.totalSegments }} 段
+            已保存 {{ props.doneSegments }} / {{ props.totalSegments }} 段
           </small>
         </li>
       </ol>
@@ -132,18 +145,20 @@
       </div>
 
       <footer>
-        <task-time v-if="mode !== 'prepare'" :pulse="message" />
+        <span v-if="mode !== 'prepare' && startedAtMs" class="u-tabular"
+          >总用时 {{ secondsSince(startedAtMs) }} 秒</span
+        >
         <span class="u-tabular">{{ props.note }}</span>
         <span v-if="props.mode === 'prepare' && props.totalChunks && props.totalChunks > 1" class="u-tabular">
           已验收 {{ props.completedChunks }} / {{ props.totalChunks }} 段
         </span>
-        <span v-else-if="props.mode !== 'prepare' && props.message">{{ props.message }}</span>
       </footer>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import type { ProductionJobSnapshot } from '@foleystage/shared';
 import TaskTime from '@/components/business/task-time.vue';
 const stages = [
   { name: '剧本规划', icon: 'FileText', action: '规划本集表演剧本', detail: '' },
@@ -174,6 +189,9 @@ const PRODUCE_STEP_LABELS = ['核对配音条件与参考音频', '合成并下�
 const REMIX_STEP_LABELS = ['核对可复用录音与声音素材', '本地合成整集多轨母带'] as const;
 
 interface Props {
+  startedAtMs?: number;
+  recording?: ProductionJobSnapshot['recording'];
+  generatingEffects?: boolean;
   draft?: { speaker: string; excerpt: string; count: number };
   updatedAt?: number;
   mode?: 'prepare' | 'record_and_mix' | 'remix_only';
@@ -216,7 +234,29 @@ const stepLabels = computed<readonly string[]>(() => {
   return PREPARE_STEP_LABELS;
 });
 
+const now = ref(Date.now());
+let timer: number | undefined;
+onMounted(() => {
+  if (props.mode !== 'prepare')
+    timer = window.setInterval(() => {
+      now.value = Date.now();
+    }, 1000);
+});
+onBeforeUnmount(() => window.clearInterval(timer));
+
+const secondsSince = (start: number): number => Math.max(0, Math.floor((now.value - start) / 1000));
+const segmentSeconds = computed(() => (props.recording ? secondsSince(props.recording.startedAtMs) : 0));
+const range = computed(() => {
+  const segment = props.recording;
+  if (!segment) return '';
+  return segment.firstPosition === segment.lastPosition
+    ? '第 ' + segment.firstPosition + ' 句'
+    : '第 ' + segment.firstPosition + '–' + segment.lastPosition + ' 句';
+});
+
 const heading = computed<string>(() => {
+  if (props.generatingEffects) return '正在准备独立音效';
+  if (props.recording) return '正在录制第 ' + props.recording.segmentNumber + ' 段';
   if (props.mode === 'record_and_mix') {
     if (props.stepIndex === 0) return '正在检查配音条件';
     if (props.stepIndex === 1) return '正在生成配音';

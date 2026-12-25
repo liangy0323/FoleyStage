@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ManuscriptCleanPromptInput, ManuscriptCleanPromptOutput, PromptSpec } from '@/types';
-import { extractJsonObject } from './types';
+import { extractJsonObject } from './extract-json-object';
 
 export const MANUSCRIPT_CLEAN_PROMPT_VERSION = 'manuscript-clean@1.0.0';
 

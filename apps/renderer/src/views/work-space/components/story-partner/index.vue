@@ -82,7 +82,8 @@ import AiPromptBar from '@/components/business/ai-prompt-bar/index.vue';
 import { toast } from '@/composables';
 import { extractWorkErrorMessage, getWorksService } from '@/services';
 import { useAppStore, useSettingsStore, useWorkbenchStore } from '@/stores';
-import type { AiPromptSendOptions, SegmentedOption, WorkDetail, WorkStoryMessage } from '@/types';
+import type { WorkDetail, WorkStoryMessage } from '@foleystage/shared';
+import type { AiPromptSendOptions, SegmentedOption } from '@/types';
 
 interface Props {
   work: WorkDetail;

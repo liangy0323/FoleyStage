@@ -38,7 +38,8 @@
 
 <script setup lang="ts">
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
-import type { EpisodeStudioDetail, SectionLoadStatus } from '@/types';
+import type { EpisodeStudioDetail } from '@foleystage/shared';
+import type { SectionLoadStatus } from '@/types';
 
 import EpisodeStage from './episode-stage.vue';
 

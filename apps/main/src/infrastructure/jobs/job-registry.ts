@@ -28,6 +28,8 @@ export const createJobRegistry = (): JobRegistryService => {
     filter: { id?: string; ownerKey?: string; kind?: string };
     listener: (event: JobEventRecord) => void;
   }>();
+  // 仅保留最近的终态供调用方回查，历史任务由业务表负责。
+  const finishedIds: string[] = [];
   let disposed = false;
 
   const cloneSnapshot = <TMeta = Record<string, unknown>>(snapshot: JobSnapshot): JobSnapshot<TMeta> => ({
@@ -63,6 +65,8 @@ export const createJobRegistry = (): JobRegistryService => {
       finishedAt: now,
     };
     emit('settled', entry.snapshot);
+    finishedIds.push(id);
+    if (finishedIds.length > 128) entries.delete(finishedIds.shift()!);
   };
 
   const start = <TMeta = Record<string, unknown>>(spec: JobSpec<TMeta>): JobSnapshot<TMeta> => {
@@ -196,6 +200,8 @@ export const createJobRegistry = (): JobRegistryService => {
     }
     disposed = true;
     listeners.clear();
+    entries.clear();
+    finishedIds.length = 0;
   };
 
   return {

@@ -1,6 +1,16 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { IPC_CHANNELS } from '@foleystage/shared';
-import type { ActiveWindowCloseGuardReason, IpcBridge, WindowCloseGuardReason, WindowState } from '@foleystage/shared';
+import type {
+  ActiveWindowCloseGuardReason,
+  AgentProgress,
+  DirectorDiscussProgress,
+  EpisodePrepareProgress,
+  EpisodeProduceProgress,
+  IpcBridge,
+  ProductionJobEvent,
+  WindowCloseGuardReason,
+  WindowState,
+} from '@foleystage/shared';
 
 /**
  * 单独订阅或注销时只更新确认能力，保留主进程已有的忙碌状态。
@@ -71,7 +81,7 @@ const bridge: IpcBridge = {
     onPrepareProgress: (listener) => {
       const handler = (
         _event: Electron.IpcRendererEvent,
-        progress: import('@foleystage/shared').EpisodePrepareProgress
+        progress: EpisodePrepareProgress
       ) => listener(progress);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_PREPARE_PROGRESS, handler);
       return () => {
@@ -87,7 +97,7 @@ const bridge: IpcBridge = {
     onDirectorProgress: (listener) => {
       const handler = (
         _event: Electron.IpcRendererEvent,
-        progress: import('@foleystage/shared').DirectorDiscussProgress
+        progress: DirectorDiscussProgress
       ) => listener(progress);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_DIRECTOR_PROGRESS, handler);
       return () => {
@@ -111,7 +121,7 @@ const bridge: IpcBridge = {
     onProduceProgress: (listener) => {
       const handler = (
         _event: Electron.IpcRendererEvent,
-        progress: import('@foleystage/shared').EpisodeProduceProgress
+        progress: EpisodeProduceProgress
       ) => listener(progress);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, handler);
       return () => {
@@ -127,7 +137,7 @@ const bridge: IpcBridge = {
       ipcRenderer.invoke(IPC_CHANNELS.EPISODES_GET_ACTIVE_PRODUCTION_JOB, workId, episodeId),
     resumeProductionJob: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_RESUME_PRODUCTION_JOB, input),
     onProductionJobEvent: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, event: import('@foleystage/shared').ProductionJobEvent) =>
+      const handler = (_event: Electron.IpcRendererEvent, event: ProductionJobEvent) =>
         listener(event);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_PRODUCTION_JOB_EVENT, handler);
       return () => {
@@ -135,6 +145,7 @@ const bridge: IpcBridge = {
       };
     },
     recover: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_RECOVER, input),
+    readDirectorReport: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_REPORT, input),
     readMixAudio: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_MIX_AUDIO, input),
     exportMix: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_EXPORT_MIX, input),
   },
@@ -155,7 +166,7 @@ const bridge: IpcBridge = {
     resume: (input, attempt) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RESUME, input, attempt),
     stop: (target) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_STOP, target),
     onProgress: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, progress: import('@foleystage/shared').AgentProgress) =>
+      const handler = (_event: Electron.IpcRendererEvent, progress: AgentProgress) =>
         listener(progress);
       ipcRenderer.on(IPC_CHANNELS.AGENT_PROGRESS, handler);
       return () => {

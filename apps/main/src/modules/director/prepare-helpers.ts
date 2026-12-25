@@ -1,27 +1,11 @@
 import type { WorkDefaultMode } from '@foleystage/shared';
-import {
-  castOutputSchema,
-  directorOutputSchema,
-  directorSoundChangeSchema as directorSoundSchema,
-  extractJsonObject as extractJsonPayload,
-  isWeakDirection,
-  prepareChunkOutputSchema,
-} from '@/agent/prompts';
+import { isWeakDirection } from '@/agent/prompts';
 import type {
   AnchoredLineRange,
   ManuscriptChunk,
   NormalizedSegment,
   PrepareChunkOutput,
 } from '@/types';
-
-export {
-  castOutputSchema,
-  directorOutputSchema,
-  directorSoundSchema,
-  extractJsonPayload,
-  isWeakDirection,
-  prepareChunkOutputSchema,
-};
 
 const DEFAULT_MAX_CHUNK_CHARS = 1200;
 
@@ -70,14 +54,6 @@ export function expandIndexedLines(raw: unknown, index: ReturnType<typeof script
   });
   return { ...raw, lines };
 }
-
-/**
- * 格式化本地日期键（YYYY-MM-DD），写入 activity.local_day 避免 UTC 跨日偏移。
- */
-export const formatLocalDateKey = (date = new Date()): string => {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-};
 
 /**
  * 识别原稿形态：script（明确剧本署名行较多）、prose（纯小说叙述）、mixed（混合）。

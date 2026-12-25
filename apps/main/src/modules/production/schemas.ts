@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
-export const ADAPTER_VERSION = 2;
+export const ADAPTER_VERSION = 3;
 
 export const PENDING_REQUEST_SQL = `SELECT r.id, r.state FROM requests r JOIN quotes q ON q.id = r.quote_id
   WHERE r.state IN ('sending','received','unknown') AND

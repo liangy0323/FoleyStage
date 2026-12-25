@@ -22,11 +22,10 @@ import type {
   WorkBookManuscript,
   WorkCharacterSummary,
   WorkDetail,
+  WorksAPI,
   WorkStoryMessage,
   WorkSummary,
 } from '@foleystage/shared';
-
-import type { WorksService } from '@/types';
 
 import { desktopBridge } from './desktop';
 
@@ -57,7 +56,7 @@ const sanitizeCastList = (cast?: DraftCastCharacter[]): DraftCastCharacter[] | u
   }));
 };
 
-const desktopWorksService: WorksService = {
+const desktopWorksService: WorksAPI = {
   async list(): Promise<WorkSummary[]> {
     try {
       return await desktopBridge().works.list();
@@ -309,7 +308,7 @@ export const createDemoWorksService = (options?: {
   failCreateOnce?: boolean;
   failUpdateOnce?: boolean;
   failDeleteOnce?: boolean;
-}): WorksService => {
+}): WorksAPI => {
   const store = new Map<string, WorkDetail>();
   for (const item of options?.initialWorks ?? []) {
     store.set(item.id, cloneWorkDetail(item));
@@ -620,17 +619,17 @@ export const createDemoWorksService = (options?: {
   };
 };
 
-let activeWorksService: WorksService = desktopWorksService;
+let activeWorksService: WorksAPI = desktopWorksService;
 
 /**
  * 读取当前作品服务适配器（桌面端默认直连正式主进程 IPC）
  */
-export const getWorksService = (): WorksService => activeWorksService;
+export const getWorksService = (): WorksAPI => activeWorksService;
 
 /**
  * 替换作品服务适配器（仅用于单元测试）
  */
-export const setWorksService = (service: WorksService): void => {
+export const setWorksService = (service: WorksAPI): void => {
   activeWorksService = service;
 };
 

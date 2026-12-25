@@ -1,6 +1,7 @@
 import { useAudioPlayer } from '@/composables';
 import { useAppStore, useAssetLibraryStore, useVoiceLibraryStore } from '@/stores';
-import type { EpisodeLine, EpisodeSegment, EpisodeStudioDetail, UseEpisodeStudioReturn } from '@/types';
+import type { EpisodeLine, EpisodeSegment, EpisodeStudioDetail } from '@foleystage/shared';
+import type { UseEpisodeStudioReturn } from '@/types';
 import { useStudioDirector } from './use-studio-director';
 import { useStudioPrepare } from './use-studio-prepare';
 import { useStudioProduction } from './use-studio-production';

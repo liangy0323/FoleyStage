@@ -355,6 +355,10 @@ it('R2-2：十处独立音效先试制两处、再移除一处、整集单次确
   }));
   const { episodes, workId, episodeId } = await setupFixture(t, { cueLabels, transport });
 
+  const before = await episodes.readDirectorReport({workId,episodeId,segmentId:'seg1'});
+  assert.match(before,/暂无请求记录/);
+  assert.doesNotMatch(before,/你不是说他今晚不回来吗/);
+  await assert.rejects(episodes.readDirectorReport({workId,episodeId,mixRev:99}),/未找到/);
   // 1. 先单段试制 seg1（仅覆盖前 2 处音效 + seg1 人声）
   const trialPlan = await episodes.planProductionJob({
     workId,
@@ -426,10 +430,99 @@ it('R2-2：十处独立音效先试制两处、再移除一处、整集单次确
   assert.equal(sfxPosts, 9, '总计 2 + 7 = 9 次音效生成');
   assert.equal(speechPosts, 2, '总计 1 + 1 = 2 次人声生成');
 
+  const segmentEvents=epDone.events.map(e=>e.snapshot.recording).filter(Boolean);
+  assert.ok(segmentEvents.some(r=>r.stage==='waiting' && r.segmentNumber===2 && r.firstPosition===2 && r.lastPosition===3 && r.excerpt==='你不是说他今晚不回来吗？'));
+  assert.ok(segmentEvents.some(r=>r.stage==='saving' && r.downloadedBytes===wav.length));
+  const report=await episodes.readDirectorReport({workId,episodeId,mixRev:1});
+  assert.match(report,/复用原录音/);
+  assert.match(report,/成片位置/);
+  assert.match(report,/speech-2/);
+  assert.match(report,/seed \d+/);
+  assert.equal(report.match(/编译快照 text_prompt/g)?.length,2);
+  assert.doesNotMatch(report,/https?:|base64|audio_data|workspace_id/);
+  assert.equal(speechPosts,2);
+  await assert.rejects(episodes.resumeProductionJob({workId,episodeId,jobId:epPlan.jobId}),/不可恢复/);
+  assert.equal(episodes.getProductionJob(epPlan.jobId).seq, epDone.snapshot.seq);
   // 确认事件序列 seq 严格单调递增
   for (let i = 1; i < epDone.events.length; i++) {
     assert.ok(epDone.events[i].seq > epDone.events[i - 1].seq);
   }
+});
+
+it('S7-035：返录旁白后按混音版本追到当时的请求及复用段，导出不包含凭据或下载地址', async (t) => {
+  const sent = [];
+  const wav = makeWav(1.5, 420);
+  const transport = {
+    async post(_config, _action, body) {
+      sent.push(body.input);
+      return {
+        status: 200,
+        body: {
+          request_id: 'receipt-' + sent.length,
+          output: {
+            finish_reason: 'stop',
+            audio: {
+              url: 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/s-' + sent.length + '.wav',
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+          usage: { duration: 1.5 },
+        },
+      };
+    },
+    async download() { return wav; },
+  };
+  const { episodes, workId, episodeId } = await setupFixture(t, { transport });
+  const locator = { workId, episodeId };
+  const produce = async (baseScriptRev) => {
+    const plan = await episodes.planProductionJob({ ...locator, baseScriptRev, scope: 'episode' });
+    assert.equal(plan.ok, true);
+    const result = await episodes.confirmProductionJob({
+      ...locator, jobId: plan.jobId, approveCost: true, consentToUpload: true,
+    });
+    assert.equal(result.ok, true);
+    const { snapshot } = await waitForSettled(episodes, plan.jobId);
+    assert.equal(snapshot.state, 'succeeded', snapshot.errorMessage);
+    return snapshot.mixRev;
+  };
+  const first = await produce(1);
+  assert.equal(sent.length, 2);
+  const oldReport = await episodes.readDirectorReport({ ...locator, mixRev: first });
+  const revised = await episodes.updateLine({
+    ...locator, baseScriptRev: 1, lineId: 'L3', direction: '听见动静再压低声音 sk-unitfixture123 https://example.invalid/secret',
+  });
+  const next = await produce(revised.episode.scriptRev);
+  assert.equal(sent.length, 3);
+  assert.equal(await episodes.readDirectorReport({ ...locator, mixRev: first }), oldReport);
+  assert.ok(oldReport.includes(sent[1].text_prompt));
+  const report = await episodes.readDirectorReport({ ...locator, mixRev: next });
+  assert.ok(report.includes(sent[0].text_prompt));
+  assert.match(report, /复用原录音/);
+  assert.match(report, /receipt-1/);
+  assert.match(report, /receipt-3/);
+  assert.ok(report.includes('seed ' + sent[2].seed));
+  assert.match(report, /人工修改.*听见动静再压低声音/);
+  assert.doesNotMatch(report, /receipt-2|收尾留白放慢|unitfixture123|example.invalid/);
+  const segment = await episodes.readDirectorReport({ ...locator, segmentId: 'seg2' });
+  assert.match(segment, /receipt-3/);
+  assert.doesNotMatch(segment, /receipt-1|门外响了两下/);
+});
+
+it('确认前换绑角色不改变剧本版本，旧报价不得先生成收费音效', async (t) => {
+  let calls = 0;
+  const transport = { async post() { calls++; throw new Error('不得提交'); } };
+  const { works, episodes, workId, episodeId, linId, vAlt } = await setupFixture(t, {
+    cueLabels: [{ label: '木门轻敲', lineId: 'L1' }], transport,
+  });
+  const plan = await episodes.planProductionJob({ workId, episodeId, baseScriptRev: 1, scope: 'episode' });
+  assert.equal(plan.ok, true);
+  await works.bindCharacterVoice({ workId, characterId: linId, voiceId: vAlt.voiceId });
+  const result = await episodes.confirmProductionJob({
+    workId, episodeId, jobId: plan.jobId, approveCost: true, consentToUpload: true,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'STALE');
+  assert.equal(calls, 0);
 });
 
 it('R2-3：制作期间修改角色音色绑定触发 scope_changed，保留已完成音效且零人声扣费', async (t) => {
@@ -545,6 +638,13 @@ it('R2-4：用户主动停止停止后续未提交请求并保留已提交录音
   });
   assert.equal(confirmA.ok, true);
   await firstStarted;
+  const waiting = episodes.getActiveProductionJob(workId,episodeId);
+  assert.equal(waiting.recording.stage,'waiting');
+  assert.equal(waiting.recording.segmentNumber,1);
+  assert.equal(waiting.recording.excerpt,'门外响了两下。');
+  assert.equal(waiting.doneSegments,0);
+  assert.ok(waiting.startedAtMs <= waiting.recording.startedAtMs);
+  assert.match(waiting.message,/等待千问/);
 
   // 同集活跃期间确认第二份计划 -> 被 SQLite production_runs_active 唯一索引直接拒绝
   const confirmB = await episodes.confirmProductionJob({
@@ -655,6 +755,7 @@ it('R2-5：已有云端回执但下载失败时 resume 只重试下载不重发�
 
   // 2. 恢复网络后调用 resumeProductionJob -> 仅重试下载，speechPosts 保持严格为 1！
   failDownload = false;
+  await assert.rejects(episodes.resumeProductionJob({workId,episodeId,jobId:randomUUID()}),/不属于/);
   const resumed = await episodes.resumeProductionJob({ workId, episodeId, jobId: plan1.jobId });
   assert.equal(speechPosts, 1, '重试下载绝不重新发起 POST 计费');
   const detailAfterResume = await episodes.get(workId, episodeId);
@@ -687,6 +788,30 @@ it('R2-5：已有云端回执但下载失败时 resume 只重试下载不重发�
   assert.equal(resumeUnknown.plan.ok, true);
   assert.equal(resumeUnknown.plan.effects.retryRequestCount, 1, '必须显式披露重发计费风险');
   assert.equal(sfxPosts, 1, 'resume 绝不自动重发 unknown 请求');
+});
+
+it('人声首次建连失败可重新确认，发包后断开须核账，两种情况都不自动重发', async (t) => {
+  let attempts = 0;
+  const transport = {
+    async post() {
+      attempts++;
+      throw new Error('fetch failed', { cause: { code: attempts === 1 ? 'ENOTFOUND' : 'ECONNRESET' } });
+    },
+  };
+  const { episodes, workId, episodeId, db } = await setupFixture(t, { transport });
+  for (const expected of ['CONNECT_FAILED', 'NETWORK_UNKNOWN']) {
+    const plan = await episodes.planProductionJob({ workId, episodeId, baseScriptRev: 1, scope: 'episode' });
+    assert.equal(plan.ok, true);
+    const result = await episodes.confirmProductionJob({
+      workId, episodeId, jobId: plan.jobId, approveCost: true, consentToUpload: true,
+    });
+    assert.equal(result.ok, true);
+    const { snapshot } = await waitForSettled(episodes, plan.jobId);
+    assert.equal(snapshot.reasonCode, expected);
+    assert.match(snapshot.errorMessage, /第 1 段/);
+  }
+  assert.equal(attempts, 2);
+  assert.deepEqual(db.prepare("SELECT state FROM requests WHERE segment_id='seg1' ORDER BY rowid").all().map(row => row.state), ['failed','unknown']);
 });
 
 it('R2-6：应用异常退出重启后，活跃制作任务自动转为 paused(PROCESS_EXIT) 且在途请求记为 unknown，零自动重发并支持重连恢复', async (t) => {

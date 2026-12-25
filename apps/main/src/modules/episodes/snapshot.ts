@@ -45,6 +45,10 @@ export const readScriptSnapshotByRev = (
       const parsedCtx = JSON.parse(String(scriptRow.context_json));
       context = {
         schemaVersion: 1,
+        prepareRunId: typeof parsedCtx.prepareRunId === 'string' ? parsedCtx.prepareRunId : undefined,
+        acceptedDirections: Array.isArray(parsedCtx.acceptedDirections)
+          ? parsedCtx.acceptedDirections.filter((v: unknown) => typeof v === 'string')
+          : undefined,
         intro: typeof parsedCtx.intro === 'string' ? parsedCtx.intro : '',
         sceneNotes: parsedCtx.sceneNotes && typeof parsedCtx.sceneNotes === 'object' ? parsedCtx.sceneNotes : {},
       };

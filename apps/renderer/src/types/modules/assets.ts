@@ -1,4 +1,5 @@
 import type { ComputedRef, Ref } from 'vue';
+import type { SpeechInput } from '@foleystage/shared';
 
 import type BasePage from '@/components/base/base-page/index.vue';
 import type { LucideIconName, SelectOption } from './ui';
@@ -375,7 +376,7 @@ export interface ImportBgmInput {
 /** 输入快照用于确认入库，回放时长取自实际 WAV。 */
 export interface SfxCandidatePreview {
   id: string;
-  input: Extract<import('@foleystage/shared').SpeechInput, { kind: 'sfx' }>;
+  input: Extract<SpeechInput, { kind: 'sfx' }>;
   url: string;
   durationSec: number;
 }

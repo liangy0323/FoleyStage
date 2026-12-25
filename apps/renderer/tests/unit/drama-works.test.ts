@@ -11,14 +11,13 @@ import {
   setWorksService,
 } from '@/services';
 import { useVoiceLibraryStore, useWorkbenchStore } from '@/stores';
+import type { WorkDetail, WorksAPI } from '@foleystage/shared';
 import type {
   VoiceActorOption,
   VoiceBindingRef,
   VoiceLibraryService,
   WorkbenchDramaSummary,
   WorkbenchService,
-  WorkDetail,
-  WorksService,
 } from '@/types';
 import {
   detectWorkDefaultMode,
@@ -43,7 +42,7 @@ const setupIsolatedServices = (options?: {
   failFetchWorksOnce?: boolean;
   failDeleteOnce?: boolean;
 }): {
-  worksService: WorksService;
+  worksService: WorksAPI;
   workbenchService: WorkbenchService;
   setFailDeleteOnce: (next: boolean) => void;
 } => {
@@ -51,7 +50,7 @@ const setupIsolatedServices = (options?: {
   let failFetchWorks = options?.failFetchWorksOnce ?? false;
   let failDelete = options?.failDeleteOnce ?? false;
 
-  const worksService: WorksService = {
+  const worksService: WorksAPI = {
     ...demoWorks,
     async delete(id: string): Promise<void> {
       if (failDelete) {

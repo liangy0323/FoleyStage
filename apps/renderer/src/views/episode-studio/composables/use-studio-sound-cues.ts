@@ -1,11 +1,9 @@
 import { toast } from '@/composables';
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
 import { useAssetLibraryStore, useWorkbenchStore } from '@/stores';
+import type { EpisodeLine, EpisodeSoundCue, EpisodeStudioDetail } from '@foleystage/shared';
 import type {
   AudioPlayerController,
-  EpisodeLine,
-  EpisodeSoundCue,
-  EpisodeStudioDetail,
   MixDialogSavePayload,
   StudioMixEditorState,
   UseEpisodeStudioReturn,

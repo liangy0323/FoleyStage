@@ -84,7 +84,7 @@ import type { CSSProperties } from 'vue';
 import { toast, useClickOutside, useEscapeStack, useZIndex } from '@/composables';
 import { THINKING_EFFORT_LABELS } from '@/constants';
 import { useSettingsStore } from '@/stores';
-import type { ChatModelSettings, ThinkingEffort } from '@/types';
+import type { ChatModelSettings, ThinkingEffort } from '@foleystage/shared';
 
 /**
  * 思考强度选择器入参

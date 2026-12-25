@@ -1,5 +1,6 @@
 import type { z } from 'zod';
-import type { commandSchema, eventSchema, receiptSchema, readSchema } from '@/agent/runtime/protocol';
+import type { commandSchema, eventSchema, receiptSchema } from '@/agent/runtime/protocol';
+import type { readSchema } from '@/agent/tools';
 
 /**
  * 每个执行进程只承担一个任务轮次，宿主通过进程身份关联操作编号。
@@ -162,15 +163,6 @@ export interface SoundCueOutput {
   gainDb: number;
   fadeInMs: number;
   fadeOutMs: number;
-}
-
-export interface DirectorSoundChange {
-  cueId: string;
-  remove?: boolean;
-  gainDb?: number;
-  offsetMs?: number;
-  fadeInMs?: number;
-  fadeOutMs?: number;
 }
 
 export interface EpisodePlanPromptOptions {

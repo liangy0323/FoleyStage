@@ -8,9 +8,9 @@ import type {
 } from '@/types';
 import { PERFORMANCE_DIRECTION_RULES } from './performance-guide';
 import { SOUND_DESIGN_RULES, soundCueOutputSchema } from './sound-design';
-import { extractJsonObject } from './types';
+import { extractJsonObject } from './extract-json-object';
 
-export const EPISODE_PLAN_PROMPT_VERSION = 'episode-plan@2.0.0';
+export const EPISODE_PLAN_PROMPT_VERSION = 'episode-plan@2.1.0';
 
 export const episodePlanPromptVersion = (format: EpisodePlanFormat = 'full'): string =>
   `${EPISODE_PLAN_PROMPT_VERSION}:${format}`;
@@ -90,7 +90,7 @@ const SHARED_CORE_SECTIONS = [
   '   - adapt（有声剧改编）：将小说叙述与对白整理为适合听觉表演的台词与旁白，完整覆盖本段全部剧情与关键信息，严禁漏掉整场或后半段。',
   '2. 归属核对：叙述与对白严格分开。结合后置署名、引号前后动作、人物关系、对话轮次、已有角色及别称确定真正发声的说话人。区分发言者与被称呼、被提及的人。遇到无引号对白与叙述混排、倒装署名或同名人物时，结合上下文动作核对，确实无法判断时才设 ambiguous=true、speakerName=null，并填 unresolvedName 与 attributionEvidence；严禁把未知台词默认归给主角或全部塞给旁白。',
   `3. 演法与接话：${PERFORMANCE_DIRECTION_RULES}`,
-  '4. 按表演关系连录：兼顾每段最多三种不同参考音色和120秒的限制，超出时优先在自然停顿切开。优先把连续问答、追问、打断、试探与回避、同一口气的长旁白组织在同一连录段（segments）；若某句必须等独立音效结束再开口，则该句作为新段首句并在音效中标明 waitBeforeLine。',
+  '4. 按表演关系连录：兼顾每段最多三种不同参考音色和120秒的限制，超出时优先在自然停顿切开。优先把连续问答、追问、打断、试探与回避、同一口气的长旁白组织在同一连录段（segments）；若某句必须等独立音效结束再开口，则该句作为新段首句并在音效中标明 waitBeforeLineId。',
   `5. 声音安排：${SOUND_DESIGN_RULES}`,
   '6. 故事档案：仅当输入 needOpeningOutline=true 时，基于本段原稿已有事实写一段简明 openingOutline（Markdown），绝不编造后文或结局；否则 openingOutline 必须为 null。',
   '7. 仅首块写全剧构思，后续只写场景变化。素材简表为 [id,kind,name]。只输出严格合法的 JSON 对象，省略所有为 null、默认值及空数组的可选字段，不复述原文作为指导，演法简明具体，结构如下：',
@@ -100,7 +100,7 @@ const FULL_SCHEMA_EXAMPLE =
   '{"openingOutline":null,"directorIntro":"本集导演整体构思","scenes":[{"id":"s1","listener":"听众位置","context":"本场前情","turningPoint":"表演转折","direction":"整场调度","notes":["可选场次演法要点"]}],"lines":[{"id":"L01","sceneId":"s1","speakerType":"narrator|character","characterId":null,"speakerName":"林夏","publicName":"林夏","ambiguous":false,"unresolvedName":null,"attributionEvidence":null,"body":"实际朗读正文（不含角色名与动作说明）","sourceRelation":"quote|adapt|inferred|added","sourceQuote":"原稿对应原文片段","expression":"情绪概括","intent":"动作与目的","direction":"具体可执行的演播指导","listeners":["周远"],"trigger":{"kind":"line|cue|event","targetLineId":null,"targetCueId":null,"context":null},"gapAfterMs":null}],"segments":[{"id":"seg1","lineIds":["L01","L02"],"reason":"连录理由","carryIn":null,"sceneSound":null}],"soundCues":[{"id":"cue1","kind":"sfx|ambience|bgm","label":"声音名称与动作描述","libraryItemId":null,"startLineId":"L01","endLineId":null,"anchorKind":"start|middle|end","anchorRatio":null,"offsetMs":0,"waitBeforeLineId":null,"playMode":"once|loop","gainDb":0,"fadeInMs":0,"fadeOutMs":0}]}';
 
 const INDEXED_SCRIPT_SUFFIX = [
-  '原稿已按署名逐行编号。逐行按序输出，id 原样引用一次。不要抄写台词、署名、出处，由本地按 id 还原。每句只需 id、sceneId、direction（约20至40字），仅有需要时补 listeners、gapAfterMs、trigger。先输出 lines。',
+  '原稿已按署名逐行编号。逐行按序输出，id 原样引用一次。不要抄写台词、署名、出处，由本地按 id 还原。每句只需 id、sceneId、direction（简明，顺接的旁白可更短），仅有需要时补 listeners、gapAfterMs、trigger。先输出 lines。',
   '{"lines":[{"id":"L1","sceneId":"s1","direction":"接住反问，略停，压低声音收住句尾"}],"scenes":[{"id":"s1","direction":"调度","listener":"听众位置","context":"前情","turningPoint":"转折"}],"segments":[{"id":"p1","lineIds":["L1"],"reason":"连录理由","carryIn":"可选接话","sceneSound":"可选随段声音"}],"soundCues":[{"id":"c1","kind":"sfx|ambience|bgm","label":"声音动作","startLineId":"L1","endLineId":"L1","anchorKind":"start|middle|end","playMode":"once|loop","gainDb":-6}],"directorIntro":"仅首块填写","openingOutline":null}',
   '独立音效按需补 libraryItemId、waitBeforeLineId、offsetMs、fadeInMs、fadeOutMs；trigger 需要 kind(line|cue|event) 及对应 targetLineId 或 targetCueId。没有音效时 soundCues 为空数组。',
 ].join('\n');

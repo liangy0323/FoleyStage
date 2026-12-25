@@ -29,6 +29,10 @@ const rendererAutoImportPaths = ['vue', 'pinia', 'vue-router']
  */
 const sourceRestrictions = [
   {
+    selector: ':matches(ExportNamedDeclaration, ExportAllDeclaration)[source.value="@/types"]',
+    message: '业务模块请直接从 @/types 导入私有类型，避免二次转发。',
+  },
+  {
     selector: 'TSTypeAliasDeclaration, TSEnumDeclaration, TSInterfaceDeclaration',
     message: '请将命名类型集中到所属包的 src/types/modules 并经类型入口导出。',
   },
@@ -133,6 +137,18 @@ export default ts.config(
           selector:
             'ImportSpecifier[local.name=/^(Props|Emits)$/], ImportDefaultSpecifier[local.name=/^(Props|Emits)$/]',
           message: 'Props 与 Emits 必须在组件内部声明。',
+        },
+      ],
+    },
+  },
+  {
+    files: ['apps/{main,renderer}/src/types/modules/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ExportNamedDeclaration > ExportSpecifier, ExportAllDeclaration',
+          message: '类型模块只声明应用私有类型。共享契约直接从 @foleystage/shared 导入，聚合导出放在 types/index.ts。',
         },
       ],
     },

@@ -8,8 +8,6 @@ const effort = z.enum(['off', 'on', 'low', 'medium', 'high', 'xhigh', 'max']).nu
 const selection = { providerId: id, model: id, effort };
 const base = { ...selection, operationId: z.uuid(), request: z.string().trim().min(1).max(4000) };
 
-export { readSchema };
-
 /**
  * 页面只能提交业务目标，不能传系统指令、工具名、任意消息历史或网络配置。
  */

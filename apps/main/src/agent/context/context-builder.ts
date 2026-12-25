@@ -466,7 +466,11 @@ export const buildPrepareChunkContext = (params: {
   }
 
   // 第三档极端预算保护：进一步缩短故事档案摘要，绝不破坏目标原文
-  if (stringPayloadBytes(payload) > budgetBytes && typeof doc.storyOutline === 'string' && doc.storyOutline.length > 800) {
+  if (
+    stringPayloadBytes(payload) > budgetBytes &&
+    typeof doc.storyOutline === 'string' &&
+    doc.storyOutline.length > 800
+  ) {
     trimmedSections.push('storyOutlineBudget');
     doc = {
       ...doc,
@@ -475,6 +479,45 @@ export const buildPrepareChunkContext = (params: {
         maxFallbackItems: 0,
         hintChars: 24,
       }),
+    };
+    payload = JSON.stringify(doc);
+  }
+
+  // 保护原稿和接续信息。必要字段仍超限时，交由准备流程细分原稿。
+  if (stringPayloadBytes(payload) > budgetBytes) {
+    trimmedSections.push('assetFallback', 'castProfiles', 'storyOutlineBudget', 'memoryBudget');
+    doc = {
+      ...doc,
+      cast: params.cast
+        .filter((c) => activeCastIds.has(c.id))
+        .map(({ id, name, aliases, roleType, storyProfile }) => ({
+          id,
+          name,
+          roleType,
+          aliases: aliases.filter((a) => activeText.includes(a)),
+          storyProfile: trimTextAtSemanticBoundary(storyProfile, 180),
+        })),
+      localSoundLibrary: compactAssetCandidates(params.localSoundLibrary, params.manuscriptChunk, {
+        maxFallbackItems: 0,
+        hintChars: 24,
+      }).slice(0, 8),
+      storyOutline: storyOutline ? trimTextAtSemanticBoundary(storyOutline, 300) : null,
+      actingMemory: relevantMemory.slice(0, 3),
+      workSynopsis: trimTextAtSemanticBoundary(workSynopsis, 180),
+    };
+    payload = JSON.stringify(doc);
+  }
+  if (stringPayloadBytes(payload) > budgetBytes) {
+    trimmedSections.push('optionalContext');
+    doc = {
+      ...doc,
+      localSoundLibrary: [],
+      actingMemory: [],
+      storyOutline: null,
+      workSynopsis: '',
+      cast: params.cast
+        .filter((c) => activeCastIds.has(c.id))
+        .map(({ id, name, roleType }) => ({ id, name, roleType })),
     };
     payload = JSON.stringify(doc);
   }
@@ -490,9 +533,9 @@ export const buildPrepareChunkContext = (params: {
       sourceRev: params.sourceRev,
       chunkIndex: params.chunkIndex,
       totalChunks: params.totalChunks,
-      hasFullBookOutline: Boolean(storyOutline),
-      actingMemoryCount: relevantMemory.length,
-      assetCandidateCount: params.localSoundLibrary.length,
+      hasFullBookOutline: Boolean(doc.storyOutline && doc.storyOutline === params.storyOutline),
+      actingMemoryCount: Array.isArray(doc.actingMemory) ? doc.actingMemory.length : 0,
+      assetCandidateCount: Array.isArray(doc.localSoundLibrary) ? doc.localSoundLibrary.length : 0,
     },
     rawBytes,
     finalBytes: Buffer.byteLength(payload, 'utf8'),
@@ -507,7 +550,7 @@ export const buildPrepareChunkContext = (params: {
     planFormat: params.planFormat,
     meta,
   };
-};
+};;
 
 /**
  * 8. AI 导演台讨论与局部提案上下文（预算受限时优先保留作者要求与选区台词）。
@@ -611,6 +654,9 @@ export const buildDirectorChatContext = (params: {
       characters: fullDoc.characters.filter((c) => cast.has(c.name)),
       scenes: fullDoc.scenes.filter((scene) => scenes.has(scene.id)),
       lines: focus,
+      soundCues: fullDoc.soundCues.filter(
+        (cue) => ids.has(cue.startLineId) || (cue.endLineId && ids.has(cue.endLineId))
+      ),
       segments: fullDoc.segments.filter((seg) => seg.lineIds.some((id) => ids.has(id))),
     };
     doc = compact;
@@ -635,6 +681,34 @@ export const buildDirectorChatContext = (params: {
     }
   }
 
+  if (stringPayloadBytes(payload) > budgetBytes) {
+    trimmedSections.push('contextWindow', 'secondaryContext');
+    const selected = new Set(selectedLineIds);
+    const lines = fullDoc.lines.filter((line) => !selected.size || selected.has(line.id));
+    const cast = new Set(lines.map((line) => line.speaker));
+    doc = {
+      ...doc,
+      storyOutline: null,
+      recentHistory: [],
+      actingMemory: [],
+      directorIntro: '',
+      scenes: [],
+      segments: [],
+      characters: fullDoc.characters
+        .filter((c) => cast.has(c.name))
+        .map(({ id, name, roleType }) => ({ id, name, roleType })),
+      lines: lines.map(({ id, position, speaker, body, direction, manualFields }) => ({
+        id,
+        position,
+        speaker,
+        body,
+        direction,
+        manualFields,
+      })),
+      soundCues: fullDoc.soundCues.filter((c) => !selected.size || selected.has(c.startLineId)),
+    };
+    payload = JSON.stringify(doc);
+  }
   return {
     payload,
     promptVersion: DIRECTOR_CHAT_PROMPT_VERSION,
@@ -647,8 +721,8 @@ export const buildDirectorChatContext = (params: {
         bookRev: params.bookRev,
         sourceRev: detail.episode.sourceRev ?? undefined,
         scriptRev: detail.episode.scriptRev ?? undefined,
-        hasFullBookOutline: Boolean(storyOutline),
-        actingMemoryCount: memoryItems.length,
+        hasFullBookOutline: Boolean(doc.storyOutline && doc.storyOutline === detail.work.outlineMd),
+        actingMemoryCount: Array.isArray(doc.actingMemory) ? doc.actingMemory.length : 0,
         historyCount: Array.isArray(doc.recentHistory) ? doc.recentHistory.length : 0,
       },
       rawBytes,

@@ -1,4 +1,4 @@
-import type { CreateSingleEpisodeInput, DraftCastCharacter, EpisodesService } from '@/types';
+import type { CreateSingleEpisodeInput, DraftCastCharacter, EpisodesAPI } from '@foleystage/shared';
 
 import { desktopBridge } from './desktop';
 import { extractWorkErrorMessage } from './works-service';
@@ -42,7 +42,7 @@ const sanitizeCreateSingleInput = (input: CreateSingleEpisodeInput): CreateSingl
   ...(input.cast?.length ? { cast: sanitizeDraftCast(input.cast) } : {}),
 });
 
-const desktopEpisodesService: EpisodesService = {
+const desktopEpisodesService: EpisodesAPI = {
   async createSingle(input) {
     try {
       return await desktopBridge().episodes.createSingle(sanitizeCreateSingleInput(input));
@@ -369,6 +369,7 @@ const desktopEpisodesService: EpisodesService = {
   },
   onProductionJobEvent: (listener) => desktopBridge().episodes.onProductionJobEvent(listener),
   recover: (input) => desktopBridge().episodes.recover(input),
+  readDirectorReport: (input) => desktopBridge().episodes.readDirectorReport({ ...input }),
   async readMixAudio(input) {
     try {
       return await desktopBridge().episodes.readMixAudio({
@@ -398,17 +399,17 @@ const desktopEpisodesService: EpisodesService = {
   },
 };
 
-let activeEpisodesService: EpisodesService = desktopEpisodesService;
+let activeEpisodesService: EpisodesAPI = desktopEpisodesService;
 
 /**
  * 获取当前生效的单集制作服务（正式桌面端直连主进程 IPC）
  */
-export const getEpisodesService = (): EpisodesService => activeEpisodesService;
+export const getEpisodesService = (): EpisodesAPI => activeEpisodesService;
 
 /**
  * 仅供单元测试替换隔离单集服务，禁止正式应用默认注入模拟数据源
  */
-export const setEpisodesService = (service: EpisodesService): void => {
+export const setEpisodesService = (service: EpisodesAPI): void => {
   activeEpisodesService = service;
 };
 

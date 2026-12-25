@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { CastOutput, CharacterExtractPromptInput, PromptSpec } from '@/types';
-import { extractJsonObject } from './types';
+import { extractJsonObject } from './extract-json-object';
 
 export const CHARACTER_EXTRACT_PROMPT_VERSION = 'character-extract@1.0.0';
 

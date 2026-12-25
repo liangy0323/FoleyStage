@@ -21,7 +21,7 @@ export const trimTextAtSemanticBoundary = (text: string, maxChars: number): stri
     }
   }
   const prev = text.charCodeAt(end - 1);
-  if (prev >= 0xd800 && prev <= 0xdbff && end > 1) {
+  if (prev >= 0xd800 && prev <= 0xdbff) {
     end -= 1;
   }
   return text.slice(0, end).trimEnd();

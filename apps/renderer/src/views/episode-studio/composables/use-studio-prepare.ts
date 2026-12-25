@@ -1,11 +1,7 @@
 import { getEpisodesService } from '@/services';
 import { useAppStore, useSettingsStore, useWorkbenchStore } from '@/stores';
-import type {
-  EpisodePrepareProgress,
-  EpisodeStudioDetail,
-  StudioPrepareViewState,
-  UseEpisodeStudioReturn,
-} from '@/types';
+import type { EpisodePrepareProgress, EpisodeStudioDetail } from '@foleystage/shared';
+import type { StudioPrepareViewState, UseEpisodeStudioReturn } from '@/types';
 
 const createOperationId = (): string =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

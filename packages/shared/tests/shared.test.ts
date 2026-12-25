@@ -9,7 +9,7 @@ import {
 
 it('桌面通道唯一且使用域名和短横线操作名', () => {
   const channels = Object.values(IPC_CHANNELS);
-  expect(channels).toHaveLength(103);
+  expect(channels).toHaveLength(104);
   expect(channels).not.toContain('speech:builtins');
   expect(IPC_CHANNELS.TASK_STATUS).toBe('app:task-status');
   expect(IPC_CHANNELS.EPISODES_RECOVER).toBe('episodes:recover');

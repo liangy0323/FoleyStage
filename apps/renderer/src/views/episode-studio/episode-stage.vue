@@ -10,6 +10,9 @@
     :done-segments="produceProgress.doneSegments"
     :total-segments="produceProgress.totalSegments"
     :message="produceProgress.message"
+    :recording="produceProgress.recording"
+    :started-at-ms="produceProgress.startedAtMs"
+    :generating-effects="produceProgress.generatingEffects"
     @stop="handleStopProduction"
   />
 
@@ -74,6 +77,15 @@
             >
             <span><base-icon icon="Music" :size="13" aria-hidden="true" />配乐 {{ soundSummary.segments }} 段</span>
           </span>
+          <base-button
+            size="xs"
+            variant="icon"
+            title="整集导演报告"
+            aria-label="整集导演报告"
+            @click="reportScope = {}"
+          >
+            <base-icon icon="FileText" :size="15" aria-hidden="true" />
+          </base-button>
           <base-button size="xs" variant="ghost" @click="dialog = 'source'">
             <base-icon icon="BookOpenText" :size="14" aria-hidden="true" />原稿对照
           </base-button>
@@ -295,6 +307,9 @@
                 >
                   <base-icon icon="Mic" :size="14" aria-hidden="true" />
                   {{ segmentHeads.get(i)!.recording ? '返录本段' : '试制本段' }}
+                </button>
+                <button type="button" @click="reportScope = { segmentId: segmentHeads.get(i)!.id }">
+                  <base-icon icon="FileText" :size="14" aria-hidden="true" />本段导演报告
                 </button>
                 <button type="button" @click="openSceneSoundDialog(segmentHeads.get(i)!)">
                   <base-icon icon="AudioLines" :size="14" aria-hidden="true" />场景声音
@@ -787,6 +802,11 @@
       @exported="handleExportCompleted"
     />
 
+    <director-report-dialog
+      v-if="reportScope"
+      :input="{ workId: work.id, episodeId: episode.id, ...reportScope }"
+      @close="reportScope = null"
+    />
     <voice-dialogs ref="voicesDialog" :work-id="work.id" :title="work.title" @bind="handleBindVoice" />
 
     <base-dialog
@@ -818,6 +838,16 @@
 
         <template v-else-if="dialog === 'history'">
           <p>选择任一历史混音版本即可在底部播放器直接回听，解绑音色后旧版成片仍完整保留。</p>
+          <base-button
+            v-if="selectedMix"
+            size="sm"
+            @click="
+              reportScope = { mixRev: selectedMix.rev };
+              dialog = '';
+            "
+          >
+            <base-icon icon="FileText" :size="14" />查看版本 {{ selectedMix.rev }} 导演报告
+          </base-button>
           <div class="episode-stage__history-list">
             <base-button
               v-for="item in mixes"
@@ -892,10 +922,11 @@ import AiPromptBar from '@/components/business/ai-prompt-bar/index.vue';
 import VoiceDialogs from '@/components/business/role-card/voice-dialogs.vue';
 import WorkCast from '@/components/business/work-cast/index.vue';
 import { useAppStore } from '@/stores';
-import type { EpisodeSoundCue, EpisodeStudioDetail } from '@/types';
+import type { EpisodeSoundCue, EpisodeStudioDetail } from '@foleystage/shared';
 import { formatAudioDuration, formatEpisodeFullTitle, rolePortraits } from '@/utils';
 
 import { useEpisodeStudio } from './composables/use-episode-studio';
+import DirectorReportDialog from './director-report-dialog.vue';
 import ExportDialog from './export-dialog.vue';
 import LineEditors from './line-editors.vue';
 import MixDialog from './mix-dialog.vue';
@@ -1045,6 +1076,7 @@ const voicesDialog = useTemplateRef<InstanceType<typeof VoiceDialogs>>('voicesDi
 const speakerMenu = useId();
 const guideMenu = useId();
 const segmentMenuPrefix = useId();
+const reportScope = ref<{ segmentId?: string; mixRev?: number } | null>(null);
 
 const portraits = computed(() => rolePortraits(work.value.characters));
 const headerTitle = computed(() => `${work.value.title}  /  ${formatEpisodeFullTitle(episode.value)}`);

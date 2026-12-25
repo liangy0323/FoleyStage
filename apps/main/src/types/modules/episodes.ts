@@ -16,13 +16,19 @@ import type {
   DirectorDiscussInput,
   DirectorDiscussProgress,
   DirectorDiscussResult,
+  DirectorReportInput,
+  DirectorSoundChange,
   DirectorStopInput,
   DirectorUndoInput,
+  EpisodeDirectorContext,
   EpisodeLine,
   EpisodePrepareProgress,
   EpisodeProduceProgress,
+  EpisodeRecoveryInput,
+  EpisodeScene,
   EpisodeScriptMutationResult,
   EpisodeSegment,
+  EpisodeSoundCue,
   EpisodeStudioDetail,
   ExportMixInput,
   ExportMixResult,
@@ -59,6 +65,7 @@ import type {
   WorkDefaultMode,
 } from '@foleystage/shared';
 import type { JobRegistryService } from './infrastructure';
+import type { SecretCodec } from './settings';
 import type { SpeechTransport } from './speech';
 
 /**
@@ -236,7 +243,7 @@ export interface EpisodesServiceOptions {
   /** 可选封面图片解码校验 */
   verifyImage?: (bytes: Buffer) => void;
   /** 可选安全存储加解密器 */
-  codec?: import('@/types').SecretCodec;
+  codec?: SecretCodec;
   /** 可选千问语音传输替身（默认直连正式 qwenTransport） */
   speechTransport?: SpeechTransport;
   /** 可选共享音效生成服务（用于统一后台制作流水线） */
@@ -278,7 +285,7 @@ export interface DirectorOutput {
   mode: 'discuss' | 'propose';
   reply: string;
   proposal: {
-    soundChanges?: import('@foleystage/shared').DirectorSoundChange[];
+    soundChanges?: DirectorSoundChange[];
     reason: string;
     warning: string | null;
     changes: Array<{
@@ -398,7 +405,7 @@ export interface EpisodeProductionService {
   getActiveProductionJob: (workId: string, episodeId: string) => ProductionJobSnapshot | null;
   resumeProductionJob: (rawInput: ResumeProductionJobInput) => Promise<ResumeProductionJobResult>;
   subscribeProductionJobEvents: (listener: (event: ProductionJobEvent) => void) => () => void;
-  recover: (input: import('@foleystage/shared').EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
+  recover: (input: EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   readMixAudio: (rawInput: ReadMixAudioInput) => Promise<Uint8Array>;
 }
 
@@ -493,6 +500,7 @@ export interface PlannedVocalSegmentJob {
  * 主进程单集创建、选角、五步准备、导演台改句、试制与整集配音服务接口
  */
 export interface EpisodesMainService {
+  readDirectorReport: (input: DirectorReportInput) => Promise<string>;
   stopByWork: (workId: string) => void;
   dispose: () => void;
   stopPrepare: (rawInput: StopPrepareInput) => boolean;
@@ -536,7 +544,7 @@ export interface EpisodesMainService {
   getActiveProductionJob: (workId: string, episodeId: string) => ProductionJobSnapshot | null;
   resumeProductionJob: (rawInput: ResumeProductionJobInput) => Promise<ResumeProductionJobResult>;
   subscribeProductionJobEvents: (listener: (event: ProductionJobEvent) => void) => () => void;
-  recover: (input: import('@foleystage/shared').EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
+  recover: (input: EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   readMixAudio: (rawInput: ReadMixAudioInput) => Promise<Uint8Array>;
   exportMix: (rawInput: ExportMixInput) => Promise<ExportMixResult>;
 }
@@ -551,11 +559,11 @@ export interface ScriptSnapshot {
   sourceRev: number;
   bookRev: number;
   mode: WorkDefaultMode;
-  context: import('@foleystage/shared').EpisodeDirectorContext;
-  scenes: import('@foleystage/shared').EpisodeScene[];
+  context: EpisodeDirectorContext;
+  scenes: EpisodeScene[];
   lines: EpisodeLine[];
   segments: EpisodeSegment[];
-  soundCues: import('@foleystage/shared').EpisodeSoundCue[];
+  soundCues: EpisodeSoundCue[];
 }
 
 /**
@@ -567,7 +575,7 @@ export interface PublishScriptParams {
   sourceRev: number;
   bookRev: number;
   mode: WorkDefaultMode;
-  context: import('@foleystage/shared').EpisodeDirectorContext;
+  context: EpisodeDirectorContext;
   scenes: Array<{
     id: string;
     listener: string | null;

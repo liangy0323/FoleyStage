@@ -111,14 +111,8 @@ import AssetImportDialog from '@/components/business/asset-import-dialog/index.v
 import QwenSfxDialog from '@/components/business/qwen-sfx-dialog/index.vue';
 import { toast, useAudioPlayer } from '@/composables';
 import { useAssetLibraryStore } from '@/stores';
-import type {
-  BgmAssetItem,
-  EpisodeLine,
-  EpisodeSoundCue,
-  MixDialogSavePayload,
-  SegmentedOption,
-  SfxAssetItem,
-} from '@/types';
+import type { EpisodeLine, EpisodeSoundCue } from '@foleystage/shared';
+import type { BgmAssetItem, MixDialogSavePayload, SegmentedOption, SfxAssetItem } from '@/types';
 
 interface Props {
   lines: EpisodeLine[];

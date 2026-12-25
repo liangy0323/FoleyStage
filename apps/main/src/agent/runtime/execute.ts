@@ -2,7 +2,7 @@ import { APICallError, streamText, tool, type ModelMessage } from 'ai';
 import { maxAnswerLengthForKind, maxOutputTokensForKind } from '../guards';
 import { resolvePromptForTask } from '../prompts';
 import { openProvider, readUsage } from '../providers';
-import { readSchema } from './protocol';
+import { readSchema } from '../tools';
 import type { AgentTask, AgentEvent, ReadInput } from '@/types';
 
 /**

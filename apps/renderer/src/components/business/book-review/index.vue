@@ -163,7 +163,7 @@
 import { cleanManuscript } from "@foleystage/shared";
 import RoleReview from '@/components/business/role-review/index.vue';
 import { toast } from '@/composables';
-import type { BookPlanPart, DraftCastCharacter, WorkCharacterSummary, WorkDefaultMode } from '@/types';
+import type { BookPlanPart, DraftCastCharacter, WorkCharacterSummary, WorkDefaultMode } from '@foleystage/shared';
 import {
   collectBookRoleExcerpts,
   mapTextareaCursorToRawOffset,

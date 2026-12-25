@@ -111,7 +111,7 @@ if (!process.versions.electron) {
         assert.equal(body.model, NEXT);
         if(body.input.references?.length)nextPosts++;
         else effects++;
-        await new Promise((r) => setTimeout(r, 90));
+        await new Promise((r) => setTimeout(r, nextPosts === 2 && body.input.references?.length ? 1800 : 90));
         return {
           status: 200,
           body: {
@@ -504,6 +504,10 @@ if (!process.versions.electron) {
             return b && !b.disabled ? b : null;
           }, '确认生成配音按钮解锁');
           go1.click();
+          await wait(() => find('.studio-progress__phase', '正在等待千问返回本段音频'), '等待真实录音回执');
+          assertOk(find('.studio-progress h2', '正在录制第 2 段'), '返录沿用原段号');
+          assertOk(find('.studio-progress__excerpt')?.innerText.trim(), '录音展示本段摘要');
+          assertOk(find('.studio-progress', '已保存 0 / 1 段'), '本次仅新录一段，收到回执前不计为完成');
 
           // 等待回到导演台，顶部变为「已生成」，底部展示「版本 1」与播放按钮
           await wait(
@@ -512,6 +516,11 @@ if (!process.versions.electron) {
           );
           st = await state();
           assertOk(st.nextPosts === 2 && st.effects===9 && st.mixCount === 1, `首次整集应发 2 次 Next 并产出 1 版混音：${JSON.stringify(st)}`);
+
+          find('button[aria-label="整集导演报告"]').click();
+          await wait(() => find('.director-report__text', 'text_prompt'), '导演报告展示录音请求');
+          find('.director-report').closest('.base-dialog').querySelector('.base-dialog__footer button').click();
+          await wait(() => !find('.director-report'), '关闭导演报告');
 
           // 点击底部整集播放再暂停，验证音频真实可读
           find('.episode-stage__player button[aria-label="播放整集配音"]').click();

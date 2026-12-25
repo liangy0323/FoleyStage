@@ -269,6 +269,14 @@ it('R4 回归案例 1：男青年角色被错误配置为女声（冲突前置�
 });
 
 it('R4 回归案例 2：导航电子女声与男主连续对话参考音映射精确按 characterId 隔离（不受听者称呼与同名干扰）', () => {
+  const narration = compileNextSegmentPrompt({
+    roleSlots:[{characterId:'narrator',characterName:'旁白',slot:1}],
+    lines:['街上还是老样子。','那扇门却开了。','他停下脚步。'].map((body,i)=>({body,characterId:'narrator',characterName:'旁白',direction:i===2?'在这里稍停':'压低声线'}))
+  });
+  assert.equal(narration.match(/压低声线/g)?.length,1);
+  assert.match(narration,/顺着上句接着讲/);
+  assert.match(narration,/在这里稍停/);
+  assert.equal(narration.match(/@voice1/g)?.length,3);
   // 场景 A：旁白(1) -> 导航电子女声(2) -> 宋怀昭(3，指导中提及导航电子女声) -> 旁白(1)
   const prompt = compileNextSegmentPrompt({
     sceneContext: '暴雨郊区公路车内',

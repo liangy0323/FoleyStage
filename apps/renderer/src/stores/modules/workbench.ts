@@ -4,15 +4,17 @@ import type {
   CreateSingleEpisodeInput,
   CreateSingleEpisodeResult,
   CreateWorkInput,
-  CreationActivityEvent,
   DeleteCharacterInput,
   SaveCharacterInput,
-  StudioStatsSnapshot,
   UpdateWorkInput,
+  WorkDetail,
+} from '@foleystage/shared';
+import type {
+  CreationActivityEvent,
+  StudioStatsSnapshot,
   WorkbenchDramaSummary,
   WorkbenchEpisodeSummary,
   WorkbenchSectionState,
-  WorkDetail,
 } from '@/types';
 import { aggregateDailyActivity, buildRecentEpisodes, recentWorks } from '@/utils';
 

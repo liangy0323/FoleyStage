@@ -63,13 +63,18 @@ export const checkedUrl = (raw: string): string => {
   return url.href;
 };
 
-const readBytes = async (body: AsyncIterable<Uint8Array>, limit: number): Promise<Buffer> => {
+const readBytes = async (
+  body: AsyncIterable<Uint8Array>,
+  limit: number,
+  onBytes?: (bytes: number) => void
+): Promise<Buffer> => {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of body) {
     size += chunk.byteLength;
     if (size > limit) throw new Error('LIMIT');
     chunks.push(chunk);
+    onBytes?.(size);
   }
   return Buffer.concat(chunks);
 };
@@ -112,12 +117,12 @@ export const qwenTransport: SpeechTransport = {
       await dispatcher.destroy();
     }
   },
-  async download(url, proxy, signal) {
+  async download(url, proxy, signal, onBytes) {
     const dispatcher = transport(proxy);
     try {
       const res = await request(checkedUrl(url), { method: 'GET', dispatcher, signal });
       if (res.statusCode !== 200) throw new Error('DOWNLOAD');
-      return await readBytes(res.body, 32 * 1024 * 1024);
+      return await readBytes(res.body, 32 * 1024 * 1024, onBytes);
     } finally {
       await dispatcher.destroy();
     }

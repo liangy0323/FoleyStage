@@ -18,6 +18,7 @@ import {
   readPerformanceMemoryContext,
   readWorkCharactersContext,
 } from '@/agent/context';
+import { extractJsonObject, prepareChunkOutputSchema } from '@/agent/prompts';
 import { transaction } from '@/infrastructure/database';
 import { syncWorkBookMdCopy } from '@/modules/books/archive';
 import type { SettingsService } from '@/modules/settings';
@@ -36,8 +37,6 @@ import {
   anchorChunkLinesToManuscript,
   buildContiguousSegments,
   expandIndexedLines,
-  extractJsonPayload,
-  prepareChunkOutputSchema,
   scriptIndex,
   splitManuscriptChunks,
   verifyChunkQualityAndCoverage,
@@ -453,6 +452,31 @@ export const runPrepareEpisode = async (
 
     let refinements = 0;
     let lastRefined = -1;
+    const refine = (cursor: number): boolean => {
+      const chunk = chunks[cursor];
+      if (chunk.text.trim().length <= 200 || refinements >= 12) return false;
+      const pieces = splitManuscriptChunks(chunk.text, Math.ceil(chunk.text.length / 2), mode === 'script');
+      if (pieces.length < 2) return false;
+      lastRefined = cursor;
+      chunks.splice(
+        cursor,
+        1,
+        ...pieces.map((c) => ({
+          ...c,
+          startOffset: chunk.startOffset + c.startOffset,
+          endOffset: chunk.startOffset + c.endOffset,
+        }))
+      );
+      for (let i = cursor; i < chunks.length; i++) {
+        chunks[i].index = i;
+        chunks[i].key = 'chunk-' + i;
+      }
+      totalChunks = chunks.length;
+      saveDraft(Date.now());
+      refinements++;
+      emit('plan', 0, 'running', '本段超出预算，正在分小段继续…');
+      return true;
+    };
     for (let cursor = 0; cursor < chunks.length; cursor++) {
       const chunk = chunks[cursor];
       if (controller.signal.aborted) {
@@ -491,6 +515,11 @@ export const runPrepareEpisode = async (
           : chunk.text.replace(/^[ \t]+$/gm, '').trim(),
       });
 
+      if (builtContext.meta.finalBytes > builtContext.meta.budgetBytes) {
+        if (!refine(cursor)) return pauseOrFail('paused', 'BUDGET');
+        cursor--;
+        continue;
+      }
       const currentStepNo = ++stepNo;
       const stepStart = Date.now();
       db.prepare(
@@ -512,7 +541,7 @@ export const runPrepareEpisode = async (
       let firstResponseMs: number | null = null;
       let firstLineMs: number | null = null;
       const chunkNumber = cursor + 1;
-      const waiting = cursor === lastRefined ? '输出未完，已缩短当前段' : `已拆为 ${totalChunks} 段`;
+      const waiting = cursor === lastRefined ? '已按预算缩短当前段' : `已拆为 ${totalChunks} 段`;
       emit('plan', 0, 'running', `${waiting}，等待第 ${chunkNumber} 段响应`);
       let lastUpdate = 0;
       let shown = 0;
@@ -565,31 +594,9 @@ export const runPrepareEpisode = async (
           attempt
         );
         if (outcome.code === 'BUDGET') {
-          const limit = Math.ceil(chunk.text.length / 2);
-          if (chunk.text.trim().length > 200 && refinements < 12) {
-            const pieces = splitManuscriptChunks(chunk.text, limit);
-            if (pieces.length > 1) {
-              lastRefined = cursor;
-              chunks.splice(
-                cursor,
-                1,
-                ...pieces.map((c) => ({
-                  ...c,
-                  startOffset: chunk.startOffset + c.startOffset,
-                  endOffset: chunk.startOffset + c.endOffset,
-                }))
-              );
-              for (let i = cursor; i < chunks.length; i++) {
-                chunks[i].index = i;
-                chunks[i].key = 'chunk-' + i;
-              }
-              totalChunks = chunks.length;
-              saveDraft(stepEnd);
-              refinements++;
-              emit('plan', 0, 'running', '模型输出未完，正在分小段继续…');
-              cursor--;
-              continue;
-            }
+          if (refine(cursor)) {
+            cursor--;
+            continue;
           }
           return pauseOrFail('paused', 'BUDGET');
         }
@@ -601,7 +608,7 @@ export const runPrepareEpisode = async (
 
       let parsedChunk: PrepareChunkOutput;
       try {
-        const json = extractJsonPayload(outcome.text);
+        const json = extractJsonObject(outcome.text);
         const validated = prepareChunkOutputSchema.safeParse(expandIndexedLines(json, index));
         if (!validated.success) {
           throw new Error('SCHEMA');
@@ -1059,6 +1066,7 @@ export const runPrepareEpisode = async (
     });
 
     const directorContext: EpisodeDirectorContext = {
+      prepareRunId: operationId,
       schemaVersion: 1,
       intro:
         [...new Set(intros)].join(' ') ||

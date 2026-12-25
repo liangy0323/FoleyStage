@@ -53,6 +53,7 @@ export type WorksChannel =
 export type EpisodesChannel =
   | 'episodes:create-single'
   | 'episodes:get'
+  | 'episodes:director-report'
   | 'episodes:extract-cast'
   | 'episodes:prepare'
   | 'episodes:stop-prepare'

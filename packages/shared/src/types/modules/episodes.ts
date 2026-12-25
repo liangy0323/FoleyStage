@@ -357,6 +357,8 @@ export interface EpisodeSoundCue {
  * 准备阶段产出的导演开场构思（写入 scripts.context_json，进入导演台直接展示）
  */
 export interface EpisodeDirectorContext {
+  prepareRunId?: string;
+  acceptedDirections?: string[];
   schemaVersion: 1;
   intro: string;
   sceneNotes: Record<string, string[]>;
@@ -402,7 +404,7 @@ export interface DirectorLineChange {
 }
 
 /**
- * AI 导演针对当前剧本版本生成的局部演法调整提案（未采纳绝不落正式稿）
+ * AI 导演对已有声音安排的局部调整，按 cueId 定位。
  */
 export interface DirectorSoundChange {
   cueId: string;
@@ -413,6 +415,9 @@ export interface DirectorSoundChange {
   fadeOutMs?: number;
 }
 
+/**
+ * AI 导演针对当前剧本版本生成的局部演法调整提案（未采纳绝不落正式稿）
+ */
 export interface DirectorProposal {
   soundChanges?: (DirectorSoundChange & { label: string })[];
   id: string;
@@ -1040,6 +1045,17 @@ export type PlanProductionJobResult =
  * 统一后台制作任务的可查询与可重连状态快照（seq 单调递增）
  */
 export interface ProductionJobSnapshot {
+  startedAtMs?: number;
+  recording?: {
+    segmentNumber: number;
+    firstPosition: number;
+    lastPosition: number;
+    characters: string[];
+    excerpt: string;
+    startedAtMs: number;
+    stage: 'submitting' | 'waiting' | 'downloading' | 'saving';
+    downloadedBytes?: number;
+  };
   jobId: string;
   workId: string;
   episodeId: string;
@@ -1216,7 +1232,15 @@ export interface PrecheckGenerateResult {
 /**
  * 单集创建、准备与导演台剧本核对桥接接口
  */
+export interface DirectorReportInput {
+  workId: string;
+  episodeId: string;
+  segmentId?: string;
+  mixRev?: number;
+}
+
 export interface EpisodesAPI {
+  readDirectorReport: (input: DirectorReportInput) => Promise<string>;
   recover: (input: EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   createSingle: (input: CreateSingleEpisodeInput) => Promise<CreateSingleEpisodeResult>;
   get: (workId: string, episodeId: string) => Promise<EpisodeStudioDetail | null>;

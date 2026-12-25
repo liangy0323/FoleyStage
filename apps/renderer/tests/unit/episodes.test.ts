@@ -16,11 +16,11 @@ import { useWorkbenchStore } from '@/stores';
 import type {
   CreateSingleEpisodeInput,
   CreateSingleEpisodeResult,
-  EpisodesService,
+  EpisodesAPI,
   EpisodeStudioDetail,
   WorkDetail,
   WorkSummary,
-} from '@/types';
+} from '@foleystage/shared';
 import { useEpisodeStudio } from '@/views/episode-studio/composables/use-episode-studio';
 
 describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动前进', () => {
@@ -68,6 +68,9 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       },
     });
     setEpisodesService({
+      async readDirectorReport() {
+        return '';
+      },
       async createSingle(input: CreateSingleEpisodeInput): Promise<CreateSingleEpisodeResult> {
         let workId = input.workId ?? '';
         if (!workId && input.work) {
@@ -220,7 +223,9 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       async readMixAudio() {
         return new Uint8Array();
       },
-      async recover() { throw new Error('unexpected recovery'); },
+      async recover() {
+        throw new Error('unexpected recovery');
+      },
       async exportMix() {
         throw new Error('not used');
       },
@@ -430,7 +435,10 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
     let currentDetail = makeDetail();
     let precheckCalls = 0;
 
-    const episodesMock: EpisodesService = {
+    const episodesMock: EpisodesAPI = {
+      async readDirectorReport() {
+        return '';
+      },
       async createSingle() {
         throw new Error('unused');
       },
@@ -619,7 +627,9 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       async readMixAudio() {
         return new Uint8Array();
       },
-      async recover() { throw new Error('unexpected recovery'); },
+      async recover() {
+        throw new Error('unexpected recovery');
+      },
       async exportMix() {
         throw new Error('not used');
       },

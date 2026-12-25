@@ -11,7 +11,7 @@
 - `prepare.ts`：`runPrepareEpisode`、`stopPrepareRun` — 5 步（规划 → 归属 → 音色检查 → 演播指导 → 音效配乐）分块可断点恢复准备流程。
 - `discuss.ts`：`createDirectorDiscussActions` — `directorDiscuss`、`directorStop`、`directorAccept`、`directorUndo`。
 - `worker-call.ts`：`runWorkerJsonCall`、`reviewNoise`、`readRunUsage`、`reasonMessage`。
-- `prepare-helpers.ts` / `prepare-preview.ts`：原稿分块、署名短协议、JSON 校验、原稿锚定、覆盖率质检、连续分段规整与流式句预览。
+- `prepare-helpers.ts` / `prepare-preview.ts`：原稿分块、署名短协议、原稿锚定、覆盖率质检、连续分段规整与流式句预览。
 
 ## 上下游依赖
 

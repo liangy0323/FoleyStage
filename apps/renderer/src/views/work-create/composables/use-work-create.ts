@@ -1,15 +1,8 @@
 import { toast, useCoverImage } from '@/composables';
 import { extractWorkErrorMessage, getWorksService } from '@/services';
 import { useWorkbenchStore } from '@/stores';
-import type {
-  BookPlanPart,
-  DraftCastCharacter,
-  ParsedManuscript,
-  WorkCreateController,
-  WorkCreateEntry,
-  WorkDefaultMode,
-  WorkDetail,
-} from '@/types';
+import type { BookPlanPart, DraftCastCharacter, WorkDefaultMode, WorkDetail } from '@foleystage/shared';
+import type { ParsedManuscript, WorkCreateController, WorkCreateEntry } from '@/types';
 import {
   COVER_PRESETS,
   detectWorkDefaultMode,
