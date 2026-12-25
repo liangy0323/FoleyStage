@@ -1,14 +1,15 @@
 <template>
   <base-dialog
     v-model="dialogVisible"
+    :body-padding="assisting"
     :class="{ 'voice-design-dialog--with-player': Boolean(currentTrack) }"
     :title="assisting ? 'AI 整理提示词' : dialogTitle"
     :width="640"
     align-center
     destroy-on-close
-    :show-close="!isSaving && !isGeneratingTrial"
-    :close-on-click-modal="!isSaving && !isGeneratingTrial"
-    :close-on-press-escape="!isSaving && !isGeneratingTrial"
+    :show-close="!isBusy"
+    :close-on-click-modal="!isBusy"
+    :close-on-press-escape="!isBusy"
     :before-close="beforeClose"
     @closed="!isOpen && handleReset()"
   >
@@ -26,7 +27,8 @@
       :age-group="ageGroup"
       :preview="previewText"
     />
-    <div v-else class="voice-design-form" :aria-busy="isGeneratingForSave">
+
+    <div v-else class="voice-design-form" :aria-busy="isBusy">
       <div v-if="props.characterName" class="voice-design-form__link-banner">
         <base-icon icon="Users" :size="15" aria-hidden="true" />
         <span>
@@ -42,9 +44,9 @@
             v-model="label"
             size="sm"
             clearable
-            :disabled="isSaving || isGeneratingTrial"
+            :disabled="isBusy"
             placeholder="例如：微哑带笑掌柜女声"
-            @input="hasError = false"
+            @input="clearSimpleError"
           />
         </label>
 
@@ -54,7 +56,7 @@
             v-model="gender"
             placeholder="未指定"
             size="sm"
-            :disabled="isSaving || isGeneratingTrial"
+            :disabled="isBusy"
             :options="genderOptions"
             aria-label="声线性别"
           />
@@ -66,11 +68,16 @@
             v-model="ageGroup"
             placeholder="未指定"
             size="sm"
-            :disabled="isSaving || isGeneratingTrial"
+            :disabled="isBusy"
             :options="ageOptions"
             aria-label="年龄段"
           />
         </label>
+      </div>
+
+      <div v-if="promptConflict.hasConflict" class="voice-design-form__conflict" role="alert">
+        <base-icon icon="CircleAlert" :size="14" aria-hidden="true" />
+        <span>{{ promptConflict.message }}</span>
       </div>
 
       <div class="voice-design-form__field">
@@ -83,7 +90,7 @@
               ref="assistButton"
               class="voice-design-form__assist"
               type="button"
-              :disabled="isGeneratingTrial || isSaving"
+              :disabled="isBusy"
               @click="openAssistant"
             >
               <base-icon icon="Sparkles" :size="14" aria-hidden="true" />AI 整理提示词
@@ -101,10 +108,10 @@
           v-model="prompt"
           :maxlength="maxPromptChars"
           rows="4"
-          :disabled="isSaving || isGeneratingTrial"
+          :disabled="isBusy"
           class="voice-design-form__textarea"
           placeholder="描述听感年龄、音质和说话习惯，也可以先写一句想法，让 AI 帮你整理。"
-          @input="hasError = false"
+          @input="clearSimpleError"
         />
       </div>
 
@@ -124,27 +131,142 @@
           id="voice-design-preview"
           v-model="previewText"
           rows="3"
-          :disabled="isSaving || isGeneratingTrial"
+          :disabled="isBusy"
           class="voice-design-form__textarea"
           :maxlength="maxPreviewChars"
           placeholder="输入一段 15 至 200 字的角色台词"
-          @input="hasError = false"
+          @input="clearSimpleError"
         />
       </div>
 
-      <p v-if="hasError" class="voice-design-form__error" role="alert">{{ errorMessage }}</p>
+      <!-- 多候选对比切换与未采用云端候选清理 -->
+      <div v-if="candidates.length > 0" class="voice-design-form__candidates" role="region" aria-label="音色试听候选">
+        <div class="voice-design-form__candidates-head">
+          <span class="voice-design-form__candidates-title">
+            <base-icon icon="AudioLines" :size="14" aria-hidden="true" />
+            <template v-if="candidates.length === 1">
+              当前样音已就绪（{{ formatDuration(activeCandidate?.previewDurationSec ?? 0) }}）
+            </template>
+            <template v-else>
+              已生成 {{ candidates.length }} 个候选，点击切换对比，保存时仅采用当前选中项
+            </template>
+          </span>
+          <base-button
+            v-if="unadoptedOtherCandidates.length > 0"
+            size="xs"
+            variant="ghost"
+            :loading="isCleaning"
+            :disabled="isBusy"
+            @click="handleCleanupUnadopted"
+          >
+            清理未采用候选 ({{ unadoptedOtherCandidates.length }})
+          </base-button>
+        </div>
+
+        <div v-if="candidates.length > 1" class="voice-design-form__candidate-list">
+          <button
+            v-for="item in candidates"
+            :key="item.uid"
+            type="button"
+            class="voice-design-form__candidate-pill"
+            :class="{ 'is-active': item.uid === activeCandidateId }"
+            :disabled="isBusy"
+            @click="handleSelectCandidate(item)"
+          >
+            <span>候选 {{ item.index }}</span>
+            <small class="u-tabular">{{ formatDuration(item.previewDurationSec) }}</small>
+          </button>
+        </div>
+      </div>
+
+      <div v-else-if="staleNotice" class="voice-design-form__stale-note" role="status">
+        <base-icon icon="Info" :size="14" aria-hidden="true" />
+        <span>{{ staleNotice }}</span>
+        <base-button
+          v-if="sessionUnadoptedJobIds.length > 0"
+          size="xs"
+          variant="ghost"
+          :loading="isCleaning"
+          :disabled="isBusy"
+          @click="handleCleanupSessionStale"
+        >
+          清理旧云端候选 ({{ sessionUnadoptedJobIds.length }})
+        </base-button>
+      </div>
+
+      <!-- 真实阶段反馈与等待计时（零虚假百分比） -->
+      <div v-if="isGeneratingTrial || isSaving" class="voice-design-form__progress" role="status">
+        <base-loading :size="14" />
+        <task-time :key="taskRunKey" :task-id="jobId" :fallback="stageFallback" />
+      </div>
+
+      <!-- 五态异常与核账恢复区域 -->
+      <div v-if="hasError || lastErrorJob" class="voice-design-form__error-box" role="alert">
+        <p class="voice-design-form__error">{{ errorMessage }}</p>
+        <p v-if="candidates.length > 0 && lastErrorJob" class="voice-design-form__error-keep">
+          上一版成功样音仍已保留，可直接回听或保存采用。
+        </p>
+
+        <div v-if="lastErrorJob" class="voice-design-form__error-actions">
+          <button
+            v-if="lastErrorJob.state === 'unknown'"
+            type="button"
+            class="voice-design-form__detail-toggle"
+            @click="showErrorDetails = !showErrorDetails"
+          >
+            {{ showErrorDetails ? '收起请求详情' : '查看请求详情' }}
+          </button>
+
+          <base-button
+            v-if="candidates.length > 0 && recoveryActionLabel"
+            size="xs"
+            variant="secondary"
+            :disabled="isBusy"
+            @click="handleRecoveryAction"
+          >
+            {{ recoveryActionLabel }}
+          </base-button>
+        </div>
+
+        <div v-if="lastErrorJob && lastErrorJob.state === 'unknown' && showErrorDetails" class="voice-design-form__details">
+          <div>
+            <span>任务编号：</span>
+            <code class="u-tabular">{{ lastErrorJob.id }}</code>
+          </div>
+          <div>
+            <span>百炼回执：</span>
+            <code class="u-tabular">{{ lastErrorJob.requestId || '未返回（可能尚未到达或超时中断）' }}</code>
+            <button
+              v-if="lastErrorJob.requestId"
+              type="button"
+              class="voice-design-form__copy-btn"
+              @click="handleCopyRequestId(lastErrorJob.requestId)"
+            >
+              复制编号
+            </button>
+          </div>
+          <div>
+            <span>发起时间：</span>
+            <span class="u-tabular">{{ formatTimestamp(lastErrorJob.createdAt) }}</span>
+            <template v-if="lastErrorJob.httpStatus">
+              · HTTP <span class="u-tabular">{{ lastErrorJob.httpStatus }}</span>
+            </template>
+            <template v-if="lastErrorJob.timings?.waitReceiptMs">
+              · 等待 <span class="u-tabular">{{ (lastErrorJob.timings.waitReceiptMs / 1000).toFixed(1) }} 秒</span>
+            </template>
+          </div>
+        </div>
+      </div>
 
       <div class="voice-design-form__notice">
         <base-icon icon="Info" :size="14" aria-hidden="true" />
-        <span v-if="settings.isQwenReady">首次生成会在百炼创建音色并占用名额。试听后保存沿用同一音色。</span>
+        <span v-if="settings.isQwenReady">
+          所选性别与年龄会自然融入声音描述参与生成；首次生成或「换一个」均会创建云端音色并占用名额，仅保存当前选中的候选。
+        </span>
         <template v-else>
           <span>生成前请先配置百炼千问，返回后保留当前输入。</span>
           <base-button size="xs" variant="secondary" @click="app.openSettings('speech')">去配置</base-button>
         </template>
-      </div>
-
-      <div v-if="isGeneratingTrial || isSaving">
-        <task-time :task-id="jobId" :fallback="isSaving && !isGeneratingForSave?'正在保存音色':'正在核对生成条件'" />
       </div>
     </div>
 
@@ -165,23 +287,60 @@
           </base-button>
         </div>
       </div>
+
       <div v-else class="voice-design-form__footer">
-        <base-button
-          variant="secondary"
-          :disabled="isSaving || isGeneratingTrial"
-          :loading="isGeneratingTrial"
-          @click="handleGenerateTrial"
-        >
-          <base-icon v-if="!isGeneratingTrial" icon="Sparkles" :size="14" aria-hidden="true" />
-          <span>{{ isTrialPlaying ? '暂停试听' : trialResult ? '再次试听' : '生成并试听' }}</span>
-        </base-button>
+        <div class="voice-design-form__footer-left">
+          <template v-if="activeCandidate">
+            <base-button variant="secondary" :disabled="isBusy" @click="handleTogglePlayActive">
+              <base-icon :icon="isTrialPlaying ? 'Pause' : 'Play'" :size="14" aria-hidden="true" />
+              <span>{{ isTrialPlaying ? '暂停试听' : '再次试听' }}</span>
+            </base-button>
+            <base-button
+              variant="secondary"
+              :disabled="isBusy || Boolean(promptConflict.hasConflict)"
+              :loading="isGeneratingTrial && activeAction === 'regenerate'"
+              @click="handleRegenerateAnother"
+            >
+              <base-icon
+                v-if="!(isGeneratingTrial && activeAction === 'regenerate')"
+                icon="RefreshCw"
+                :size="14"
+                aria-hidden="true"
+              />
+              <span>换一个</span>
+            </base-button>
+          </template>
+
+          <base-button
+            v-else-if="lastErrorJob && recoveryActionLabel"
+            variant="secondary"
+            :disabled="isBusy || Boolean(promptConflict.hasConflict)"
+            :loading="isGeneratingTrial"
+            @click="handleRecoveryAction"
+          >
+            <base-icon v-if="!isGeneratingTrial" icon="RefreshCw" :size="14" aria-hidden="true" />
+            <span>{{ recoveryActionLabel }}</span>
+          </base-button>
+
+          <base-button
+            v-else
+            variant="secondary"
+            :disabled="isBusy || Boolean(promptConflict.hasConflict)"
+            :loading="isGeneratingTrial"
+            @click="handleGenerateTrial"
+          >
+            <base-icon v-if="!isGeneratingTrial" icon="Sparkles" :size="14" aria-hidden="true" />
+            <span>生成并试听</span>
+          </base-button>
+        </div>
 
         <div class="voice-design-form__footer-right">
-          <base-button variant="ghost" :disabled="isSaving || isGeneratingTrial" @click="close">取消</base-button>
+          <base-button variant="ghost" :disabled="isBusy" @click="close">取消</base-button>
           <base-button
             variant="primary"
-            :disabled="isGeneratingTrial || isSaving"
+            :disabled="!canSave"
             :loading="isSaving"
+            :title="!activeCandidate ? '请先生成并试听可用样音后再保存' : ''"
             @click="handleSave"
           >
             <base-icon v-if="!isSaving" icon="Check" :size="14" aria-hidden="true" />
@@ -194,11 +353,19 @@
 </template>
 
 <script setup lang="ts">
+import { detectVoicePromptConflict, type SpeechJob } from '@foleystage/shared';
 import TaskTime from '@/components/business/task-time.vue';
-import { toast, useAudioPlayer } from '@/composables';
-import { CancelledSpeech, speechError } from '@/services/modules/desktop-voice';
+import { confirmDialog, toast, useAudioPlayer } from '@/composables';
+import { CancelledSpeech, explainJob, speechError, SpeechTrialError } from '@/services/modules/desktop-voice';
 import { useAppStore, useSettingsStore, useVoiceLibraryStore } from '@/stores';
-import type { CharacterAgeGroup, CharacterGender, VoiceActorOption, VoiceRoleType, VoiceTrialResult } from '@/types';
+import type {
+  CharacterAgeGroup,
+  CharacterGender,
+  VoiceActorOption,
+  VoiceDesignCandidate,
+  VoiceRoleType,
+  VoiceTrialResult,
+} from '@/types';
 import {
   VOICE_CLONE_PREVIEW_MAX_CHARS as maxPreviewChars,
   VOICE_DESIGN_PREVIEW_MIN_CHARS as minPreviewChars,
@@ -215,56 +382,17 @@ const isOpen = defineModel<boolean>({ default: false });
  * 父组件传入的预填人设与预留角色绑定上下文
  */
 interface Props {
-  roleDraft?: {workId?:string;title:string;profile:string;evidence:string;outline:string};
-  /**
-   * 预填音色名称
-   */
+  roleDraft?: { workId?: string; title: string; profile: string; evidence: string; outline: string };
   initialLabel?: string;
-
-  /**
-   * 预填声音描述
-   */
   initialPrompt?: string;
-
-  /**
-   * 预填试镜台词
-   */
   initialPreviewText?: string;
-
-  /**
-   * 预填声线性别
-   */
   adviceSource?: string;
   initialGender?: CharacterGender | null;
-
-  /**
-   * 预填声线年龄段
-   */
   initialAgeGroup?: CharacterAgeGroup | null;
-
-  /**
-   * 预留关联作品标识
-   */
   novelId?: string;
-
-  /**
-   * 预留关联作品名称
-   */
   novelTitle?: string;
-
-  /**
-   * 预留关联角色标识
-   */
   characterId?: string;
-
-  /**
-   * 预留关联角色名称
-   */
   characterName?: string;
-
-  /**
-   * 预留角色戏份定位（旁白与普通角色采用不同提示词句式）
-   */
   roleType?: VoiceRoleType;
 }
 
@@ -285,9 +413,6 @@ const props = withDefaults(defineProps<Props>(), {
  * 成功创建并保存设计音色后的向上通知
  */
 interface Emits {
-  /**
-   * 返回新入库的设计音色
-   */
   created: [voice: VoiceActorOption];
 }
 
@@ -296,30 +421,43 @@ const emits = defineEmits<Emits>();
 const voiceStore = useVoiceLibraryStore();
 const settings = useSettingsStore();
 const app = useAppStore();
-// 设置是独立的全屏视图，暂时收起传送到 body 的表单，保留草稿。
+
 const dialogVisible = computed({
   get: () => isOpen.value && !app.isSettingsOpen,
   set: (value: boolean) => {
     if (!app.isSettingsOpen) isOpen.value = value;
   },
 });
-const { currentTrack, playTrack, isTrackPlaying, isTrackActive, closePlayer } = useAudioPlayer();
+
+const { currentTrack, playTrack, isTrackPlaying, closePlayer } = useAudioPlayer();
 
 const DEFAULT_PREVIEW_TEXT = '外头雨越下越大，咱们把账簿摊在灯下慢慢算——这笔旧账，今夜总得有个着落。';
-const trialTrackId = 'voice-design-trial-preview';
+const trialTrackPrefix = 'voice-design-trial-preview';
 
 const label = ref('');
 const prompt = ref('');
 const previewText = ref('');
-const gender = ref<CharacterGender|null>('female');
-const ageGroup = ref<CharacterAgeGroup|null>('young');
+const gender = ref<CharacterGender | null>('female');
+const ageGroup = ref<CharacterAgeGroup | null>('young');
+
 const hasError = ref(false);
 const errorMessage = ref('');
-const jobId=ref('');
+const lastErrorJob = shallowRef<SpeechJob | null>(null);
+const showErrorDetails = ref(false);
+const saveFailed = ref(false);
+
+const jobId = ref('');
+const taskRunKey = ref(0);
 const isGeneratingTrial = ref(false);
-const trialResult = shallowRef<VoiceTrialResult | null>(null);
+const activeAction = ref<'' | 'generate' | 'regenerate' | 'recover' | 'retry'>('');
 const isSaving = ref(false);
-const isGeneratingForSave = ref(false);
+const isCleaning = ref(false);
+const staleNotice = ref('');
+
+const candidates = ref<VoiceDesignCandidate[]>([]);
+const activeCandidateId = ref('');
+const sessionUnadoptedJobIds = ref<string[]>([]);
+
 const assistButton = useTemplateRef<HTMLButtonElement>('assistButton');
 const assisting = ref(false);
 const suggestion = ref('');
@@ -327,32 +465,102 @@ const assistantBusy = ref(false);
 const hasSuggestion = ref(false);
 
 let trialSeq = 0;
+let candidateCounter = 0;
+let suppressFormWatch = false;
 
+const isBusy = computed<boolean>(() => isGeneratingTrial.value || isSaving.value || isCleaning.value);
 const promptCharCount = computed<number>(() => [...prompt.value].length);
 const previewCharCount = computed<number>(() => [...previewText.value].length);
 const dialogTitle = computed<string>(() =>
   props.characterName ? `为「${props.characterName}」设计专属声音` : '新建音色'
 );
-const isTrialPlaying = computed<boolean>(() => isTrackPlaying(trialTrackId));
+
+const promptConflict = computed(() => detectVoicePromptConflict(gender.value, ageGroup.value, prompt.value));
+
+const activeCandidate = computed<VoiceDesignCandidate | null>(
+  () => candidates.value.find((item) => item.uid === activeCandidateId.value) ?? candidates.value[0] ?? null
+);
+
+const activeTrackId = computed<string>(() =>
+  activeCandidate.value ? `${trialTrackPrefix}-${activeCandidate.value.uid}` : trialTrackPrefix
+);
+
+const isTrialPlaying = computed<boolean>(() => isTrackPlaying(activeTrackId.value));
+
+const unadoptedOtherCandidates = computed<VoiceDesignCandidate[]>(() =>
+  candidates.value.filter((item) => item.uid !== activeCandidate.value?.uid && Boolean(item.parentJobId || item.jobId))
+);
+
+const canSave = computed<boolean>(() => Boolean(activeCandidate.value) && !isBusy.value && !promptConflict.value.hasConflict);
+
 const saveButtonText = computed<string>(() => {
-  if (props.characterName) return '保存并绑定角色';
-  return trialResult.value ? '保存到我的音色' : '生成并保存';
+  if (saveFailed.value) return '重试保存';
+  return props.characterName ? '保存并绑定角色' : '保存到我的音色';
 });
 
-const revokeTrialUrl = (target: VoiceTrialResult | null): void => {
-  if (target?.previewAudioUrl?.startsWith('blob:')) {
-    URL.revokeObjectURL(target.previewAudioUrl);
+const stageFallback = computed<string>(() => {
+  if (isSaving.value) return '正在保存音色';
+  if (activeAction.value === 'recover') return '正在获取试听音频';
+  return '正在提交音色设计';
+});
+
+const recoveryActionLabel = computed<string>(() => {
+  const job = lastErrorJob.value;
+  if (!job) return '';
+  if (job.state === 'received' && job.reason !== 'DOWNLOAD_EXPIRED') return '重试下载';
+  if (job.state === 'ready' && job.remoteId && !job.hasAudio) return '重新合成试听';
+  if (job.state === 'unknown' || (job.state === 'received' && job.reason === 'DOWNLOAD_EXPIRED')) {
+    return '核对后重新生成';
+  }
+  return '重新生成';
+});
+
+const formatDuration = (sec: number): string => `${Math.max(0.1, sec).toFixed(1)}s`;
+
+const formatTimestamp = (ms: number): string => new Date(ms).toLocaleString();
+
+const revokeCandidateUrls = (list: readonly VoiceDesignCandidate[]): void => {
+  for (const item of list) {
+    if (item.previewAudioUrl?.startsWith('blob:')) {
+      URL.revokeObjectURL(item.previewAudioUrl);
+    }
   }
 };
 
-const invalidateTrial = (): void => {
-  trialSeq += 1;
-  isGeneratingTrial.value = false;
-  if (isTrackActive(trialTrackId)) {
+const closeAnyTrialPlayer = (): void => {
+  if (currentTrack.value?.id.startsWith(trialTrackPrefix)) {
     closePlayer();
   }
-  revokeTrialUrl(trialResult.value);
-  trialResult.value = null;
+};
+
+const clearSimpleError = (): void => {
+  if (!lastErrorJob.value) {
+    hasError.value = false;
+    errorMessage.value = '';
+  }
+  saveFailed.value = false;
+};
+
+const invalidateActiveCandidates = (reasonNote = ''): void => {
+  trialSeq += 1;
+  isGeneratingTrial.value = false;
+  activeAction.value = '';
+  closeAnyTrialPlayer();
+  const prevJobIds = candidates.value
+    .map((item) => item.parentJobId ?? item.jobId)
+    .filter((id): id is string => Boolean(id));
+  if (prevJobIds.length) {
+    sessionUnadoptedJobIds.value = [...new Set([...sessionUnadoptedJobIds.value, ...prevJobIds])];
+  }
+  revokeCandidateUrls(candidates.value);
+  candidates.value = [];
+  activeCandidateId.value = '';
+  lastErrorJob.value = null;
+  showErrorDetails.value = false;
+  saveFailed.value = false;
+  hasError.value = false;
+  errorMessage.value = '';
+  staleNotice.value = reasonNote;
 };
 
 const openAssistant = (): void => {
@@ -369,7 +577,7 @@ const leaveAssistant = (): void => {
 };
 
 const beforeClose = (done: () => void): void => {
-  if (isSaving.value || isGeneratingTrial.value) return;
+  if (isBusy.value) return;
   if (assisting.value) {
     leaveAssistant();
     return;
@@ -388,7 +596,10 @@ const validateForm = (): string | null => {
   if (promptLen < 1 || promptLen > maxPromptChars) {
     return '请填写 1 至 500 字的声音描述';
   }
-  if(!gender.value || !ageGroup.value) return '请确认声线性别和听感年龄';
+  if (!gender.value || !ageGroup.value) return '请确认声线性别和听感年龄';
+  if (promptConflict.value.hasConflict && promptConflict.value.message) {
+    return promptConflict.value.message;
+  }
   const previewLen = [...previewText.value.trim()].length;
   if (previewLen < minPreviewChars || previewLen > maxPreviewChars) {
     return '请填写 15 至 200 字的试镜台词';
@@ -396,63 +607,199 @@ const validateForm = (): string | null => {
   return null;
 };
 
-const handlePlayTrial = (trial: VoiceTrialResult): void => {
+const playCandidate = (candidate: VoiceDesignCandidate): void => {
+  const trackId = `${trialTrackPrefix}-${candidate.uid}`;
   playTrack({
-    id: trialTrackId,
-    title: label.value.trim() || '试听设计音色',
+    id: trackId,
+    title: `${label.value.trim() || '试听设计音色'}${candidates.value.length > 1 ? ` · 候选 ${candidate.index}` : ''}`,
     subtitle: `百炼千问 · ${prompt.value.trim().slice(0, 32)}`,
     badge: '试镜',
-    duration: trial.previewDurationSec,
-    audioUrl: trial.previewAudioUrl,
+    duration: candidate.previewDurationSec,
+    audioUrl: candidate.previewAudioUrl,
   });
 };
 
-const handleGenerateTrial = async (): Promise<void> => {
-  if (isSaving.value || isGeneratingTrial.value) return;
-  if (trialResult.value) {
-    handlePlayTrial(trialResult.value);
-    return;
-  }
+const handleTogglePlayActive = (): void => {
+  if (!activeCandidate.value) return;
+  playCandidate(activeCandidate.value);
+};
 
-  const err = validateForm();
-  if (err) {
-    hasError.value = true;
-    errorMessage.value = err;
-    return;
+const handleSelectCandidate = (candidate: VoiceDesignCandidate): void => {
+  if (isBusy.value) return;
+  activeCandidateId.value = candidate.uid;
+  saveFailed.value = false;
+  playCandidate(candidate);
+};
+
+const runTrialRequest = async (mode: 'generate' | 'regenerate' | 'recover' | 'retry'): Promise<void> => {
+  if (isBusy.value) return;
+
+  if (mode !== 'recover') {
+    const err = validateForm();
+    if (err) {
+      hasError.value = true;
+      errorMessage.value = err;
+      return;
+    }
   }
 
   hasError.value = false;
+  errorMessage.value = '';
+  saveFailed.value = false;
+  staleNotice.value = '';
   isGeneratingTrial.value = true;
+  activeAction.value = mode;
+  taskRunKey.value += 1;
+  jobId.value = '';
   const seq = ++trialSeq;
 
+  const targetErrorJob = lastErrorJob.value;
+  const retryJobId = mode === 'retry' && targetErrorJob ? targetErrorJob.id : undefined;
+  const recoverJobId = mode === 'recover' && targetErrorJob ? targetErrorJob.id : undefined;
+
   try {
-    const result = await voiceStore.generateDesignTrial({
-        onJob:id=>{jobId.value=id;},
+    const result: VoiceTrialResult = await voiceStore.generateDesignTrial({
+      onJob: (id) => {
+        jobId.value = id;
+      },
       prompt: prompt.value.trim(),
       previewText: previewText.value.trim(),
       gender: gender.value!,
       ageGroup: ageGroup.value!,
+      regenerate: mode === 'regenerate',
+      retryJobId,
+      recoverJobId,
     });
+
     if (seq !== trialSeq) {
-      revokeTrialUrl(result);
+      if (result.previewAudioUrl?.startsWith('blob:')) URL.revokeObjectURL(result.previewAudioUrl);
       return;
     }
-    trialResult.value = result;
-    handlePlayTrial(result);
+
+    lastErrorJob.value = null;
+    showErrorDetails.value = false;
+
+    const existing = result.jobId ? candidates.value.find((item) => item.jobId === result.jobId) : undefined;
+    if (existing) {
+      if (result.previewAudioUrl?.startsWith('blob:') && result.previewAudioUrl !== existing.previewAudioUrl) {
+        URL.revokeObjectURL(result.previewAudioUrl);
+      }
+      activeCandidateId.value = existing.uid;
+      playCandidate(existing);
+      return;
+    }
+
+    const nextCandidate: VoiceDesignCandidate = {
+      ...result,
+      uid: `cand-${++candidateCounter}`,
+      index: candidates.value.length + 1,
+    };
+    candidates.value = [...candidates.value, nextCandidate];
+    activeCandidateId.value = nextCandidate.uid;
+    playCandidate(nextCandidate);
   } catch (error) {
-    if (seq === trialSeq && !(error instanceof CancelledSpeech)) {
-      hasError.value = true;
+    if (seq !== trialSeq) return;
+    if (error instanceof CancelledSpeech) return;
+    hasError.value = true;
+    if (error instanceof SpeechTrialError) {
+      lastErrorJob.value = error.job;
+      errorMessage.value = explainJob(error.job);
+    } else {
       errorMessage.value = speechError(error, '试听生成失败，请稍后重试');
     }
   } finally {
     if (seq === trialSeq) {
       isGeneratingTrial.value = false;
+      activeAction.value = '';
     }
   }
 };
 
+const handleGenerateTrial = (): void => {
+  void runTrialRequest('generate');
+};
+
+const handleRegenerateAnother = (): void => {
+  void runTrialRequest('regenerate');
+};
+
+const handleRecoveryAction = (): void => {
+  const job = lastErrorJob.value;
+  if (!job) {
+    void runTrialRequest('generate');
+    return;
+  }
+  if (job.state === 'received' && job.reason !== 'DOWNLOAD_EXPIRED') {
+    void runTrialRequest('recover');
+    return;
+  }
+  if (job.state === 'ready' && job.remoteId && !job.hasAudio) {
+    void runTrialRequest('generate');
+    return;
+  }
+  if (job.state === 'unknown' || (job.state === 'received' && job.reason === 'DOWNLOAD_EXPIRED')) {
+    void runTrialRequest('retry');
+    return;
+  }
+  void runTrialRequest(candidates.value.length > 0 ? 'regenerate' : 'generate');
+};
+
+const handleCopyRequestId = async (requestId: string): Promise<void> => {
+  try {
+    await navigator.clipboard.writeText(requestId);
+    toast.success('已复制百炼请求编号');
+  } catch {
+    toast.info(`百炼请求编号：${requestId}`);
+  }
+};
+
+const runCleanup = async (ids: string[], fromActiveList: boolean): Promise<void> => {
+  if (!ids.length || isBusy.value) return;
+  const ok = await confirmDialog({
+    type: 'danger',
+    title: `清理 ${ids.length} 个未采用的云端候选？`,
+    message: '仅删除未保存、未绑定的临时云端候选以释放百炼音色名额，绝不影响已选中的候选或已入库音色，并保留原始核账记录。',
+    confirmText: '确认清理',
+  });
+  if (!ok) return;
+
+  isCleaning.value = true;
+  try {
+    const res = await voiceStore.cleanupDesignCandidates(ids);
+    const cleanedSet = new Set(res.cleanedIds);
+    if (fromActiveList && cleanedSet.size > 0) {
+      const removed = candidates.value.filter((item) => cleanedSet.has(item.parentJobId ?? item.jobId ?? ''));
+      revokeCandidateUrls(removed);
+      candidates.value = candidates.value.filter((item) => !cleanedSet.has(item.parentJobId ?? item.jobId ?? ''));
+    }
+    sessionUnadoptedJobIds.value = sessionUnadoptedJobIds.value.filter((id) => !cleanedSet.has(id));
+    if (res.failures.length > 0) {
+      toast.error(res.failures[0].message);
+    } else if (res.cleanedIds.length > 0) {
+      toast.success(`已安全清理 ${res.cleanedIds.length} 个未采用云端候选`);
+    } else {
+      toast.info('所选候选已保存、已清理或无需处理');
+    }
+  } catch (error) {
+    toast.error(speechError(error, '清理未采用云端候选失败，请重试'));
+  } finally {
+    isCleaning.value = false;
+  }
+};
+
+const handleCleanupUnadopted = (): void => {
+  const ids = unadoptedOtherCandidates.value
+    .map((item) => item.parentJobId ?? item.jobId)
+    .filter((id): id is string => Boolean(id));
+  void runCleanup(ids, true);
+};
+
+const handleCleanupSessionStale = (): void => {
+  void runCleanup([...sessionUnadoptedJobIds.value], false);
+};
+
 const handleSave = async (): Promise<void> => {
-  if (isSaving.value || isGeneratingTrial.value) return;
+  if (!canSave.value || !activeCandidate.value) return;
   if ([...label.value.trim()].length > 128) {
     hasError.value = true;
     errorMessage.value = '音色名称不能超过 128 字';
@@ -471,44 +818,39 @@ const handleSave = async (): Promise<void> => {
   }
 
   hasError.value = false;
+  errorMessage.value = '';
   isSaving.value = true;
-  const existingTrial = trialResult.value;
-  isGeneratingForSave.value = !existingTrial;
+  taskRunKey.value += 1;
+  jobId.value = '';
+
+  const chosen = activeCandidate.value;
 
   try {
-    let resolvedTrial = existingTrial;
-    if (!resolvedTrial) {
-      resolvedTrial = await voiceStore.generateDesignTrial({
-        onJob:id=>{jobId.value=id;},
-        prompt: prompt.value.trim(),
-        previewText: previewText.value.trim(),
-        gender: gender.value!,
-        ageGroup: ageGroup.value!,
-      });
-    }
-
-    trialResult.value = resolvedTrial;
-    isGeneratingForSave.value=false;
-    jobId.value='';
     const created = await voiceStore.createDesignedVoice({
-      jobId: resolvedTrial.jobId,
+      jobId: chosen.jobId,
       label: label.value.trim(),
       prompt: prompt.value.trim(),
       previewText: previewText.value.trim(),
       gender: gender.value!,
       ageGroup: ageGroup.value!,
-      remoteVoiceId: resolvedTrial.remoteVoiceId,
-      previewAudioUrl: resolvedTrial.previewAudioUrl,
-      previewDurationSec: resolvedTrial.previewDurationSec,
+      remoteVoiceId: chosen.remoteVoiceId,
+      previewAudioUrl: chosen.previewAudioUrl,
+      previewDurationSec: chosen.previewDurationSec,
       linkedNovelId: props.novelId || undefined,
       linkedNovelTitle: props.novelTitle || undefined,
       linkedCharacterId: props.characterId || undefined,
       linkedCharacterName: props.characterName || undefined,
     });
 
-    // 正式库读取持久样音，试听临时 URL 随弹窗回收。
-    if (!resolvedTrial.jobId) trialResult.value = null;
-    invalidateTrial();
+    // 保存成功：仅清理临时预览 URL，不触发任何重生成
+    saveFailed.value = false;
+    const savedParentId = chosen.parentJobId ?? chosen.jobId ?? '';
+    sessionUnadoptedJobIds.value = sessionUnadoptedJobIds.value.filter((id) => id !== savedParentId);
+    closeAnyTrialPlayer();
+    // 演示服务会复用传入的 blob URL，正式桌面端从受管文件重新读取，安全回收其他候选 URL
+    revokeCandidateUrls(candidates.value.filter((item) => Boolean(chosen.jobId) || item.uid !== chosen.uid));
+    candidates.value = [];
+    activeCandidateId.value = '';
     isOpen.value = false;
     emits('created', created);
     toast.success(
@@ -518,42 +860,66 @@ const handleSave = async (): Promise<void> => {
     );
   } catch (error) {
     if (error instanceof CancelledSpeech) return;
+    // 保存失败：完整保留当前已选中的候选样音与可试听状态，下次点击「重试保存」绝不重新创建云端音色
+    saveFailed.value = true;
     hasError.value = true;
-    errorMessage.value = speechError(error, '音色保存失败，请重试');
+    errorMessage.value = speechError(error, '音色保存失败，当前样音已保留，请点击「重试保存」');
   } finally {
     isSaving.value = false;
-    isGeneratingForSave.value = false;
   }
 };
 
 const handleReset = (): void => {
-  invalidateTrial();
+  trialSeq += 1;
+  isGeneratingTrial.value = false;
+  activeAction.value = '';
+  isSaving.value = false;
+  isCleaning.value = false;
+  closeAnyTrialPlayer();
+  revokeCandidateUrls(candidates.value);
+  candidates.value = [];
+  activeCandidateId.value = '';
+  sessionUnadoptedJobIds.value = [];
+  staleNotice.value = '';
+  lastErrorJob.value = null;
+  showErrorDetails.value = false;
+  saveFailed.value = false;
   hasError.value = false;
   errorMessage.value = '';
-  isSaving.value = false;
-  isGeneratingForSave.value = false;
+  jobId.value = '';
 };
 
 watch(
   isOpen,
   (open) => {
+    suppressFormWatch = true;
     handleReset();
     assisting.value = false;
     suggestion.value = '';
-    if (!open) return;
-    label.value = props.initialLabel || (props.characterName ? `${props.characterName} · 定制声线` : '');
-    prompt.value = props.initialPrompt || '';
-    previewText.value = props.initialPreviewText || (props.characterName ? '' : DEFAULT_PREVIEW_TEXT);
-    gender.value = props.initialGender;
-    ageGroup.value = props.initialAgeGroup;
+    if (open) {
+      label.value = props.initialLabel || (props.characterName ? `${props.characterName} · 定制声线` : '');
+      prompt.value = props.initialPrompt || '';
+      previewText.value = props.initialPreviewText || (props.characterName ? '' : DEFAULT_PREVIEW_TEXT);
+      gender.value = props.initialGender;
+      ageGroup.value = props.initialAgeGroup;
+    }
+    void nextTick(() => {
+      suppressFormWatch = false;
+    });
   },
   { immediate: true }
 );
 
-// 仅修改声音描述或试镜台词时失效已生成的试听；单独改名可复用当前试听结果。
-watch([prompt, previewText], () => {
-  if (trialResult.value || isGeneratingTrial.value) {
-    invalidateTrial();
+// 修改声音描述、试镜台词、声线性别或年龄段时，旧候选与旧错误状态立即失效；单独修改音色名称不影响已生成样音。
+watch([prompt, previewText, gender, ageGroup], () => {
+  if (suppressFormWatch) return;
+  if (candidates.value.length > 0 || isGeneratingTrial.value) {
+    invalidateActiveCandidates('声音参数已修改，旧版试听已失效，请重新生成并试听。');
+  } else if (lastErrorJob.value) {
+    lastErrorJob.value = null;
+    showErrorDetails.value = false;
+    hasError.value = false;
+    errorMessage.value = '';
   }
 });
 

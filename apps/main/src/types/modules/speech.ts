@@ -1,4 +1,4 @@
-import type { SpeechJob } from '@foleystage/shared';
+import type { SpeechJob, SpeechJobTimings } from '@foleystage/shared';
 import type { SpeechConnection } from './settings';
 
 /** 仅限进程内的传输接口。测试可注入本地应答。 */
@@ -33,6 +33,8 @@ export interface SpeechRow {
 export interface SpeechReceipt {
   usage?: Record<string, number>;
   reason?: string;
+  httpStatus?: number | null;
+  timings?: SpeechJobTimings;
   /** 只允许系统安全存储加密后的下载凭据，完成即移除。 */
   sealed?: string;
   expires?: number;
@@ -52,6 +54,7 @@ export interface SpeechManifest {
 }
 export interface SpeechReply {
   requestId: string | null;
+  httpStatus?: number;
   remoteId?: string;
   wav?: Buffer;
   url?: string;

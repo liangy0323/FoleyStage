@@ -1,0 +1,369 @@
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { EpisodeMixSummary, SegmentRecordingSummary } from '@foleystage/shared';
+import { normalizeQwenWav, waveInfo } from '@/infrastructure/audio';
+import { formatLocalDateKey, transaction } from '@/infrastructure/database';
+import { taskStatus } from '@/infrastructure/jobs';
+import { storeAudio } from '@/infrastructure/storage';
+import { NEXT, parseReply } from '@/modules/voices/qwen';
+import { rootOf } from '@/modules/works/shared';
+import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
+
+/**
+ * 查询当前单集已发布剧本各连录段最新可用的兼容录音（同时核验当前角色绑定音色未被替换或解绑）。
+ */
+export const readSegmentRecordingsMap = (
+  db: DatabaseSync,
+  workId: string,
+  episodeId: string,
+  scriptRev: number
+): Map<string, SegmentRecordingSummary> => {
+  const map = new Map<string, SegmentRecordingSummary>();
+
+  const pickedRows = db
+    .prepare(
+      `SELECT p.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at,
+              (coalesce(json_extract(req.compiled_input_json,'$.adapterVersion'),1)<2
+               AND json_array_length(req.compiled_input_json,'$.refs')>1) AS legacy_multi
+       FROM segment_picks p
+       JOIN recordings r ON r.request_id = p.request_id
+       JOIN requests req ON req.id = r.request_id
+       JOIN quotes q ON q.id = req.quote_id
+       WHERE p.work_id = ? AND p.episode_id = ? AND p.script_rev = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM request_lines rl
+           JOIN characters c ON c.work_id = q.work_id AND c.id = rl.character_id
+           JOIN request_refs rf ON rf.request_id = rl.request_id AND rf.slot = rl.slot
+           WHERE rl.request_id = req.id AND c.voice_id IS NOT rf.voice_id
+         )`
+    )
+    .all(workId, episodeId, scriptRev);
+
+  for (const row of pickedRows) {
+    map.set(String(row.segment_id), {
+      requestId: String(row.request_id),
+      assetId: String(row.asset_id),
+      durationMs: Number(row.duration_ms),
+      createdAtMs: Number(row.created_at),
+      legacyMultiVoice: Boolean(row.legacy_multi),
+    });
+  }
+
+  const compatRows = db
+    .prepare(
+      `SELECT ct.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at,
+              (coalesce(json_extract(req.compiled_input_json,'$.adapterVersion'),1)<2
+               AND json_array_length(req.compiled_input_json,'$.refs')>1) AS legacy_multi
+       FROM compatible_takes ct
+       JOIN recordings r ON r.request_id = ct.request_id
+       JOIN requests req ON req.id = r.request_id
+       JOIN quotes q ON q.id = req.quote_id
+       WHERE ct.work_id = ? AND ct.episode_id = ? AND ct.script_rev = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM request_lines rl
+           JOIN lines prev ON (prev.work_id,prev.episode_id,prev.script_rev,prev.id)=(ct.work_id,ct.episode_id,q.script_rev,rl.line_id)
+           JOIN lines curr ON (curr.work_id,curr.episode_id,curr.script_rev,curr.id)=(ct.work_id,ct.episode_id,ct.script_rev,rl.line_id)
+           WHERE rl.request_id=req.id AND (prev.intent IS NOT curr.intent OR prev.gap_after_ms IS NOT curr.gap_after_ms)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM request_lines rl
+           JOIN characters c ON c.work_id = q.work_id AND c.id = rl.character_id
+           JOIN request_refs rf ON rf.request_id = rl.request_id AND rf.slot = rl.slot
+           WHERE rl.request_id = req.id AND c.voice_id IS NOT rf.voice_id
+         )
+       ORDER BY coalesce(q.approved_at, 0) DESC, req.rowid DESC`
+    )
+    .all(workId, episodeId, scriptRev);
+
+  for (const row of compatRows) {
+    const segId = String(row.segment_id);
+    if (!map.has(segId)) {
+      map.set(segId, {
+        requestId: String(row.request_id),
+        assetId: String(row.asset_id),
+        durationMs: Number(row.duration_ms),
+        createdAtMs: Number(row.created_at),
+        legacyMultiVoice: Boolean(row.legacy_multi),
+      });
+    }
+  }
+
+  return map;
+};
+
+/**
+ * 查询单集已落盘的全部历史混音母带版本（按版本号降序，与当前角色解绑状态无关）。
+ */
+export const readEpisodeMixesList = (
+  db: DatabaseSync,
+  workId: string,
+  episodeId: string,
+  currentMixRev: number | null
+): EpisodeMixSummary[] =>
+  db
+    .prepare(
+      `SELECT rev, script_rev, duration_ms, created_at
+       FROM mixes
+       WHERE work_id = ? AND episode_id = ?
+       ORDER BY rev DESC`
+    )
+    .all(workId, episodeId)
+    .map((row) => ({
+      rev: Number(row.rev),
+      scriptRev: Number(row.script_rev),
+      durationMs: Number(row.duration_ms),
+      createdAtMs: Number(row.created_at),
+      isCurrent: currentMixRev !== null && Number(row.rev) === currentMixRev,
+    }));
+
+/**
+ * 校验并落盘单段录音 WAV，写入 recordings / marks / segment_picks 并置 requests.state = 'ready'。
+ */
+export const persistRecording = async (
+  db: DatabaseSync,
+  workId: string,
+  episodeId: string,
+  scriptRev: number,
+  segmentId: string,
+  requestId: string,
+  compiled: { lines: Array<{ lineId: string; body: string }> },
+  rawAudio: Buffer,
+  duration?: number
+): Promise<SegmentRecordingSummary> => {
+  const root = rootOf(db);
+  const wav = normalizeQwenWav(rawAudio, duration);
+  const durationMs = Math.max(100, Math.round(waveInfo(wav).seconds * 1000));
+  const assetId = await storeAudio(db, root, `projects/recordings/${episodeId}`, wav, 'wav');
+
+  let createdAtMs = Date.now();
+  transaction(db, () => {
+    const ts = Date.now();
+    createdAtMs = ts;
+    db.prepare('INSERT INTO recordings(request_id, asset_id, duration_ms) VALUES (?, ?, ?)').run(
+      requestId,
+      assetId,
+      durationMs
+    );
+
+    const totalWeight = compiled.lines.reduce((sum, l) => sum + Math.max(1, l.body.trim().length), 0);
+    let cursorMs = 0;
+    const insMark = db.prepare(
+      "INSERT INTO marks(request_id, line_id, start_ms, end_ms, quality) VALUES (?, ?, ?, ?, 'estimated')"
+    );
+    for (let i = 0; i < compiled.lines.length; i++) {
+      const line = compiled.lines[i];
+      const remainingLines = compiled.lines.length - i - 1;
+      const weight = Math.max(1, line.body.trim().length);
+      const rawEnd =
+        i === compiled.lines.length - 1
+          ? durationMs
+          : Math.min(
+              durationMs - remainingLines,
+              Math.max(cursorMs + 1, Math.round(cursorMs + (durationMs * weight) / totalWeight))
+            );
+      const endMs = Math.max(cursorMs + 1, Math.min(durationMs, rawEnd));
+      insMark.run(requestId, line.lineId, cursorMs, endMs);
+      cursorMs = Math.min(endMs, durationMs - Math.max(0, remainingLines));
+    }
+
+    db.prepare(
+      "UPDATE requests SET state = 'ready', remote_receipt='downloaded' WHERE id = ? AND state = 'received'"
+    ).run(requestId);
+
+    const currentEpRev = Number(
+      db.prepare('SELECT script_rev FROM episodes WHERE work_id = ? AND id = ?').get(workId, episodeId)?.script_rev ?? 0
+    );
+    if (currentEpRev === scriptRev) {
+      db.prepare(
+        `INSERT INTO segment_picks(work_id, episode_id, script_rev, segment_id, request_id)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(work_id, episode_id, script_rev, segment_id) DO UPDATE SET request_id = excluded.request_id`
+      ).run(workId, episodeId, scriptRev, segmentId, requestId);
+    }
+
+    db.prepare('UPDATE episodes SET updated_at = ?, last_edited_at = ? WHERE work_id = ? AND id = ?').run(
+      ts,
+      ts,
+      workId,
+      episodeId
+    );
+    db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(ts, workId);
+    db.prepare(
+      "INSERT OR IGNORE INTO activity(work_id, episode_id, local_day, kind) VALUES (?, ?, ?, 'production')"
+    ).run(workId, episodeId, formatLocalDateKey(new Date(ts)));
+  });
+
+  return { requestId, assetId, durationMs, createdAtMs };
+};
+
+/**
+ * 执行单个已进入 sending 状态的千问 Next 请求：发包、写 received、下载校验 WAV、落盘与记 ready/segment_picks。
+ */
+export const executeSendingRequest = async (
+  db: DatabaseSync,
+  transport: SpeechTransport,
+  activeControllers: Map<string, AbortController>,
+  codec: SecretCodec | undefined,
+  params: {
+    onProgress?: (label: string) => void;
+    workId: string;
+    episodeId: string;
+    scriptRev: number;
+    requestId: string;
+    segmentId: string;
+    speechConfig: SpeechConnection;
+    compiled: {
+      textPrompt: string;
+      format: string;
+      sampleRate: number;
+      channels: number;
+      lines: Array<{ lineId: string; body: string }>;
+      refs: Array<{ slot: number; assetId: string; sha256: string; mime: string }>;
+    };
+    referencesPayload: Array<{ audio_data: string }>;
+  }
+): Promise<
+  | {
+      ok: true;
+      recording: SegmentRecordingSummary;
+      providerRequestId: string | null;
+    }
+  | {
+      ok: false;
+      state: 'failed' | 'unknown' | 'received';
+      code: string;
+      message: string;
+      providerRequestId: string | null;
+    }
+> => {
+  const { workId, episodeId, scriptRev, requestId, segmentId, speechConfig, compiled, referencesPayload } = params;
+  const ctrl = new AbortController();
+  const activeKey = `${workId}:${episodeId}:${requestId}`;
+  activeControllers.set(activeKey, ctrl);
+  let providerRequestId: string | null = null;
+
+  try {
+    const notify = params.onProgress ?? taskStatus;
+    notify('正在合成配音');
+    const requestBody = {
+      model: NEXT,
+      input: {
+        seed: createHash('sha256').update(requestId).digest().readUInt32BE(0) >>> 1,
+        text_prompt: compiled.textPrompt,
+        references: referencesPayload,
+        format: compiled.format,
+        sample_rate: compiled.sampleRate,
+        channels: compiled.channels,
+      },
+    };
+
+    const rawReply = await transport.post(
+      speechConfig,
+      'SpeechSynthesizer',
+      requestBody,
+      AbortSignal.any([ctrl.signal, AbortSignal.timeout(180_000)])
+    );
+
+    const parsedReply = parseReply('audition', rawReply.status, rawReply.body);
+    providerRequestId = parsedReply.requestId;
+
+    if (parsedReply.error) {
+      const nextState = parsedReply.error === 'UNKNOWN' ? 'unknown' : 'failed';
+      db.prepare(
+        `UPDATE requests SET state = ?, provider_request_id = ?, usage_json = ?, remote_receipt = ?
+         WHERE id = ? AND state = 'sending'`
+      ).run(
+        nextState,
+        providerRequestId,
+        Object.keys(parsedReply.usage).length ? JSON.stringify(parsedReply.usage) : null,
+        parsedReply.reason ?? parsedReply.error,
+        requestId
+      );
+      const msg =
+        parsedReply.error === 'AUTH'
+          ? '百炼语音鉴权失败，请检查 API Key 与业务空间配置。'
+          : parsedReply.error === 'LIMIT'
+            ? '百炼语音服务触发限流或额度不足，请稍后重试。'
+            : parsedReply.error === 'UNKNOWN'
+              ? '百炼返回结果不明确，已记录为待核账，请核对账单后再决定是否重录。'
+              : '百炼拒绝了本次合成请求，请检查演播文本与参考音频规范。';
+      return {
+        ok: false,
+        state: nextState,
+        code: parsedReply.reason ?? parsedReply.error,
+        message: msg,
+        providerRequestId,
+      };
+    }
+
+    const expires = parsedReply.expires;
+    const until = expires ? (expires > 1e12 ? expires : expires * 1000) : Date.now() + 86400000;
+    const sealed = await codec?.encrypt(parsedReply.url!).catch(() => null);
+    db.prepare(
+      `UPDATE requests SET state = 'received', provider_request_id = ?, usage_json = ?, remote_receipt = ?
+       WHERE id = ? AND state = 'sending'`
+    ).run(
+      providerRequestId,
+      Object.keys(parsedReply.usage).length ? JSON.stringify(parsedReply.usage) : null,
+      JSON.stringify({ until, sealed: sealed?.toString('base64'), duration: parsedReply.usage.duration }),
+      requestId
+    );
+
+    let rawAudio: Buffer;
+    try {
+      notify('正在下载录音');
+      rawAudio = await transport.download(
+        parsedReply.url!,
+        speechConfig.proxyUrl,
+        AbortSignal.any([ctrl.signal, AbortSignal.timeout(120_000)])
+      );
+    } catch {
+      return {
+        ok: false,
+        state: 'received',
+        code: 'DOWNLOAD_FAILED',
+        message: '云端已完成合成但音频下载中断，已保留回执防止重复扣费，请检查网络后重试。',
+        providerRequestId,
+      };
+    }
+
+    notify('正在校验并保存录音');
+    const recording = await persistRecording(
+      db,
+      workId,
+      episodeId,
+      scriptRev,
+      segmentId,
+      requestId,
+      compiled,
+      rawAudio,
+      parsedReply.usage.duration
+    );
+    return { ok: true, recording, providerRequestId };
+  } catch {
+    const latest = db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId);
+    if (latest?.state === 'received') {
+      return {
+        ok: false,
+        state: 'received',
+        code: 'DOWNLOAD_FAILED',
+        message: '音频校验或保存失败，请在导演台处理下载回执。',
+        providerRequestId,
+      };
+    }
+    if (latest?.state === 'sending') {
+      db.prepare(
+        "UPDATE requests SET state = 'unknown', remote_receipt = 'NETWORK_UNKNOWN' WHERE id = ? AND state = 'sending'"
+      ).run(requestId);
+    }
+    return {
+      ok: false,
+      state: 'unknown',
+      code: 'NETWORK_UNKNOWN',
+      message: '网络中断或结果不明，已记为待核账且不会自动重发，请先核对百炼账单。',
+      providerRequestId,
+    };
+  } finally {
+    activeControllers.delete(activeKey);
+  }
+};

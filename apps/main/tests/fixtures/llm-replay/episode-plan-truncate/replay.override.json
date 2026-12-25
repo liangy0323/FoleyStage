@@ -1,0 +1,60 @@
+{
+  "patches": [
+    {
+      "at": 0,
+      "entry": {
+        "kind": "truncate",
+        "deltas": ["{\"scenes\":[{\"id\":\"s1\",\"direction\":\"紧迫\"}],\"lines\":[{\"id\":\"L1\""],
+        "usage": { "prompt_tokens": 500, "completion_tokens": 16384, "total_tokens": 16884 }
+      }
+    },
+    {
+      "at": 1,
+      "entry": {
+        "kind": "chunks",
+        "json": {
+          "scenes": [{ "id": "s1", "direction": "雨夜旧宅低沉推进" }],
+          "lines": [
+            {
+              "id": "L1",
+              "sceneId": "s1",
+              "speakerType": "narrator",
+              "speakerName": "旁白",
+              "body": "{{fromRequest:manuscriptChunk\":\"([^\"]+)\"}}",
+              "sourceRelation": "quote",
+              "sourceQuote": "{{fromRequest:manuscriptChunk\":\"([^\"]+)\"}}",
+              "direction": "稳健铺陈前情，句尾留气口"
+            }
+          ],
+          "segments": [{ "id": "seg1", "lineIds": ["L1"], "reason": "拆段前半" }],
+          "soundCues": []
+        },
+        "usage": { "prompt_tokens": 280, "completion_tokens": 150, "total_tokens": 430 }
+      }
+    },
+    {
+      "at": 2,
+      "entry": {
+        "kind": "chunks",
+        "json": {
+          "scenes": [{ "id": "s1", "direction": "雨夜旧宅收束" }],
+          "lines": [
+            {
+              "id": "L1",
+              "sceneId": "s1",
+              "speakerType": "narrator",
+              "speakerName": "旁白",
+              "body": "{{fromRequest:manuscriptChunk\":\"([^\"]+)\"}}",
+              "sourceRelation": "quote",
+              "sourceQuote": "{{fromRequest:manuscriptChunk\":\"([^\"]+)\"}}",
+              "direction": "放慢收束尾音，留出余韵"
+            }
+          ],
+          "segments": [{ "id": "seg1", "lineIds": ["L1"], "reason": "拆段后半" }],
+          "soundCues": []
+        },
+        "usage": { "prompt_tokens": 270, "completion_tokens": 148, "total_tokens": 418 }
+      }
+    }
+  ]
+}

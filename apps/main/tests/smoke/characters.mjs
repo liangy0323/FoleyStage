@@ -67,12 +67,12 @@ if (!process.versions.electron) {
     .whenReady()
     .then(async () => {
       const dist = path.resolve(path.dirname(file), '../../../renderer/dist');
-      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
-      const { createWorksService } = require('../../dist/core/works.js');
-      const { SettingsService } = require('../../dist/core/settings-service.js');
-      const { systemSecretCodec } = require('../../dist/core/settings-secrets.js');
-      const { storeAudio } = require('../../dist/speech/files.js');
-      const { qwenTransport, PLUS } = require('../../dist/speech/qwen.js');
+      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
+      const { createWorksService } = require('../../dist/modules/works/index.js');
+      const { SettingsService } = require('../../dist/modules/settings/service.js');
+      const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
+      const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
+      const { qwenTransport, PLUS } = require('../../dist/modules/voices/qwen.js');
 
       initializeDatabase(root);
       const db = getDatabase();
@@ -92,7 +92,9 @@ if (!process.versions.electron) {
         posts += 1;
         assert.equal(phase, 'cast-and-bind', '重启阶段不应发起任何云端请求');
         assert.equal(action, 'customization');
-        assert.equal(body.input.voice_prompt, '语速偏慢，尾音微沉，像在雨夜炉边娓娓道来');
+        assert.equal(body.input.voice_prompt, '中年男声，语速偏慢，尾音微沉，像在雨夜炉边娓娓道来');
+        assert.equal('gender' in body.input, false);
+        assert.equal('age' in body.input, false);
         assert.equal(body.input.preview_text, '旧钟停下的时候，窗外的雨声也跟着停了。');
         return {
           status: 200,
@@ -222,8 +224,8 @@ if (!process.versions.electron) {
           nodeIntegration: false,
         },
       });
-      require('../../dist/core/window-manager.js').configureWindowPermissions(win);
-      require('../../dist/core/window-manager.js').getMainWindow = () => win;
+      require('../../dist/infrastructure/window/window-manager.js').configureWindowPermissions(win);
+      require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
       require('../../dist/ipc/index.js').registerIpcHandlers();
 
       await win.loadURL(DEV_RENDERER_URL);
@@ -446,9 +448,19 @@ if (!process.versions.electron) {
             await delay(220);
           }
           await shot('05-design-voice-1366x768.png');
-          await click('.voice-design-form__footer button', '保存并绑定角色');
+          assertOk(
+            Boolean(find('.voice-design-form__footer button', '保存并绑定角色')?.disabled),
+            '无可用样音时保存并绑定按钮必须禁用'
+          );
+          await click('.voice-design-form__footer button', '生成并试听');
           await wait(() => find('.base-confirm', '确认创建千问音色'), '弹出付费二次确认框');
           await click('.base-confirm button', '确认创建');
+          await wait(
+            () => Boolean(find('.voice-design-form__footer button', '换一个')) &&
+              !find('.voice-design-form__footer button', '保存并绑定角色')?.disabled,
+            '试听生成成功后解锁保存并绑定角色与换一个'
+          );
+          await click('.voice-design-form__footer button', '保存并绑定角色');
           await wait(
             () =>
               Boolean(

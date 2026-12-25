@@ -125,6 +125,12 @@
         </div>
       </div>
 
+      <div v-if="props.mode !== 'prepare' && props.status === 'running'" class="studio-progress__actions">
+        <base-button variant="secondary" size="sm" :disabled="props.stopping" @click="emits('stop')">
+          {{ props.stopping ? '正在停止后续制作…' : '停止后续制作' }}
+        </base-button>
+      </div>
+
       <footer>
         <task-time v-if="mode !== 'prepare'" :pulse="message" />
         <span class="u-tabular">{{ props.note }}</span>
@@ -179,6 +185,7 @@ interface Props {
   totalChunks?: number | null;
   doneSegments?: number;
   totalSegments?: number;
+  stopping?: boolean;
   reason?: string | null;
   message?: string;
 }
@@ -189,6 +196,7 @@ const props = withDefaults(defineProps<Props>(), {
   totalChunks: null,
   doneSegments: 0,
   totalSegments: 0,
+  stopping: false,
   reason: null,
   message: '',
 });

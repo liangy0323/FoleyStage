@@ -5,7 +5,7 @@ PRAGMA recursive_triggers = ON;
 BEGIN IMMEDIATE;
 -- 应用标识与初始结构版本和业务表同事务写入，失败时一并回滚。
 PRAGMA application_id = 0x464F4C59;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 -- 文件由主进程导入受管目录。替换内容产生新资产。引用路径永远相对该目录。
 CREATE TABLE assets (
@@ -1290,6 +1290,9 @@ CREATE TABLE ai_steps (
   error_code TEXT,
   started_at INTEGER NOT NULL,
   finished_at INTEGER CHECK(finished_at>=started_at),
+  prompt_version TEXT,
+  first_response_ms INTEGER CHECK(first_response_ms IS NULL OR first_response_ms>=0),
+  context_meta_json TEXT CHECK(context_meta_json IS NULL OR json_valid(context_meta_json)),
   PRIMARY KEY(run_id,step_no),
   CHECK((state='running')=(finished_at IS NULL)),
   CHECK((kind='checkpoint')=(checkpoint_json IS NOT NULL)),
@@ -1340,4 +1343,65 @@ BEGIN SELECT RAISE(ABORT,'AI 步骤身份与已结束的记录不可改写'); EN
 CREATE TRIGGER ai_steps_kept BEFORE DELETE ON ai_steps
 WHEN EXISTS(SELECT 1 FROM ai_runs WHERE id=OLD.run_id)
 BEGIN SELECT RAISE(ABORT,'AI 步骤随任务清理'); END;
+
+-- 统一后台制作流水线主表（涵盖单段试制、整集制作、局部返录与纯混音）。
+-- 同集同时仅允许存在一条活跃制作任务，防止并发提交与重复计费。
+CREATE TABLE production_runs (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  episode_id TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK(scope IN ('trial','episode')),
+  segment_id TEXT,
+  force_rerecord INTEGER NOT NULL DEFAULT 0 CHECK(force_rerecord IN (0,1)),
+  mode TEXT NOT NULL CHECK(mode IN ('record_and_mix','remix_only','trial_record','trial_reuse')),
+  workspace_id TEXT NOT NULL DEFAULT '',
+  base_script_rev INTEGER NOT NULL CHECK(base_script_rev > 0),
+  current_script_rev INTEGER NOT NULL CHECK(current_script_rev >= base_script_rev),
+  approved_scope_hash TEXT NOT NULL CHECK(length(trim(approved_scope_hash)) > 0),
+  manifest_json TEXT NOT NULL CHECK(json_valid(manifest_json) AND json_extract(manifest_json,'$.schemaVersion') IS 1),
+  quote_id TEXT REFERENCES quotes(id) ON DELETE SET NULL,
+  state TEXT NOT NULL DEFAULT 'planned' CHECK(state IN (
+    'planned','running_sfx','verifying_scope','running_speech','mixing',
+    'succeeded','paused','stopped','scope_changed','failed','cancelled'
+  )),
+  approved_at INTEGER,
+  consent_at INTEGER,
+  expires_at INTEGER NOT NULL,
+  reason_code TEXT,
+  error_message TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL CHECK(updated_at >= created_at),
+  finished_at INTEGER CHECK(finished_at IS NULL OR finished_at >= created_at),
+  CHECK((scope = 'trial') = (segment_id IS NOT NULL)),
+  FOREIGN KEY(work_id, episode_id) REFERENCES episodes(work_id, id) ON DELETE CASCADE
+) STRICT;
+
+CREATE UNIQUE INDEX production_runs_active ON production_runs(work_id, episode_id)
+  WHERE state IN ('running_sfx','verifying_scope','running_speech','mixing');
+
+CREATE INDEX production_runs_episode ON production_runs(work_id, episode_id, updated_at DESC);
+
+CREATE TABLE production_run_effects (
+  run_id TEXT NOT NULL REFERENCES production_runs(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL CHECK(ordinal > 0),
+  prompt_key TEXT NOT NULL CHECK(length(trim(prompt_key)) > 0),
+  cue_ids_json TEXT NOT NULL CHECK(json_valid(cue_ids_json) AND json_type(cue_ids_json) IS 'array'),
+  prompt TEXT NOT NULL CHECK(length(trim(prompt)) > 0),
+  seconds INTEGER NOT NULL CHECK(seconds > 0),
+  generation_job_id TEXT REFERENCES generation_jobs(id) ON DELETE SET NULL,
+  retry_job_id TEXT REFERENCES generation_jobs(id) ON DELETE SET NULL,
+  library_item_id TEXT REFERENCES library_items(id) ON DELETE SET NULL,
+  state TEXT NOT NULL DEFAULT 'planned' CHECK(state IN ('planned','sending','received','ready','attached','failed','unknown','cancelled')),
+  error_message TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(run_id, ordinal)
+) STRICT;
+
+-- 未落库云端候选音色的安全清理审计表（避免误删已保存、已绑定或仍被引用的音色）。
+CREATE TABLE job_cloud_deletions (
+  job_id TEXT PRIMARY KEY REFERENCES generation_jobs(id),
+  remote_id TEXT NOT NULL CHECK(length(trim(remote_id)) > 0),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
+  deleted_at INTEGER NOT NULL
+) STRICT;
 COMMIT;

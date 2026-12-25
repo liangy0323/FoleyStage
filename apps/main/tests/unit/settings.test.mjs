@@ -9,9 +9,9 @@ import { it } from 'node:test';
 import { connect } from 'node:net';
 
 const require = createRequire(import.meta.url);
-const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
-const { SettingsService } = require('../../dist/core/settings-service.js');
-const { createConnectionCheck } = require('../../dist/core/settings-probe.js');
+const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
+const { SettingsService } = require('../../dist/modules/settings/service.js');
+const { createConnectionCheck } = require('../../dist/modules/settings/probe.js');
 const { getThinkingCapability } = require('@foleystage/shared');
 const undici = require('undici');
 const direct = { proxyMode: 'direct', customProxyUrl: '' };
@@ -330,7 +330,7 @@ it('并发检测仅给指定服务走代理，全局与独立代理互不串线�
 
 it('根目录切换与重启保留旧音频、头像和去重引用，非法路径不覆盖原值', async (t) => {
   const { service, restart, root } = setup(t);
-  const { storeAudio, storeAvatar, readMedia } = require('../../dist/speech/files.js');
+  const { storeAudio, storeAvatar, readMedia } = require('../../dist/infrastructure/storage/index.js');
   const set = (workRoot) => service.apply({ type: 'preferences', patch: { workRoot } });
   const a = path.join(root, 'a'),
     b = path.join(root, 'b');
@@ -355,7 +355,7 @@ it('根目录切换与重启保留旧音频、头像和去重引用，非法路�
 
 it('仅清理当前根目录内已确认的内置样音，拒绝过期清单、目录链接，保留其他文件和时间', async (t) => {
   const { service, restart, root } = setup(t);
-  const { cachePreview, inspectLocal, clearCache } = require('../../dist/core/local-maintenance.js');
+  const { cachePreview, inspectLocal, clearCache } = require('../../dist/modules/settings/maintenance.js');
   const { mkdirSync, writeFileSync, symlinkSync } = require('node:fs');
   const workRoot = path.join(root, 'workspace');
   await service.apply({ type: 'preferences', patch: { workRoot } });
@@ -385,7 +385,7 @@ it('仅清理当前根目录内已确认的内置样音，拒绝过期清单、�
 });
 
 it('更新源未配不联网，拒绝非 HTTPS 和无效响应，失败后可重试，稳定版本按数字比较', async () => {
-  const { checkUpdates } = require('../../dist/core/local-maintenance.js');
+  const { checkUpdates } = require('../../dist/modules/settings/maintenance.js');
   let count = 0;
   const request = async (_url, options) => {
     count++;

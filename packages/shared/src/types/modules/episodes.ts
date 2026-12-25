@@ -918,7 +918,246 @@ export interface EpisodeStudioDetail {
   exports: EpisodeExportSummary[];
   canRemixOnly: boolean;
   pendingPrepareRun: EpisodePrepareRunSummary | null;
+  activeProductionJob?: ProductionJobSnapshot | null;
 }
+
+/**
+ * 统一后台制作流水线的制作范围
+ */
+export type ProductionJobScope = 'trial' | 'episode';
+
+/**
+ * 统一后台制作流水线的执行模式
+ */
+export type ProductionJobMode = 'record_and_mix' | 'remix_only' | 'trial_record' | 'trial_reuse';
+
+/**
+ * 统一后台制作流水线的持久化状态机
+ */
+export type ProductionJobState =
+  | 'planned'
+  | 'running_sfx'
+  | 'verifying_scope'
+  | 'running_speech'
+  | 'mixing'
+  | 'succeeded'
+  | 'paused'
+  | 'stopped'
+  | 'scope_changed'
+  | 'failed'
+  | 'cancelled';
+
+/**
+ * 统一后台制作流水线中的单条去重音效条目
+ */
+export interface ProductionJobEffectItem {
+  ordinal: number;
+  promptKey: string;
+  cueIds: string[];
+  label: string;
+  prompt: string;
+  seconds: number;
+  generationJobId: string | null;
+  retryJobId: string | null;
+  libraryItemId: string | null;
+  state: 'planned' | 'sending' | 'received' | 'ready' | 'attached' | 'failed' | 'unknown' | 'cancelled';
+  errorMessage: string | null;
+}
+
+/**
+ * 制作预检阶段的音效汇总统计（主进程统一去重与回执核对）
+ */
+export interface ProductionJobEffectsSummary {
+  cueCount: number;
+  uniqueCount: number;
+  newRequestCount: number;
+  retryRequestCount: number;
+  reuseOrRecoverCount: number;
+  items: ProductionJobEffectItem[];
+}
+
+/**
+ * 规划统一后台制作任务入参（支持单段试制与整集制作/返录/纯混音）
+ */
+export interface PlanProductionJobInput {
+  workId: string;
+  episodeId: string;
+  baseScriptRev: number;
+  scope: ProductionJobScope;
+  segmentId?: string;
+  forceRerecord?: boolean;
+}
+
+/**
+ * 规划统一后台制作任务结果（零云端计费请求）
+ */
+export type PlanProductionJobResult =
+  | {
+      ok: true;
+      jobId: string;
+      scope: ProductionJobScope;
+      mode: ProductionJobMode;
+      workId: string;
+      episodeId: string;
+      baseScriptRev: number;
+      model: string;
+      workspaceId: string;
+      expiresAtMs: number;
+      estimatedMicros: number | null;
+      effects: ProductionJobEffectsSummary;
+      trial?: {
+        segmentId: string;
+        segmentNumber: number;
+        firstPosition: number;
+        lastPosition: number;
+        lineCount: number;
+        sceneSound: string | null;
+        reused: boolean;
+        reusedRecording: SegmentRecordingSummary | null;
+        compiledPreview: string;
+        references: TrialReferenceDisclosure[];
+      };
+      episode?: {
+        mode: 'record_and_mix' | 'remix_only';
+        recordSegments: ProduceSegmentPlanItem[];
+        reuseSegments: ProduceSegmentPlanItem[];
+        newLineCount: number;
+        reusedLineCount: number;
+        references: TrialReferenceDisclosure[];
+        pendingCueLabels: string[];
+      };
+    }
+  | {
+      ok: false;
+      code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
+      message: string;
+      firstIssueLineId: string | null;
+      issues: string[];
+      activeJobId?: string | null;
+    };
+
+/**
+ * 统一后台制作任务的可查询与可重连状态快照（seq 单调递增）
+ */
+export interface ProductionJobSnapshot {
+  jobId: string;
+  workId: string;
+  episodeId: string;
+  scope: ProductionJobScope;
+  segmentId: string | null;
+  mode: ProductionJobMode;
+  state: ProductionJobState;
+  stopping: boolean;
+  seq: number;
+  baseScriptRev: number;
+  currentScriptRev: number;
+  stepIndex: number;
+  doneEffects: number;
+  totalEffects: number;
+  doneSegments: number;
+  totalSegments: number;
+  doneLines: number;
+  totalLines: number;
+  reusedLines: number;
+  activeTaskId: string | null;
+  message: string;
+  reasonCode: string | null;
+  errorMessage: string | null;
+  failedCueId: string | null;
+  mixRev: number | null;
+  recordedCount: number;
+  reusedCount: number;
+  effects: ProductionJobEffectItem[];
+  createdAtMs: number;
+  updatedAtMs: number;
+  finishedAtMs: number | null;
+}
+
+/**
+ * 主进程主动广播的统一后台制作任务事件
+ */
+export interface ProductionJobEvent {
+  type: 'started' | 'progress' | 'stopping' | 'settled';
+  seq: number;
+  snapshot: ProductionJobSnapshot;
+  detail?: EpisodeStudioDetail | null;
+}
+
+/**
+ * 确认启动统一后台制作任务入参
+ */
+export interface ConfirmProductionJobInput {
+  workId: string;
+  episodeId: string;
+  jobId: string;
+  approveCost: boolean;
+  consentToUpload: boolean;
+}
+
+/**
+ * 确认启动统一后台制作任务回执（立即返回活跃任务快照，后台异步执行）
+ */
+export type ConfirmProductionJobResult =
+  | {
+      ok: true;
+      snapshot: ProductionJobSnapshot;
+    }
+  | {
+      ok: false;
+      code: string;
+      message: string;
+      snapshot?: ProductionJobSnapshot | null;
+    };
+
+/**
+ * 取消尚未启动的统一后台制作报价
+ */
+export interface CancelProductionJobInput {
+  workId: string;
+  episodeId: string;
+  jobId: string;
+}
+
+/**
+ * 主动停止执行中的统一后台制作任务（停止后续未提交计费请求，保留已提交回执与已完成资产）
+ */
+export interface StopProductionJobInput {
+  workId: string;
+  episodeId: string;
+  jobId: string;
+}
+
+/**
+ * 恢复中断或失败的统一后台制作任务入参
+ */
+export interface ResumeProductionJobInput {
+  workId: string;
+  episodeId: string;
+  jobId?: string;
+}
+
+/**
+ * 恢复中断或失败制作任务的结果：优先免费续传已返回回执，涉及新增计费或范围变化时要求重新确认
+ */
+export type ResumeProductionJobResult =
+  | {
+      action: 'recovered_free';
+      recoveredCount: number;
+      snapshot: ProductionJobSnapshot | null;
+      detail: EpisodeStudioDetail;
+      message: string;
+    }
+  | {
+      action: 'replan_required';
+      plan: PlanProductionJobResult;
+      detail: EpisodeStudioDetail;
+      message: string;
+    }
+  | {
+      action: 'already_running';
+      snapshot: ProductionJobSnapshot;
+      detail: EpisodeStudioDetail;
+    };
 
 /**
  * 在导演台原位修改单句说话人或演播指导（追加发布新 script_rev）
@@ -1006,6 +1245,14 @@ export interface EpisodesAPI {
   confirmEpisodeProduce: (input: ConfirmEpisodeProduceInput) => Promise<ConfirmEpisodeProduceResult>;
   cancelProduceQuote: (input: CancelProduceQuoteInput) => Promise<boolean>;
   onProduceProgress: (listener: (progress: EpisodeProduceProgress) => void) => () => void;
+  planProductionJob: (input: PlanProductionJobInput) => Promise<PlanProductionJobResult>;
+  confirmProductionJob: (input: ConfirmProductionJobInput) => Promise<ConfirmProductionJobResult>;
+  cancelProductionJob: (input: CancelProductionJobInput) => Promise<boolean>;
+  stopProductionJob: (input: StopProductionJobInput) => Promise<boolean>;
+  getProductionJob: (jobId: string) => Promise<ProductionJobSnapshot | null>;
+  getActiveProductionJob: (workId: string, episodeId: string) => Promise<ProductionJobSnapshot | null>;
+  resumeProductionJob: (input: ResumeProductionJobInput) => Promise<ResumeProductionJobResult>;
+  onProductionJobEvent: (listener: (event: ProductionJobEvent) => void) => () => void;
   readMixAudio: (input: ReadMixAudioInput) => Promise<Uint8Array>;
   exportMix: (input: ExportMixInput) => Promise<ExportMixResult>;
 }

@@ -1,9 +1,12 @@
 import type {
   BatchAssignSpeakerInput,
   CancelProduceQuoteInput,
+  CancelProductionJobInput,
   CancelTrialQuoteInput,
   ConfirmEpisodeProduceInput,
   ConfirmEpisodeProduceResult,
+  ConfirmProductionJobInput,
+  ConfirmProductionJobResult,
   ConfirmSegmentTrialInput,
   ConfirmSegmentTrialResult,
   CreateSingleEpisodeInput,
@@ -15,10 +18,11 @@ import type {
   DirectorDiscussResult,
   DirectorStopInput,
   DirectorUndoInput,
-  EpisodeLine, EpisodeSegment,
+  EpisodeLine,
   EpisodePrepareProgress,
   EpisodeProduceProgress,
   EpisodeScriptMutationResult,
+  EpisodeSegment,
   EpisodeStudioDetail,
   ExportMixInput,
   ExportMixResult,
@@ -26,22 +30,35 @@ import type {
   ExtractCastResult,
   PlanEpisodeProduceInput,
   PlanEpisodeProduceResult,
+  PlanProductionJobInput,
+  PlanProductionJobResult,
   PlanSegmentTrialInput,
   PlanSegmentTrialResult,
   PrecheckGenerateResult,
   PrepareEpisodeInput,
   PrepareEpisodeResult,
+  ProductionJobEvent,
+  ProductionJobSnapshot,
   ReadMixAudioInput,
   ReadSegmentAudioInput,
   RemoveSoundCueInput,
+  ResumeProductionJobInput,
+  ResumeProductionJobResult,
   SaveSoundCueInput,
   SkipPendingCuesInput,
+  SpeechConfirmation,
+  SpeechInput,
+  SpeechJob,
+  SpeechPlan,
+  SpeechSave,
   StopPrepareInput,
+  StopProductionJobInput,
   ToggleSegmentBreakInput,
   UpdateEpisodeLineInput,
   UpdateSegmentSoundInput,
   WorkDefaultMode,
 } from '@foleystage/shared';
+import type { JobRegistryService } from './infrastructure';
 import type { SpeechTransport } from './speech';
 
 /**
@@ -198,6 +215,17 @@ export interface WorkerLike {
 }
 
 /**
+ * 统一后台制作流水线调用独立音效服务所需的最小契约（主进程共享 SpeechService，单测可注入轻量替身）
+ */
+export interface SpeechEffectRunner {
+  plan: (raw: SpeechInput, repeat?: boolean | { retryJobId: string }) => Promise<SpeechPlan>;
+  confirm: (raw: SpeechConfirmation) => Promise<SpeechJob>;
+  recover: (id: string) => Promise<SpeechJob>;
+  save: (raw: SpeechSave) => Promise<string>;
+  cancel: (id: string) => boolean;
+}
+
+/**
  * 创建单集服务时的依赖与调参选项
  */
 export interface EpisodesServiceOptions {
@@ -207,9 +235,14 @@ export interface EpisodesServiceOptions {
   maxChunkChars?: number;
   /** 可选封面图片解码校验 */
   verifyImage?: (bytes: Buffer) => void;
-  /** 可选千问语音传输替身（默认直连正式 qwenTransport） */
+  /** 可选安全存储加解密器 */
   codec?: import('@/types').SecretCodec;
+  /** 可选千问语音传输替身（默认直连正式 qwenTransport） */
   speechTransport?: SpeechTransport;
+  /** 可选共享音效生成服务（用于统一后台制作流水线） */
+  speech?: SpeechEffectRunner;
+  /** 可选共享后台任务注册表 */
+  jobs?: JobRegistryService;
   /** 可选试制报价有效期毫秒数（默认 10 分钟，单测可设极短验证过期拦截） */
   quoteTtlMs?: number;
 }
@@ -352,13 +385,108 @@ export interface EpisodeProductionService {
   confirmSegmentTrial: (rawInput: ConfirmSegmentTrialInput) => Promise<ConfirmSegmentTrialResult>;
   readSegmentAudio: (rawInput: ReadSegmentAudioInput) => Promise<Uint8Array>;
   planEpisodeProduce: (rawInput: PlanEpisodeProduceInput) => Promise<PlanEpisodeProduceResult>;
+  cancelProduceQuote: (rawInput: CancelProduceQuoteInput) => boolean;
   confirmEpisodeProduce: (
     rawInput: ConfirmEpisodeProduceInput,
     onProgress: (event: EpisodeProduceProgress) => void
   ) => Promise<ConfirmEpisodeProduceResult>;
-  cancelProduceQuote: (rawInput: CancelProduceQuoteInput) => boolean;
+  planProductionJob: (rawInput: PlanProductionJobInput) => Promise<PlanProductionJobResult>;
+  confirmProductionJob: (rawInput: ConfirmProductionJobInput) => Promise<ConfirmProductionJobResult>;
+  cancelProductionJob: (rawInput: CancelProductionJobInput) => boolean;
+  stopProductionJob: (rawInput: StopProductionJobInput) => boolean;
+  getProductionJob: (jobId: string) => ProductionJobSnapshot | null;
+  getActiveProductionJob: (workId: string, episodeId: string) => ProductionJobSnapshot | null;
+  resumeProductionJob: (rawInput: ResumeProductionJobInput) => Promise<ResumeProductionJobResult>;
+  subscribeProductionJobEvents: (listener: (event: ProductionJobEvent) => void) => () => void;
   recover: (input: import('@foleystage/shared').EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   readMixAudio: (rawInput: ReadMixAudioInput) => Promise<Uint8Array>;
+}
+
+/**
+ * 统一后台制作流水线持久化在 production_runs.manifest_json 中的可核对清单
+ */
+export interface ProductionRunManifest {
+  schemaVersion: 1;
+  scope: 'trial' | 'episode';
+  segmentId: string | null;
+  forceRerecord: boolean;
+  mode: 'record_and_mix' | 'remix_only' | 'trial_record' | 'trial_reuse';
+  model: string;
+  workspaceId: string;
+  vocalScopeHash: string;
+  authorizedCueIds: string[];
+  totalEffects: number;
+  totalSegments: number;
+  totalLines: number;
+  reusedLines: number;
+  reusedSegmentCount: number;
+  estimatedMicros: number | null;
+}
+
+/**
+ * 主进程规划后的单条已解析参考干声信息
+ */
+export interface ResolvedVoiceReference {
+  slot: number;
+  characterId: string;
+  characterName: string;
+  refId: string;
+  voiceId: string;
+  voiceName: string;
+  voiceVersion: string;
+  assetId: string;
+  sha256: string;
+  durationMs: number;
+  bytes: number;
+  mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
+  source: 'design' | 'clone' | 'builtin' | 'derived';
+  rightsRef: string;
+}
+
+/**
+ * 主进程规划后的单段待录制人声规格（纯内存计划，未写 quotes）
+ */
+export interface PlannedVocalSegmentJob {
+  segmentId: string;
+  segmentNumber: number;
+  firstPosition: number;
+  lastPosition: number;
+  sceneSound: string | null;
+  characterNames: string[];
+  inputHash: string;
+  compiledInput: {
+    schemaVersion: 1;
+    adapterVersion: number;
+    model: string;
+    workspaceId: string;
+    workId: string;
+    episodeId: string;
+    segmentId: string;
+    sceneSound: string | null;
+    format: 'wav';
+    sampleRate: number;
+    channels: number;
+    textPrompt: string;
+    lines: Array<{
+      ordinal: number;
+      lineId: string;
+      characterId: string;
+      body: string;
+      direction: string;
+      slot: number;
+    }>;
+    refs: Array<{
+      slot: number;
+      refId: string;
+      voiceId: string;
+      voiceVersion: string;
+      assetId: string;
+      sha256: string;
+      mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
+    }>;
+  };
+  segLines: Array<{ id: string; characterId: string; slot: number }>;
+  refs: ResolvedVoiceReference[];
 }
 
 /**
@@ -400,6 +528,14 @@ export interface EpisodesMainService {
     onProgress: (event: EpisodeProduceProgress) => void
   ) => Promise<ConfirmEpisodeProduceResult>;
   cancelProduceQuote: (rawInput: CancelProduceQuoteInput) => boolean;
+  planProductionJob: (rawInput: PlanProductionJobInput) => Promise<PlanProductionJobResult>;
+  confirmProductionJob: (rawInput: ConfirmProductionJobInput) => Promise<ConfirmProductionJobResult>;
+  cancelProductionJob: (rawInput: CancelProductionJobInput) => boolean;
+  stopProductionJob: (rawInput: StopProductionJobInput) => boolean;
+  getProductionJob: (jobId: string) => ProductionJobSnapshot | null;
+  getActiveProductionJob: (workId: string, episodeId: string) => ProductionJobSnapshot | null;
+  resumeProductionJob: (rawInput: ResumeProductionJobInput) => Promise<ResumeProductionJobResult>;
+  subscribeProductionJobEvents: (listener: (event: ProductionJobEvent) => void) => () => void;
   recover: (input: import('@foleystage/shared').EpisodeRecoveryInput) => Promise<EpisodeStudioDetail>;
   readMixAudio: (rawInput: ReadMixAudioInput) => Promise<Uint8Array>;
   exportMix: (rawInput: ExportMixInput) => Promise<ExportMixResult>;
@@ -407,3 +543,117 @@ export interface EpisodesMainService {
 
 export type ProductionLine = Pick<EpisodeLine, 'id'|'position'|'body'|'gapAfterMs'|'characterId'|'triggers'>;
 export type ProductionBoundary = Pick<EpisodeSegment, 'id'|'firstLineId'|'lastLineId'|'carryIn'|'sceneSound'|'reason'|'lockedBefore'|'estimatedMs'>;
+
+/**
+ * 已发布单集剧本的完整只读快照
+ */
+export interface ScriptSnapshot {
+  sourceRev: number;
+  bookRev: number;
+  mode: WorkDefaultMode;
+  context: import('@foleystage/shared').EpisodeDirectorContext;
+  scenes: import('@foleystage/shared').EpisodeScene[];
+  lines: EpisodeLine[];
+  segments: EpisodeSegment[];
+  soundCues: import('@foleystage/shared').EpisodeSoundCue[];
+}
+
+/**
+ * 事务内写入新版本剧本（append-only）的标准参数
+ */
+export interface PublishScriptParams {
+  workId: string;
+  episodeId: string;
+  sourceRev: number;
+  bookRev: number;
+  mode: WorkDefaultMode;
+  context: import('@foleystage/shared').EpisodeDirectorContext;
+  scenes: Array<{
+    id: string;
+    listener: string | null;
+    context: string | null;
+    turningPoint: string | null;
+    direction: string;
+  }>;
+  lines: Array<{
+    id: string;
+    position: number;
+    sceneId: string;
+    characterId: string | null;
+    body: string;
+    publicName: string | null;
+    expression: string | null;
+    intent: string | null;
+    unresolvedName: string | null;
+    attributionEvidence: string | null;
+    direction: string | null;
+    gapAfterMs: number | null;
+    manualFields: string[];
+    listeners: string[];
+    triggers: Array<{
+      ordinal: number;
+      kind: 'line' | 'cue' | 'event';
+      targetLineId: string | null;
+      targetCueId: string | null;
+      context: string | null;
+    }>;
+    sources: Array<{
+      ordinal: number;
+      relation: 'quote' | 'adapt' | 'inferred' | 'added';
+      manuscriptId: string | null;
+      startOffset: number | null;
+      endOffset: number | null;
+    }>;
+  }>;
+  fitLimits?: boolean;
+  segments: Array<{
+    id: string;
+    firstLineId: string;
+    lastLineId: string;
+    reason: string;
+    carryIn: string | null;
+    sceneSound: string | null;
+    lockedBefore: boolean;
+    estimatedMs: number | null;
+  }>;
+  soundCues: Array<{
+    id: string;
+    kind: 'sfx' | 'ambience' | 'bgm';
+    label: string;
+    assetId: string | null;
+    startLineId: string;
+    endLineId: string | null;
+    anchorKind: 'start' | 'middle' | 'end';
+    anchorRatio: number | null;
+    offsetMs: number;
+    waitBeforeLineId: string | null;
+    playMode: 'once' | 'loop';
+    autoGenerate?: boolean;
+    decision: 'pending' | 'matched' | 'skipped';
+    gainDb: number;
+    fadeInMs: number;
+    fadeOutMs: number;
+  }>;
+  activityKind?: 'script' | 'production';
+}
+
+/**
+ * 主进程 AI 导演子服务接口（角色提取、五步剧本准备、导演讨论与提案采纳/撤销）
+ */
+export interface DirectorService {
+  stopByWork: (workId: string) => void;
+  dispose: () => void;
+  stopPrepare: (rawInput: StopPrepareInput) => boolean;
+  extractCast: (rawInput: ExtractCastInput) => Promise<ExtractCastResult>;
+  prepare: (
+    rawInput: PrepareEpisodeInput,
+    report: (progress: EpisodePrepareProgress) => void
+  ) => Promise<PrepareEpisodeResult>;
+  directorStop: (rawInput: DirectorStopInput) => boolean;
+  directorDiscuss: (
+    rawInput: DirectorDiscussInput,
+    report: (progress: DirectorDiscussProgress) => void
+  ) => Promise<DirectorDiscussResult>;
+  directorAccept: (rawInput: DirectorAcceptInput) => Promise<DirectorAcceptResult>;
+  directorUndo: (rawInput: DirectorUndoInput) => Promise<EpisodeStudioDetail>;
+}

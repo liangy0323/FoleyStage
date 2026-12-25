@@ -13,9 +13,9 @@ const {
   closeDatabase,
   transaction,
   DatabaseVersionError,
-} = require('../../dist/core/database.js');
-const { readStudioCounts } = require('../../dist/core/workspace-repository.js');
-const { createLibrary } = require('../../dist/core/library.js');
+} = require('../../dist/infrastructure/database/index.js');
+const { readStudioCounts } = require('../../dist/modules/assets/studio-counts.js');
+const { createLibrary } = require('../../dist/modules/assets/index.js');
 
 /**
  * 每个用例独占本次新建的临时目录，不读取应用的 userData 或用户工作目录。
@@ -42,7 +42,7 @@ const settings = (db) => {
     recursive_triggers: 1,
     busy_timeout: 5000,
     journal_mode: 'wal',
-    user_version: 1,
+    user_version: 2,
     application_id: 0x464f4c59,
     integrity_check: 'ok',
   }))
@@ -55,7 +55,7 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   assert.throws(getDatabase, /尚未打开/);
   const db = open();
   settings(db);
-  for (const [type, count] of Object.entries({ table: 45, view: 4, trigger: 132 })) {
+  for (const [type, count] of Object.entries({ table: 48, view: 4, trigger: 132 })) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE type=?').get(type).n, count);
   }
   assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0, bgmCount: 12, sfxCount: 68 });

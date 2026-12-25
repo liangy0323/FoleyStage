@@ -1,22 +1,18 @@
 import { nativeImage } from 'electron';
-import type { LibraryAPI } from '@foleystage/shared';
-import { SpeechError } from '@/speech/files';
 import { IPC_CHANNELS } from '@foleystage/shared';
-import { getDatabase } from '@/core/database';
-import { createLibrary } from '@/core/library';
+import type { LibraryAPI } from '@foleystage/shared';
+import { SpeechError } from '@/infrastructure/audio';
 import { handleRendererRequest } from '../renderer';
 
-import type { SettingsService } from '@/core/settings-service';
-export const registerLibraryHandlers = (settings: SettingsService): void => {
-  const library = createLibrary(getDatabase(), settings);
-  const read = async <T>(fn: () => Promise<T>) => {
+export const registerLibraryHandlers = (library: LibraryAPI): void => {
+  const read = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
       return await fn();
     } catch {
       throw new Error('本地资料读取失败，请重试。');
     }
   };
-  const write = async <T>(fn: () => Promise<T>, fallback: string) => {
+  const write = async <T>(fn: () => Promise<T>, fallback: string): Promise<T> => {
     try {
       return await fn();
     } catch (error) {

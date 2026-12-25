@@ -10,12 +10,12 @@ import path from 'node:path';
 import { it } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
-const { createWorksService } = require('../../dist/core/works.js');
-const { createEpisodesService } = require('../../dist/core/episodes.js');
-const { SettingsService } = require('../../dist/core/settings-service.js');
-const { executeTask } = require('../../dist/agent/execute.js');
-const { commandSchema } = require('../../dist/agent/protocol.js');
+const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
+const { createWorksService } = require('../../dist/modules/works/index.js');
+const { createEpisodesService } = require('../../dist/modules/episodes/index.js');
+const { SettingsService } = require('../../dist/modules/settings/service.js');
+const { executeTask } = require('../../dist/agent/runtime/execute.js');
+const { commandSchema } = require('../../dist/agent/runtime/protocol.js');
 
 // 模拟已有绑定后来失去参考授权，生产入口禁止新增此类绑定。
 const seedUnavailable = (db, workId, characterId, voiceId) => {
@@ -1023,8 +1023,8 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
   const db = open();
   const settings = new SettingsService(db, plainCodec);
   const works = createWorksService(db);
-  const { storeAudio } = require('../../dist/speech/files.js');
-  const { PLUS, NEXT } = require('../../dist/speech/qwen.js');
+  const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
+  const { PLUS, NEXT } = require('../../dist/modules/voices/qwen.js');
 
   const makeWav = (seconds = 2) => {
     const pcmLen = Math.round(seconds * 48000);
@@ -1375,7 +1375,7 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
 });
 
 it('S7.6 确定性混音排程 buildMixPlan 精确对齐 examples/clock-mix.json（20.2s 与换 1.8s 敲门顺延至 20.8s）', () => {
-  const { buildMixPlan } = require('../../dist/core/episode-mixer.js');
+  const { buildMixPlan } = require('../../dist/modules/production/mixer.js');
 
   const lines = [
     { id: 'L01', position: 1, sceneId: 's1', characterId: 'narrator', body: '门外静了一瞬。', gapAfterMs: null },
@@ -1509,8 +1509,8 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
   const db = open();
   const settings = new SettingsService(db, plainCodec);
   const works = createWorksService(db);
-  const { storeAudio } = require('../../dist/speech/files.js');
-  const { PLUS } = require('../../dist/speech/qwen.js');
+  const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
+  const { PLUS } = require('../../dist/modules/voices/qwen.js');
 
   const makeWav = (seconds = 1.5, freq = 330) => {
     const frames = Math.round(seconds * 24000);
@@ -2061,10 +2061,11 @@ it('S7.7 成片导出：clock-mix.json LRC 时间点、WAV/MP3 320/FLAC/三轨�
   const db = open();
   const settings = new SettingsService(db, plainCodec);
   const works = createWorksService(db);
-  const { storeAudio, waveInfo } = require('../../dist/speech/files.js');
-  const { PLUS } = require('../../dist/speech/qwen.js');
-  const { buildMixPlan } = require('../../dist/core/episode-mixer.js');
-  const { buildLrcFromMixPlan } = require('../../dist/core/episode-export.js');
+  const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
+  const { waveInfo } = require('../../dist/infrastructure/audio/index.js');
+  const { PLUS } = require('../../dist/modules/voices/qwen.js');
+  const { buildMixPlan } = require('../../dist/modules/production/mixer.js');
+  const { buildLrcFromMixPlan } = require('../../dist/modules/production/export.js');
 
   // 1. 核对 examples/clock-mix.json 字幕时间点（[00:19.20] 与换 1.8s 敲门后 [00:19.80]）
   const clockLines = [
@@ -2493,7 +2494,7 @@ it('S7-010/011 清洗保留原文偏移，模型截断缩段，限流后重开�
 });
 
 it('段内增量只展示完成的台词，跨块转义、嵌套、重复和缩段重启',()=>{
- const {createLinePreview}=require('../../dist/core/prepare-preview.js');
+ const {createLinePreview}=require('../../dist/modules/director/prepare-preview.js');
  const feed=createLinePreview();
  const line={id:'1',speakerType:'character',speakerName:'阿云',body:'他说"}]"，我不相信。',trigger:{context:'[]'}};
  const text=JSON.stringify({lines:[line,line,{id:'2',speakerType:'narrator',body:'推开门。'}],segments:[line]});
@@ -2507,7 +2508,7 @@ it('段内增量只展示完成的台词，跨块转义、嵌套、重复和缩�
  assert.equal(createLinePreview()(text.slice(0,30)),undefined);
 });
 it('四声自然切分、同声复用、锁定边界与时长检查',()=>{
- const {planBoundaries,fitSegments}=require('../../dist/core/segment-limits.js');
+ const {planBoundaries,fitSegments}=require('../../dist/modules/production/segment-limits.js');
  const lines=Array.from('abcdabcd',(id,i)=>({position:i+1,id:'L'+i,characterId:id,body:'一句。',gapAfterMs:i%4===0?300:0,triggers:[]}));
  const voices=new Map(Array.from('abcd',id=>[id,id]));
  const segs=[0,4].map(i=>({id:'s'+i,firstLineId:lines[i].id,lastLineId:lines[i+3].id,lockedBefore:true,reason:'',sceneSound:null}));
@@ -2522,7 +2523,7 @@ it('四声自然切分、同声复用、锁定边界与时长检查',()=>{
  assert.match(planBoundaries(lines,voices).reason,/单句/);
 });
 it('发言处逐句绑定参考音色，指导不含可误读引号或伪造槽位',()=>{
- const {compileNextSegmentPrompt}=require('../../dist/core/episode-production.js');
+ const {compileNextSegmentPrompt}=require('../../dist/modules/production/index.js');
  const roles=['甲','乙','丙'];
  for(const names of [roles,[...roles].reverse()]){
    const prompt=compileNextSegmentPrompt({roleSlots:names.map((characterName,i)=>({characterName,slot:i+1})),
@@ -2535,8 +2536,8 @@ it('发言处逐句绑定参考音色，指导不含可误读引号或伪造槽�
 it('S7-025 署名剧本只返回演法，逐行还原、预览与检查原稿次序',async t=>{
   const db=setupDb(t).open();
   const settings=new SettingsService(db,plainCodec);
-  const {scriptIndex,expandIndexedLines,splitManuscriptChunks}=require('../../dist/core/episode-prepare-helpers.js');
-  const {createLinePreview}=require('../../dist/core/prepare-preview.js');
+  const {scriptIndex,expandIndexedLines,splitManuscriptChunks}=require('../../dist/modules/director/prepare-helpers.js');
+  const {createLinePreview}=require('../../dist/modules/director/prepare-preview.js');
   const index=scriptIndex(SHORT_SCRIPT);
   assert.equal(index.size,5);
   assert.equal(scriptIndex('音效：敲门。'),null);

@@ -1,0 +1,2 @@
+{"kind":"throw","status":429,"message":"Rate limit exceeded"}
+{"kind":"hang","thinking":["模拟模型长时间无响应"]}

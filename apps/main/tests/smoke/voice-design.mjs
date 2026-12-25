@@ -99,7 +99,7 @@ if (!process.versions.electron) {
       server.listen(0, '127.0.0.1');
       await once(server, 'listening');
       process.env.RENDERER_DEV_PORT = String(server.address().port);
-      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
+      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
       initializeDatabase(root);
       const { getPreloadPath, DEV_RENDERER_URL } = require('../../dist/utils/index.js');
       const win = new BrowserWindow({
@@ -114,9 +114,9 @@ if (!process.versions.electron) {
           nodeIntegration: false,
         },
       });
-      require('../../dist/core/window-manager.js').configureWindowPermissions(win);
-      require('../../dist/core/window-manager.js').getMainWindow = () => win;
-      const { qwenTransport, PLUS } = require('../../dist/speech/qwen.js');
+      require('../../dist/infrastructure/window/window-manager.js').configureWindowPermissions(win);
+      require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
+      const { qwenTransport, PLUS } = require('../../dist/modules/voices/qwen.js');
       const exports = [];
       if (sfx) {
         dialog.showSaveDialog = async (parent, options) => {
@@ -144,9 +144,14 @@ if (!process.versions.electron) {
       let posts = 0,
         downloads = 0;
       const requests = [];
+      const cleanedVoiceIds = [];
       qwenTransport.post = async (config, action, body) => {
         posts++;
         assert(!restart);
+        if (body?.input?.action === 'delete_voice') {
+          cleanedVoiceIds.push(body.input.voice_id);
+          return { status: 200, body: { request_id: 'del-' + posts, output: {} } };
+        }
         if (sfx) {
           requests.push({ action, body });
           if (posts === 1)
@@ -195,7 +200,16 @@ if (!process.versions.electron) {
           };
         }
         assert.equal(action, 'customization');
-        assert.equal(body.input.voice_prompt, posts === 1 ? '轻声讲述' : '坚定讲述');
+        assert.equal('gender' in body.input, false, '不得向百炼发送不存在的 gender 参数');
+        assert.equal('age' in body.input, false, '不得向百炼发送不存在的 age 参数');
+        // posts=1: 轻声讲述候选1; posts=2: 换一个候选2; posts=3: 清理候选2(已在上方拦截); posts=4: 坚定讲述超时unknown; posts=5: 核对后重新生成成功
+        if (posts === 4) {
+          assert.equal(body.input.voice_prompt, '青年女声，坚定讲述');
+          const timeoutErr = new Error('The operation was aborted due to timeout');
+          timeoutErr.name = 'TimeoutError';
+          throw timeoutErr;
+        }
+        assert.equal(body.input.voice_prompt, posts <= 2 ? '青年女声，轻声讲述' : '青年女声，坚定讲述');
         return {
           status: 200,
           body: {
@@ -236,8 +250,8 @@ if (!process.versions.electron) {
         getDatabase().exec('UPDATE preferences SET skip_startup_check=1');
       }
       if (phase === 'create' || restart || phase === 'sfx-create' || phase === 'library') {
-        const { SettingsService } = require('../../dist/core/settings-service.js');
-        const { systemSecretCodec } = require('../../dist/core/settings-secrets.js');
+        const { SettingsService } = require('../../dist/modules/settings/service.js');
+        const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
         const settings = new SettingsService(getDatabase(), systemSecretCodec);
         await settings.apply({ type: 'preferences', patch: { workRoot: root, skipStartupCheck: true } });
         await settings.apply({
@@ -270,7 +284,7 @@ if (!process.versions.electron) {
               "INSERT INTO voices(id,kind,name,model,remote_id,version,created_at) VALUES(?,'builtin','系统','test','builtin','1',1)"
             )
             .run(id);
-          await require('../../dist/core/local-maintenance.js').cachePreview(root, id, bytes);
+          await require('../../dist/modules/settings/maintenance.js').cachePreview(root, id, bytes);
           getDatabase().exec(`WITH RECURSIVE counts(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counts WHERE n<2000)
             INSERT INTO library_items(id,kind,source,name,group_name,keywords,loop,duration_ms,file_name,format,size_label)
             SELECT 'studio-'||n,CASE n%2 WHEN 0 THEN 'bgm' ELSE 'sfx' END,'builtin','测试'||n,'环境','[]',0,1000,'test.ogg','ogg','1 KB' FROM counts`);
@@ -465,27 +479,56 @@ if (!process.versions.electron) {
           return (await history()).map((j) => j.kind);
         }
         if (!reopen) {
+          // 1. 冲突拦截验证（默认女声 + 写男声描述 -> 显示冲突警告且生成按钮禁用）
+          input('#voice-design-prompt', '低沉粗犷男声');
+          await wait(() => find('.voice-design-form__conflict', '男性声线'), '声线冲突提示');
+          const saveBeforeTrial = find('.voice-design-form__footer button', '保存到我的音色');
+          if (!saveBeforeTrial?.disabled) throw Error('无可用样音时保存按钮必须禁用');
+
+          // 2. 改为正常描述，先取消零请求，再生成候选 1
           input('#voice-design-prompt', '轻声讲述');
+          await wait(() => !find('.voice-design-form__conflict'), '冲突解除');
           await click('.voice-design-form__footer button', '生成并试听');
           await click('.base-confirm button', '取消');
           await wait(() => !find('.base-confirm'), '等待取消');
           if ((await window.electronAPI.speech.history()).length) throw Error('取消后仍产生任务');
           await click('.voice-design-form__footer button', '生成并试听');
           await click('.base-confirm button', '确认创建');
-          await wait(() => played === 1, '试镜播放');
+          await wait(() => played === 1, '候选 1 试镜播放');
+
+          // 3. 点击「换一个」生成候选 2 -> 选回候选 1 -> 清理未采用候选 2 -> 保存候选 1
+          await click('.voice-design-form__footer button', '换一个');
+          await click('.base-confirm button', '确认生成新候选');
+          await wait(() => played === 2 && find('.voice-design-form__candidate-pill', '候选 2'), '候选 2 生成并切换');
+          await click('.voice-design-form__candidate-pill', '候选 1');
+          await wait(() => played === 3, '切回候选 1 免费回听');
+          await click('.voice-design-form__candidates button', '清理未采用候选 (1)');
+          await click('.base-confirm button', '确认清理');
+          await wait(() => !find('.voice-design-form__candidate-pill', '候选 2'), '候选 2 安全清理完成');
           input('.voice-design-form input', '门外旁白');
           await click('.voice-design-form__footer button', '保存到我的音色');
-          await wait(() => find('.voice-card', '门外旁白'), '改名保存');
+          await wait(() => find('.voice-card', '门外旁白'), '改名保存候选 1');
           await wait(() => !find('.voice-design-form'), '完成首次保存');
+
+          // 4. 第二次新建：先触发超时 unknown -> 核对详情 -> 点击「核对后重新生成」成功 -> 保存失败仅「重试保存」不重建
           await click('.voice-hub__actions button', '新建音色');
           input('#voice-design-prompt', '坚定讲述');
           input('.voice-design-form input', '第一次保存失败');
-          await click('.voice-design-form__footer button', '生成并保存');
+          if (!find('.voice-design-form__footer button', '保存到我的音色')?.disabled)
+            throw Error('无试听样音时保存必须禁用');
+          await click('.voice-design-form__footer button', '生成并试听');
           await click('.base-confirm button', '确认创建');
-          await wait(() => find('.voice-design-form__error'), '保存失败提示');
-          input('.voice-design-form input', '重试成功');
+          await wait(() => find('.voice-design-form__error', '超时'), '超时进入 unknown 状态');
+          await click('.voice-design-form__detail-toggle', '查看请求详情');
+          await wait(() => find('.voice-design-form__details', '任务编号'), '展开请求详情');
+          await click('.voice-design-form__footer button', '核对后重新生成');
+          await click('.base-confirm button', '确认重新生成');
+          await wait(() => played === 4, '核对后重新生成试听成功');
           await click('.voice-design-form__footer button', '保存到我的音色');
-          await wait(() => find('.voice-card', '重试成功'), '只重试保存');
+          await wait(() => find('.voice-design-form__error') && find('.voice-design-form__footer button', '重试保存'), '保存失败保留样音切换重试保存');
+          input('.voice-design-form input', '重试成功');
+          await click('.voice-design-form__footer button', '重试保存');
+          await wait(() => find('.voice-card', '重试成功'), '只重试保存不重新生成');
           await wait(() => !find('.voice-design-form'), '完成重试');
           await click('.app-sidebar__brand');
           await wait(() => count() === '2', '保存后工作台同步');
@@ -494,10 +537,10 @@ if (!process.versions.electron) {
         await wait(() => find('.voice-card', '门外旁白'), '个人音色回读');
         await wait(() => !find('.voice-design-form'), '统计入口不应打开新建');
         if (find('.voice-hub__actions button', '生成记录')) throw Error('音色页仍有生成记录入口');
-        if ((await window.electronAPI.speech.history()).filter((job) => job.kind === 'design').length !== 2)
+        if ((await window.electronAPI.speech.history()).filter((job) => job.kind === 'design').length !== 4)
           throw Error('设计回执未保留');
         await click('.voice-card__play');
-        await wait(() => played === (reopen ? 1 : 2), '已保存音色播放');
+        await wait(() => played === (reopen ? 1 : 5), '已保存音色播放');
         if (find('.library-tabs__item', '内置声音') || document.querySelectorAll('.library-tabs__item').length !== 2)
           throw Error('只应展示我的音色和音色克隆');
         if (reopen) {
@@ -611,8 +654,9 @@ if (!process.versions.electron) {
                 ? [3, '克隆旁白', 3, 2]
                 : [2, '重试成功', 2, 2]
         );
-        assert.deepEqual([posts, downloads], phase === 'create' ? [2, 0] : phase === 'clone' ? [5, 3] : [0, 0]);
-        console.log('S4.1/S4.2', phase, value, { posts, downloads });
+        assert.deepEqual([posts, downloads], phase === 'create' ? [5, 0] : phase === 'clone' ? [5, 3] : [0, 0]);
+        if (phase === 'create') assert.deepEqual(cleanedVoiceIds, ['test-2']);
+        console.log('S4.1/S4.2', phase, value, { posts, downloads, cleanedVoiceIds });
       }
       win.destroy();
       server.close();

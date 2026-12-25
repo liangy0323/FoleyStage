@@ -49,7 +49,7 @@ if (!process.versions.electron) {
     .whenReady()
     .then(async () => {
       const dist = path.resolve(path.dirname(file), '../../../renderer/dist');
-      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
+      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
       initializeDatabase(root);
       const db = getDatabase();
       db.prepare('UPDATE preferences SET work_root = ? WHERE id = 1').run(root);
@@ -148,8 +148,8 @@ if (!process.versions.electron) {
           nodeIntegration: false,
         },
       });
-      require('../../dist/core/window-manager.js').configureWindowPermissions(win);
-      require('../../dist/core/window-manager.js').getMainWindow = () => win;
+      require('../../dist/infrastructure/window/window-manager.js').configureWindowPermissions(win);
+      require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
       require('../../dist/ipc/index.js').registerIpcHandlers();
 
       await win.loadURL(DEV_RENDERER_URL);

@@ -9,10 +9,10 @@ import { it } from 'node:test';
 import { deflateSync } from 'node:zlib';
 
 const require = createRequire(import.meta.url);
-const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
-const { createLibrary } = require('../../dist/core/library.js');
-const { createWorksService, WorkError } = require('../../dist/core/works.js');
-const { readStudioCounts } = require('../../dist/core/workspace-repository.js');
+const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
+const { createLibrary } = require('../../dist/modules/assets/index.js');
+const { createWorksService, WorkError } = require('../../dist/modules/works/index.js');
+const { readStudioCounts } = require('../../dist/modules/assets/studio-counts.js');
 
 /**
  * 生成合法的 1×1 像素 PNG 字节流，确保不同颜色产出不同 SHA-256，供封面落盘与引用计数回收测试使用。

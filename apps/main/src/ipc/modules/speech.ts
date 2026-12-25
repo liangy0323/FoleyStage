@@ -1,19 +1,16 @@
-import { withTaskStatus } from '@/core/task-status';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app, dialog } from 'electron';
 import { z } from 'zod';
 import { IPC_CHANNELS } from '@foleystage/shared';
-import { getDatabase } from '@/core/database';
-import type { SettingsService } from '@/core/settings-service';
-import { systemSecretCodec } from '@/core/settings-secrets';
-import { SettingsError } from '@/core/settings-validation';
-import { SpeechError } from '@/speech/files';
-import { SpeechService } from '@/speech/service';
+import { SpeechError } from '@/infrastructure/audio';
+import { withTaskStatus } from '@/infrastructure/jobs';
+import { SettingsError } from '@/modules/settings';
+import type { SpeechService } from '@/modules/voices';
 import { handleRendererRequest } from '../renderer';
 
 /** 禁止将上游异常、签名链接、本机路径或 Zod 输入带到渲染层。 */
-const safe = async <T>(run: () => T | Promise<T>) => {
+const safe = async <T>(run: () => T | Promise<T>): Promise<T> => {
   try {
     return await run();
   } catch (error) {
@@ -22,18 +19,19 @@ const safe = async <T>(run: () => T | Promise<T>) => {
     return Promise.reject(new Error('语音操作未完成，请检查网络、存储或任务回执。'));
   }
 };
-export const registerSpeechHandlers = (settings: SettingsService): void => {
-  const service = new SpeechService(getDatabase(), settings, systemSecretCodec);
-  app.once('will-quit', () => service.dispose());
+
+export const registerSpeechHandlers = (service: SpeechService): void => {
   handleRendererRequest(IPC_CHANNELS.SPEECH_PLAN, (_win, input: unknown, regenerate?: unknown) =>
     safe(() => service.plan(input, regenerate))
   );
   handleRendererRequest(IPC_CHANNELS.SPEECH_CONFIRM, (_win, confirmation: unknown) =>
-    safe(() => withTaskStatus(_win,(confirmation as {jobId?:unknown})?.jobId,()=>service.confirm(confirmation)))
+    safe(() => withTaskStatus(_win, (confirmation as { jobId?: unknown })?.jobId, () => service.confirm(confirmation)))
   );
   handleRendererRequest(IPC_CHANNELS.SPEECH_CANCEL, (_win, id: unknown) => safe(() => service.cancel(id)));
   handleRendererRequest(IPC_CHANNELS.SPEECH_HISTORY, () => safe(() => service.history()));
-  handleRendererRequest(IPC_CHANNELS.SPEECH_RECOVER, (_win, id: unknown) => safe(() => withTaskStatus(_win,id,()=>service.recover(id))));
+  handleRendererRequest(IPC_CHANNELS.SPEECH_RECOVER, (_win, id: unknown) =>
+    safe(() => withTaskStatus(_win, id, () => service.recover(id)))
+  );
   handleRendererRequest(IPC_CHANNELS.SPEECH_SAMPLE, (_win, target: unknown) => safe(() => service.sample(target)));
   handleRendererRequest(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX, (win, raw: unknown) =>
     safe(async () => {
@@ -48,7 +46,6 @@ export const registerSpeechHandlers = (settings: SettingsService): void => {
       const ext = path.extname(filePath);
       if (ext && ext.toLowerCase() !== '.wav') throw new SpeechError('请以 .wav 为扩展名保存音效。');
       try {
-        // 手动补扩展名时，系统保存框没有确认过同名 WAV 的覆盖。
         if (ext) await writeFile(filePath, bytes);
         else await writeFile(filePath + '.wav', bytes, { flag: 'wx' });
       } catch {
@@ -58,4 +55,7 @@ export const registerSpeechHandlers = (settings: SettingsService): void => {
     })
   );
   handleRendererRequest(IPC_CHANNELS.SPEECH_SAVE, (_win, input: unknown) => safe(() => service.save(input)));
+  handleRendererRequest(IPC_CHANNELS.SPEECH_CLEANUP_CANDIDATES, (_win, jobIds: unknown) =>
+    safe(() => service.cleanupCandidates(jobIds))
+  );
 };

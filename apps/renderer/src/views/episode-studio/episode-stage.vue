@@ -6,9 +6,11 @@
     :note="produceProgressNote"
     :step-index="produceProgress.stepIndex"
     status="running"
+    :stopping="produceProgress.stopping"
     :done-segments="produceProgress.doneSegments"
     :total-segments="produceProgress.totalSegments"
     :message="produceProgress.message"
+    @stop="handleStopProduction"
   />
 
   <studio-progress
@@ -75,6 +77,26 @@
           <base-button size="xs" variant="ghost" @click="dialog = 'source'">
             <base-icon icon="BookOpenText" :size="14" aria-hidden="true" />原稿对照
           </base-button>
+        </div>
+
+        <div v-if="resumableProductionJob" class="episode-stage__notice" role="status">
+          <span>{{ resumableProductionJob.errorMessage || resumableProductionJob.message }}</span>
+          <base-button
+            v-if="
+              resumableProductionJob.state === 'running_sfx' ||
+              resumableProductionJob.state === 'verifying_scope' ||
+              resumableProductionJob.state === 'running_speech' ||
+              resumableProductionJob.state === 'mixing'
+            "
+            size="xs"
+            :disabled="resumableProductionJob.stopping"
+            @click="handleStopProduction"
+            >{{ resumableProductionJob.stopping ? '正在停止…' : '停止后续制作' }}</base-button
+          >
+          <template v-else>
+            <base-button size="xs" :disabled="isMutating" @click="handleResumeProduction">继续制作</base-button>
+            <base-button size="xs" variant="ghost" @click="handleDismissResumableJob">忽略</base-button>
+          </template>
         </div>
 
         <div v-if="detail.recovery?.length" class="episode-stage__notice" role="status">
@@ -958,6 +980,7 @@ const {
   trialState,
   produceState,
   produceProgress,
+  resumableProductionJob,
   canToggleBreak,
   isCurrentLineManualBreak,
   batch,
@@ -984,6 +1007,9 @@ const {
   handleSkipPendingCuesInProduce,
   handleCancelProduce,
   handleConfirmProduce,
+  handleStopProduction,
+  handleResumeProduction,
+  handleDismissResumableJob,
   handleToggleMixPlay,
   handleSeekMix,
   handleRecovery,

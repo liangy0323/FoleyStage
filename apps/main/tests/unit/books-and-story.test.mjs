@@ -9,15 +9,15 @@ import path from 'node:path';
 import { it } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
-const { SettingsService } = require('../../dist/core/settings-service.js');
-const { createWorksService } = require('../../dist/core/works.js');
-const { createEpisodesService } = require('../../dist/core/episodes.js');
-const { executeTask } = require('../../dist/agent/execute.js');
-const { commandSchema } = require('../../dist/agent/protocol.js');
-const { workBookMdPath } = require('../../dist/core/book-archive.js');
-const { cachePreview, clearCache, inspectLocal } = require('../../dist/core/local-maintenance.js');
-const { storeAudio } = require('../../dist/speech/files.js');
+const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
+const { SettingsService } = require('../../dist/modules/settings/service.js');
+const { createWorksService } = require('../../dist/modules/works/index.js');
+const { createEpisodesService } = require('../../dist/modules/episodes/index.js');
+const { executeTask } = require('../../dist/agent/runtime/execute.js');
+const { commandSchema } = require('../../dist/agent/runtime/protocol.js');
+const { workBookMdPath } = require('../../dist/modules/books/archive.js');
+const { cachePreview, clearCache, inspectLocal } = require('../../dist/modules/settings/maintenance.js');
+const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
 
 const plainCodec = {
   encrypt: (value) => Buffer.from(value, 'utf8'),
@@ -496,7 +496,7 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
 });
 
 it('查书只采信标题和作者都吻合、有摘要的公开书目，来源由书目编号生成', () => {
-  const {matchPublishedBook} = require('../../dist/core/book-search.js');
+  const {matchPublishedBook} = require('../../dist/modules/books/search.js');
   const item = {id:'ABC_1',volumeInfo:{title:'《旧钟》',authors:['小舟'],description:'深夜，一座无人居住的钟楼突然响起报时声。守门人决定走上楼梯一探究竟。'}};
   assert.equal(matchPublishedBook({items:[item]},'旧钟','同名作者'),null);
   assert.equal(matchPublishedBook({items:[item]},'旧钟','小舟').url,'https://books.google.com/books?id=ABC_1');

@@ -1,6 +1,6 @@
 import { IPC_CHANNELS } from '@foleystage/shared';
 
-import { confirmWindowClose, getWindowState, setWindowCloseGuard } from '@/core/window-manager';
+import { confirmWindowClose, getWindowState, setWindowCloseGuard } from '@/infrastructure/window/window-manager';
 import { isWindowCloseGuardReason } from '@/utils';
 
 import { handleRendererRequest } from '../renderer';

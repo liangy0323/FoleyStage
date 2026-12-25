@@ -326,12 +326,16 @@ export interface UpdateVoiceProfileInput {
 }
 
 /**
- * 新建音色弹窗本地模拟试听生成产物
+ * 新建音色弹窗试听生成产物
  */
 export interface VoiceTrialResult {
   jobId?: string;
   /**
-   * 演示分配的远端音色标识，保存到我的音色时直接复用
+   * 对应的设计父任务 ID（当经由 audition 子任务补试听时指向原 design 任务）
+   */
+  parentJobId?: string;
+  /**
+   * 分配的远端音色标识，保存到我的音色时直接复用
    */
   remoteVoiceId: string;
 
@@ -349,6 +353,33 @@ export interface VoiceTrialResult {
    * 本次试听对应的描述与台词指纹，用于检测改动后失效
    */
   fingerprint: string;
+
+  /**
+   * 生成时间戳（毫秒）
+   */
+  createdAt?: number;
+}
+
+/**
+ * 音色设计试听生成入参（支持普通生成、换一个新候选、unknown 确认重试与下载续传）
+ */
+export interface VoiceDesignTrialOptions {
+  onJob?: (id: string) => void;
+  prompt: string;
+  previewText: string;
+  gender: CharacterGender;
+  ageGroup: CharacterAgeGroup;
+  regenerate?: boolean;
+  retryJobId?: string;
+  recoverJobId?: string;
+}
+
+/**
+ * 音色设计弹窗内可对比切换的单条候选样音
+ */
+export interface VoiceDesignCandidate extends VoiceTrialResult {
+  uid: string;
+  index: number;
 }
 
 /**
@@ -390,15 +421,16 @@ export interface VoiceLibraryService {
   getPersonalVoiceCount: () => number;
 
   /**
-   * 预检并确认创建，已有结果可直接复用
+   * 预检并确认创建，已有结果可直接复用；支持换一个新候选、核对后重试与续传下载
    */
-  generateDesignTrial: (input: {
-    onJob?:(id:string)=>void;
-    prompt: string;
-    previewText: string;
-    gender: CharacterGender;
-    ageGroup: CharacterAgeGroup;
-  }) => Promise<VoiceTrialResult>;
+  generateDesignTrial: (input: VoiceDesignTrialOptions) => Promise<VoiceTrialResult>;
+
+  /**
+   * 安全清理未保存/未绑定的云端设计候选音色
+   */
+  cleanupDesignCandidates?: (
+    jobIds: readonly string[]
+  ) => Promise<import('@foleystage/shared').SpeechCandidateCleanupResult>;
 
   /**
    * 生成或解析指定音色的本地可播放试听地址

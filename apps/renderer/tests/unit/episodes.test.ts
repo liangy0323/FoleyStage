@@ -193,6 +193,30 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       onProduceProgress() {
         return () => {};
       },
+      async planProductionJob() {
+        return { ok: false, code: 'CONFIG', message: '未配置', firstIssueLineId: null, issues: ['未配置'] };
+      },
+      async confirmProductionJob() {
+        return { ok: false, code: 'CONFIG', message: '未配置' };
+      },
+      async cancelProductionJob() {
+        return false;
+      },
+      async stopProductionJob() {
+        return false;
+      },
+      async getProductionJob() {
+        return null;
+      },
+      async getActiveProductionJob() {
+        return null;
+      },
+      async resumeProductionJob() {
+        throw new Error('not used');
+      },
+      onProductionJobEvent() {
+        return () => {};
+      },
       async readMixAudio() {
         return new Uint8Array();
       },
@@ -566,6 +590,30 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
         return false;
       },
       onProduceProgress() {
+        return () => {};
+      },
+      async planProductionJob() {
+        return { ok: false, code: 'CONFIG', message: '未配置', firstIssueLineId: null, issues: ['未配置'] };
+      },
+      async confirmProductionJob() {
+        return { ok: false, code: 'CONFIG', message: '未配置' };
+      },
+      async cancelProductionJob() {
+        return false;
+      },
+      async stopProductionJob() {
+        return false;
+      },
+      async getProductionJob() {
+        return null;
+      },
+      async getActiveProductionJob() {
+        return null;
+      },
+      async resumeProductionJob() {
+        throw new Error('not used');
+      },
+      onProductionJobEvent() {
         return () => {};
       },
       async readMixAudio() {

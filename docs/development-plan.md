@@ -255,6 +255,17 @@
 
 用获准的《重生之魂印天下》前三集检查后置署名、称呼、混排、别名和跨段归属，记录漏句、错配、待确认数、人工操作次数。例句中叫「雨露姐」的人是罗一凡，后续叙述归旁白。复测删除隔离、跨日足迹和缓存清理保护成片。覆盖 B 系列剩余路径、C、D6–D7、H01–H10 的跨页结果。最终回归复用已授权产物，任何新增付费另行确认。
 
+### R1–R4 架构重构与 S7-032 音色生成修复（开发完成 · 待作者真机复验）
+
+**开发回执（开发完成 · 待验收）**　在保留既有技术栈（Electron + Vue 3 + TypeScript + Vercel AI SDK Core + 自研轻量编排 + `node:sqlite` + 千问 TTS）与全部用户数据零损的前提下，已完成 [deepseek-harness-review.md](./deepseek-harness-review.md) 中的 **R1、R2、R3、R4** 架构改造与 [local-bug.md](./local-bug.md) 中的 **S7-032** 音色生成全链路修复（R5 原创分支暂不开发，详见完整架构文档 [architecture.md](./architecture.md)）：
+
+- **R1 目录与模块职责重构**：将原 `apps/main/src/core/`、`speech/` 与顶层 `agent/` 文件拆分为 `bootstrap/`、`ipc/`、`modules/{works,books,characters,voices,assets,episodes,director,production,settings}/`、`agent/{runtime,providers,context,prompts,tools,guards}/`、`infrastructure/{jobs,database,audio,storage,logging,window}/`，消除 `episodes.ts`（3,934 行）、`episode-production.ts`（2,423 行）与渲染端 `use-episode-studio.ts`（1,913 行）三大巨型文件；137 个主进程 `.ts` 文件运行期循环依赖为 **0**，9 个业务模块全部配齐 `README.md`。
+- **R2 统一后台制作流水线与数据库 `v1 → v2` 迁移**：实现 `v1 → v2` 自动 `VACUUM INTO` 备份迁移（新增 `production_runs`、`production_run_effects`、`job_cloud_deletions`、`production_runs_active` 与 `ai_steps` 观测字段）；由主进程 `modules/production/run-manager.ts` 统一接管单段试制、整集制作、局部返录与纯混音，移除前端 `effect-batch.ts`；实现单次确认覆盖授权音效与人声、`verifying_scope` 放行预期版本变化并阻断外部换声/改词至 `scope_changed`、切页仅退订不断连且支持单调 `seq` 重连、主动停止仅拦截未发请求、异常重启自动安全暂停不重发计费。
+- **R3 AI 上下文与独立提示词工程**：拆分 8 类独立版本化提示词至 `agent/prompts/*`，建立按需读取与优先级预算裁剪体系 `agent/context/*`；废除 `execute.ts` 中通过 JSON 字符串前缀判断业务模式的实现，改为显式结构化 `planFormat`；升级 `compileNextSegmentPrompt` 按稳定 `characterId` 映射参考音槽位；`ai_steps` 持久化 `prompt_version`、`first_response_ms` 与脱敏 `context_meta_json`（缺失 Token 保持 `NULL` 不写 `0`）。
+- **S7-032 音色生成体验修复**：修复性别与听感年龄未参与 `voice_prompt` 组装的缺陷并增加冲突前置检测与变更失效联动；显式配置 undici 连接/响应超时并区分连接前失败（`CONNECT_FAILED`）与发包后超时（`unknown / TIMEOUT`），增加四阶段真实进度与耗时显示；将 `retryJobId` 扩展至 `design` 并提供五态差异化恢复与可复制请求详情，解除 `unknown` 死锁；新增「换一个」多候选对比切换与 `speech:cleanup-candidates` 五重安全清理未采用云端候选，无就绪样音时禁用保存/绑定。
+- **R4 离线回放、10 大回归与离线基准**：建立无密钥 `apps/main/tests/support/llm-replay/` 与脱敏夹具，落地 9 类标准场景回放、10 大重点回归用例（[r4-regression-suite.test.mjs](../apps/main/tests/unit/r4-regression-suite.test.mjs)）及离线耗时基准（[pipeline-benchmark.mjs](../apps/main/tests/benchmark/pipeline-benchmark.mjs)）。
+- **全量校验结果**：`pnpm typecheck` 0 错、`pnpm lint` 0 错 0 警、四包正式构建通过、`pnpm test` **168 / 168 全通过**（`shared` 3 / `renderer` 57 / `main` 108）、全部 **9 组 Electron 隔离冒烟**（`works`、`characters`、`voice-design`、`voice-design --sfx`、`episodes`、`director`、`trial-and-sound`、`produce`、`export-and-books`）全绿。所有自动化测试均在隔离临时目录与本地替身下完成，未触碰真实密钥、未发起付费请求、未改动真实用户库；真实模型表现、真实百炼耗时分布、声音男女/年龄听感与云端名额回收时效留待作者本机验收。
+
 ## 每项交付回执
 
 | 栏目       | 开发者填写                                                                     |

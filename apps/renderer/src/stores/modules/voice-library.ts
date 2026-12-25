@@ -1,12 +1,12 @@
+import type { SpeechCandidateCleanupResult } from '@foleystage/shared';
 import { getVoiceLibraryService } from '@/services';
 import type {
-  CharacterAgeGroup,
-  CharacterGender,
   CreateClonedVoiceInput,
   CreateDesignedVoiceInput,
   UpdateVoiceProfileInput,
   VoiceActorOption,
   VoiceBindingRef,
+  VoiceDesignTrialOptions,
   VoiceSource,
   VoiceTrialResult,
 } from '@/types';
@@ -79,13 +79,14 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
 
   const ensurePlayableAudioUrl = (voice: VoiceActorOption) => getVoiceLibraryService().ensurePlayableAudioUrl(voice);
 
-  const generateDesignTrial = async (input: {
-    onJob?:(id:string)=>void;
-    prompt: string;
-    previewText: string;
-    gender: CharacterGender;
-    ageGroup: CharacterAgeGroup;
-  }): Promise<VoiceTrialResult> => getVoiceLibraryService().generateDesignTrial(input);
+  const generateDesignTrial = async (input: VoiceDesignTrialOptions): Promise<VoiceTrialResult> =>
+    getVoiceLibraryService().generateDesignTrial(input);
+
+  const cleanupDesignCandidates = async (jobIds: readonly string[]): Promise<SpeechCandidateCleanupResult> => {
+    const cleaner = getVoiceLibraryService().cleanupDesignCandidates;
+    if (!cleaner) return { cleanedIds: [], skippedIds: [...jobIds], failures: [] };
+    return cleaner(jobIds);
+  };
 
   const createDesignedVoice = async (input: CreateDesignedVoiceInput): Promise<VoiceActorOption> => {
     await ensureLoaded();
@@ -186,6 +187,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
     getVoiceBindings,
     ensurePlayableAudioUrl,
     generateDesignTrial,
+    cleanupDesignCandidates,
     createDesignedVoice,
     createClonedVoice,
     updateVoiceProfile,

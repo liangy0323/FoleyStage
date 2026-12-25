@@ -317,14 +317,25 @@ export const createDemoVoiceLibraryService = (options?: {
       const token = `${Date.now().toString(36)}-${seq++}`;
       const remoteVoiceId = `demo-design-${token}`;
       const durationSec = Math.max(4, Math.min(14, Math.ceil([...input.previewText.trim()].length / 5)));
-      const freq = resolveVoiceFrequency(input.gender, input.ageGroup, `${input.prompt}|${input.previewText}`);
+      const freq = resolveVoiceFrequency(
+        input.gender,
+        input.ageGroup,
+        `${input.prompt}|${input.previewText}|${input.regenerate ? seq : 0}`
+      );
       const previewAudioUrl = createLocalVoiceBlobUrl(durationSec, freq);
       return {
+        jobId: `demo-job-${token}`,
+        parentJobId: `demo-job-${token}`,
         remoteVoiceId,
         previewAudioUrl,
         previewDurationSec: durationSec,
-        fingerprint: `${input.prompt.trim()}\u0000${input.previewText.trim()}`,
+        fingerprint: `${input.gender}|${input.ageGroup}|${input.prompt.trim()}\u0000${input.previewText.trim()}`,
+        createdAt: Date.now(),
       };
+    },
+
+    async cleanupDesignCandidates(jobIds) {
+      return { cleanedIds: [...jobIds], skippedIds: [], failures: [] };
     },
 
     ensurePlayableAudioUrl,

@@ -1,8 +1,8 @@
 import { app, utilityProcess, type BrowserWindow } from 'electron';
 import { IPC_CHANNELS } from '@foleystage/shared';
-import { AgentService } from '@/agent/service';
-import { getDatabase } from '@/core/database';
-import type { SettingsService } from '@/core/settings-service';
+import { AgentService } from '@/agent/runtime';
+import { getDatabase } from '@/infrastructure/database';
+import type { SettingsService } from '@/modules/settings';
 import { getAgentWorkerPath } from '@/utils';
 import { handleRendererRequest } from '../renderer';
 
@@ -11,7 +11,7 @@ import { handleRendererRequest } from '../renderer';
  */
 export const registerAgentHandlers = (settings: SettingsService): { stopByWork: (workId: string) => void } => {
   const sessions = new Map<BrowserWindow, AgentService>();
-  const session = (win: BrowserWindow) => {
+  const session = (win: BrowserWindow): AgentService => {
     const existing = sessions.get(win);
     if (existing) return existing;
     const agent = new AgentService(getDatabase(), settings, () =>
@@ -21,14 +21,14 @@ export const registerAgentHandlers = (settings: SettingsService): { stopByWork: 
       })
     );
     const web = win.webContents;
-    const dispose = () => {
+    const dispose = (): void => {
       web.off('did-start-navigation', navigate);
       web.off('render-process-gone', dispose);
       win.off('closed', dispose);
       sessions.delete(win);
       agent.dispose();
     };
-    const navigate = (details: Electron.WebContentsDidStartNavigationEventParams) => {
+    const navigate = (details: Electron.WebContentsDidStartNavigationEventParams): void => {
       if (details.isMainFrame && !details.isSameDocument) dispose();
     };
     web.on('did-start-navigation', navigate);

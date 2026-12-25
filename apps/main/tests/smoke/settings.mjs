@@ -41,9 +41,9 @@ if (!process.versions.electron) {
   app
     .whenReady()
     .then(async () => {
-      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
-      const { SettingsService } = require('../../dist/core/settings-service.js');
-      const { systemSecretCodec } = require('../../dist/core/settings-secrets.js');
+      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
+      const { SettingsService } = require('../../dist/modules/settings/service.js');
+      const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
       initializeDatabase(root);
       const service = new SettingsService(getDatabase(), systemSecretCodec);
       const key = process.env.FOLEY_TEST_VALUE;

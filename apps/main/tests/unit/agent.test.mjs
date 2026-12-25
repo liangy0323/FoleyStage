@@ -7,9 +7,9 @@ import { EventEmitter, once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { AgentService } from '../../dist/agent/service.js';
-import { executeTask } from '../../dist/agent/execute.js';
-import { readUsage } from '../../dist/agent/provider.js';
+import { AgentService } from '../../dist/agent/runtime/service.js';
+import { executeTask } from '../../dist/agent/runtime/execute.js';
+import { readUsage } from '../../dist/agent/providers/provider.js';
 
 const request = (extra = {}) => ({
   kind: 'discussion',

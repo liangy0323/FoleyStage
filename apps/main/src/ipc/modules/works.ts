@@ -1,5 +1,4 @@
-import { withTaskStatus } from '@/core/task-status';
-import { nativeImage, utilityProcess } from 'electron';
+import { nativeImage } from 'electron';
 import { IPC_CHANNELS } from '@foleystage/shared';
 import type {
   ApplyCastInput,
@@ -16,13 +15,10 @@ import type {
   StoryStopInput,
   UpdateReadingPlanInput,
   UpdateWorkInput,
+  WorksAPI,
 } from '@foleystage/shared';
-
-import { getDatabase } from '@/core/database';
-import { createWorksService, WorkError } from '@/core/works';
-import type { WorksServiceOptions } from '@/types';
-import { getAgentWorkerPath } from '@/utils';
-
+import { withTaskStatus } from '@/infrastructure/jobs';
+import { WorkError } from '@/modules/works';
 import { handleRendererRequest } from '../renderer';
 
 const IMAGE_MAX_BYTES = 512 * 1024;
@@ -42,19 +38,7 @@ const verifyImageBuffer = (bytes: Uint8Array | null | undefined, label: string):
 /**
  * 注册作品列表、详情读取、创建空作品、编辑资料、永久删除及作品内角色与音色绑定的 IPC 通道。
  */
-export const registerWorksHandlers = (options?: WorksServiceOptions): void => {
-  const works = createWorksService(getDatabase(), {
-    ...options,
-    verifyImage: (bytes) => verifyImageBuffer(bytes, '封面图片'),
-    launchWorker:
-      options?.launchWorker ??
-      (() =>
-        utilityProcess.fork(getAgentWorkerPath(), [], {
-          serviceName: 'FoleyStage AI',
-          stdio: 'ignore',
-        })),
-  });
-
+export const registerWorksHandlers = (works: WorksAPI): void => {
   const runRead = async <T>(fn: () => Promise<T>, fallback: string): Promise<T> => {
     try {
       return await fn();
@@ -138,7 +122,7 @@ export const registerWorksHandlers = (options?: WorksServiceOptions): void => {
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_RESEARCH_BOOK, (_win, input: ResearchBookInput) =>
-    withTaskStatus(_win,input?.operationId,()=>works.researchBook(input))
+    withTaskStatus(_win, input?.operationId, () => works.researchBook(input))
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_STORY_HISTORY, (_win, workId: string) =>
@@ -146,7 +130,7 @@ export const registerWorksHandlers = (options?: WorksServiceOptions): void => {
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_STORY_DISCUSS, (_win, input: StoryDiscussInput) =>
-    withTaskStatus(_win,input?.operationId,()=>works.storyDiscuss(input))
+    withTaskStatus(_win, input?.operationId, () => works.storyDiscuss(input))
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_STORY_STOP, (_win, input: StoryStopInput) => works.storyStop(input));

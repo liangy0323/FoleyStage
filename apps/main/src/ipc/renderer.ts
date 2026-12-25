@@ -2,13 +2,13 @@ import { ipcMain } from 'electron';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import type { IpcChannel } from '@foleystage/shared';
 
-import { getMainWindow } from '@/core/window-manager';
+import { getMainWindow } from '@/infrastructure/window/window-manager';
 import { isTrustedRendererUrl } from '@/utils';
 
 /**
  * 仅将当前受信任顶层页面的请求关联到主窗口。
  */
-const trustedWindow = (event: IpcMainInvokeEvent) => {
+const trustedWindow = (event: IpcMainInvokeEvent): BrowserWindow => {
   const win = getMainWindow();
   const frame = event.senderFrame;
   if (
@@ -25,9 +25,6 @@ const trustedWindow = (event: IpcMainInvokeEvent) => {
 
 /**
  * 只允许主窗口的工作台顶层页面调用业务 IPC，拒绝其他窗口、子框架和非工作台页面。
- *
- * @param channel 共享契约声明的 IPC 请求通道。
- * @param handler 接收已验证的窗口与请求参数。业务参数由各处理器按需校验。
  */
 export const handleRendererRequest = <Args extends unknown[], Result>(
   channel: IpcChannel,

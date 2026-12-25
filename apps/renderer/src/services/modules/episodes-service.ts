@@ -314,6 +314,60 @@ const desktopEpisodesService: EpisodesService = {
       quoteId: String(input.quoteId),
     }),
   onProduceProgress: (listener) => desktopBridge().episodes.onProduceProgress(listener),
+  async planProductionJob(input) {
+    try {
+      return await desktopBridge().episodes.planProductionJob({
+        workId: String(input.workId),
+        episodeId: String(input.episodeId),
+        baseScriptRev: Number(input.baseScriptRev),
+        scope: input.scope,
+        ...(input.segmentId ? { segmentId: String(input.segmentId) } : {}),
+        ...(input.forceRerecord !== undefined ? { forceRerecord: Boolean(input.forceRerecord) } : {}),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '生成制作范围预览失败，未产生任何云端请求。'), { cause: error });
+    }
+  },
+  async confirmProductionJob(input) {
+    try {
+      return await desktopBridge().episodes.confirmProductionJob({
+        workId: String(input.workId),
+        episodeId: String(input.episodeId),
+        jobId: String(input.jobId),
+        approveCost: Boolean(input.approveCost),
+        consentToUpload: Boolean(input.consentToUpload),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '启动后台制作任务失败，请重试。'), { cause: error });
+    }
+  },
+  cancelProductionJob: (input) =>
+    desktopBridge().episodes.cancelProductionJob({
+      workId: String(input.workId),
+      episodeId: String(input.episodeId),
+      jobId: String(input.jobId),
+    }),
+  stopProductionJob: (input) =>
+    desktopBridge().episodes.stopProductionJob({
+      workId: String(input.workId),
+      episodeId: String(input.episodeId),
+      jobId: String(input.jobId),
+    }),
+  getProductionJob: (jobId) => desktopBridge().episodes.getProductionJob(String(jobId)),
+  getActiveProductionJob: (workId, episodeId) =>
+    desktopBridge().episodes.getActiveProductionJob(String(workId), String(episodeId)),
+  async resumeProductionJob(input) {
+    try {
+      return await desktopBridge().episodes.resumeProductionJob({
+        workId: String(input.workId),
+        episodeId: String(input.episodeId),
+        ...(input.jobId ? { jobId: String(input.jobId) } : {}),
+      });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '恢复制作任务失败，请重试。'), { cause: error });
+    }
+  },
+  onProductionJobEvent: (listener) => desktopBridge().episodes.onProductionJobEvent(listener),
   recover: (input) => desktopBridge().episodes.recover(input),
   async readMixAudio(input) {
     try {

@@ -3,11 +3,11 @@ const require = createRequire(import.meta.url);
 
 // 只在 voice-design.mjs 的临时用户目录中运行。创建回执使用注入的本地替身。
 export async function seedLibrary(db, bytes) {
-  const { createLibrary } = require('../../dist/core/library.js');
-  const { SettingsService } = require('../../dist/core/settings-service.js');
-  const { systemSecretCodec } = require('../../dist/core/settings-secrets.js');
-  const { SpeechService } = require('../../dist/speech/service.js');
-  const { PLUS } = require('../../dist/speech/qwen.js');
+  const { createLibrary } = require('../../dist/modules/assets/index.js');
+  const { SettingsService } = require('../../dist/modules/settings/service.js');
+  const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
+  const { SpeechService } = require('../../dist/modules/voices/service.js');
+  const { PLUS } = require('../../dist/modules/voices/qwen.js');
   const settings = new SettingsService(db, systemSecretCodec);
   const service = new SpeechService(db, settings, systemSecretCodec, {
     async post() {

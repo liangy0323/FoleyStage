@@ -1,11 +1,13 @@
-import type { SpeechJob } from '@foleystage/shared';
 import type { ComputedRef, Ref } from 'vue';
 import type {
   BatchAssignSpeakerInput,
   CancelProduceQuoteInput,
+  CancelProductionJobInput,
   CancelTrialQuoteInput,
   ConfirmEpisodeProduceInput,
   ConfirmEpisodeProduceResult,
+  ConfirmProductionJobInput,
+  ConfirmProductionJobResult,
   ConfirmSegmentTrialInput,
   ConfirmSegmentTrialResult,
   CreateSingleEpisodeInput,
@@ -49,6 +51,8 @@ import type {
   ExtractCastResult,
   PlanEpisodeProduceInput,
   PlanEpisodeProduceResult,
+  PlanProductionJobInput,
+  PlanProductionJobResult,
   PlanSegmentTrialInput,
   PlanSegmentTrialResult,
   PrecheckGenerateResult,
@@ -56,13 +60,23 @@ import type {
   PrepareEpisodeResult,
   PreparePhase,
   ProduceSegmentPlanItem,
+  ProductionJobEffectItem,
+  ProductionJobEffectsSummary,
+  ProductionJobEvent,
+  ProductionJobMode,
+  ProductionJobScope,
+  ProductionJobSnapshot,
+  ProductionJobState,
   ReadMixAudioInput,
   ReadSegmentAudioInput,
   RemoveSoundCueInput,
+  ResumeProductionJobInput,
+  ResumeProductionJobResult,
   SaveSoundCueInput,
   SegmentRecordingSummary,
   SkipPendingCuesInput,
   StopPrepareInput,
+  StopProductionJobInput,
   ToggleSegmentBreakInput,
   TrialReferenceDisclosure,
   UpdateEpisodeLineInput,
@@ -77,9 +91,12 @@ import type { VoiceActorOption } from './voice';
 export type {
   BatchAssignSpeakerInput,
   CancelProduceQuoteInput,
+  CancelProductionJobInput,
   CancelTrialQuoteInput,
   ConfirmEpisodeProduceInput,
   ConfirmEpisodeProduceResult,
+  ConfirmProductionJobInput,
+  ConfirmProductionJobResult,
   ConfirmSegmentTrialInput,
   ConfirmSegmentTrialResult,
   CreateSingleEpisodeInput,
@@ -123,6 +140,8 @@ export type {
   ExtractCastResult,
   PlanEpisodeProduceInput,
   PlanEpisodeProduceResult,
+  PlanProductionJobInput,
+  PlanProductionJobResult,
   PlanSegmentTrialInput,
   PlanSegmentTrialResult,
   PrecheckGenerateResult,
@@ -130,13 +149,23 @@ export type {
   PrepareEpisodeResult,
   PreparePhase,
   ProduceSegmentPlanItem,
+  ProductionJobEffectItem,
+  ProductionJobEffectsSummary,
+  ProductionJobEvent,
+  ProductionJobMode,
+  ProductionJobScope,
+  ProductionJobSnapshot,
+  ProductionJobState,
   ReadMixAudioInput,
   ReadSegmentAudioInput,
   RemoveSoundCueInput,
+  ResumeProductionJobInput,
+  ResumeProductionJobResult,
   SaveSoundCueInput,
   SegmentRecordingSummary,
   SkipPendingCuesInput,
   StopPrepareInput,
+  StopProductionJobInput,
   ToggleSegmentBreakInput,
   TrialReferenceDisclosure,
   UpdateEpisodeLineInput,
@@ -221,14 +250,12 @@ export interface MixDialogSavePayload {
 /**
  * 单段试制弹框当前状态
  */
-type EffectInput = { kind: 'sfx'; prompt: string; seconds: number };
-export type StudioEffectEntry = { cue: EpisodeSoundCue; input: EffectInput; job: SpeechJob; retryJobId?: string };
-
 export interface StudioTrialState {
   segment: SegmentHeadView;
   forceRerecord: boolean;
   loading: boolean;
   submitting: boolean;
+  jobId: string;
   plan: PlanSegmentTrialResult | null;
   error: string;
 }
@@ -240,6 +267,7 @@ export interface StudioProduceState {
   loading: boolean;
   skippingCues: boolean;
   submitting: boolean;
+  jobId: string;
   plan: PlanEpisodeProduceResult | null;
   error: string;
 }
@@ -248,6 +276,7 @@ export interface StudioProduceState {
  * 整集配音与本地混音连续真实进度状态
  */
 export interface StudioProduceProgressState {
+  jobId: string;
   mode: 'record_and_mix' | 'remix_only';
   stepIndex: number;
   doneSegments: number;
@@ -255,6 +284,7 @@ export interface StudioProduceProgressState {
   doneLines: number;
   totalLines: number;
   reusedLines: number;
+  stopping: boolean;
   message: string;
 }
 
@@ -326,6 +356,7 @@ export interface UseEpisodeStudioReturn {
   trialState: Ref<StudioTrialState | null>;
   produceState: Ref<StudioProduceState | null>;
   produceProgress: Ref<StudioProduceProgressState | null>;
+  resumableProductionJob: Ref<ProductionJobSnapshot | null>;
   playingSegmentId: Ref<string>;
   canToggleBreak: ComputedRef<boolean>;
   isCurrentLineManualBreak: ComputedRef<boolean>;
@@ -353,6 +384,9 @@ export interface UseEpisodeStudioReturn {
   handleSkipPendingCuesInProduce: () => Promise<void>;
   handleCancelProduce: () => Promise<void>;
   handleConfirmProduce: (approveCost: boolean, consentToUpload: boolean) => Promise<void>;
+  handleStopProduction: () => Promise<void>;
+  handleResumeProduction: () => Promise<void>;
+  handleDismissResumableJob: () => void;
   handleToggleMixPlay: () => Promise<void>;
   handleSeekMix: (seconds: number) => void;
   handleRecovery: (action: 'restore' | 'download' | 'acknowledge', requestId?: string) => Promise<void>;

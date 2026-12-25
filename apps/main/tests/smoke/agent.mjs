@@ -60,7 +60,7 @@ if (!process.versions.electron) {
       http.listen(0, '127.0.0.1');
       await once(http, 'listening');
       process.env.RENDERER_DEV_PORT = String(http.address().port);
-      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
+      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
       initializeDatabase(root);
       const { getPreloadPath, DEV_RENDERER_URL } = require('../../dist/utils/index.js');
       const win = new BrowserWindow({
@@ -68,8 +68,8 @@ if (!process.versions.electron) {
         webPreferences: { preload: getPreloadPath(), contextIsolation: true, sandbox: true, nodeIntegration: false },
       });
       // 使用隐藏窗口充当唯一主窗口，仍由正式 IPC 校验来源、顶层框架和地址。
-      require('../../dist/core/window-manager.js').getMainWindow = () => win;
-      const { qwenTransport } = require('../../dist/speech/qwen.js');
+      require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
+      const { qwenTransport } = require('../../dist/modules/voices/qwen.js');
       // 在注册 IPC 前替换唯一的千问出口，所有语音请求仅在内存执行。
       const speechCalls = [];
       const bytes = Buffer.alloc(44 + 6 * 48000);

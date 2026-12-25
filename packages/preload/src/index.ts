@@ -23,10 +23,10 @@ const syncCloseSubscription = (): void => {
  * 仅桥接约定好的操作，订阅回调不向页面传递原始事件或发送方。
  */
 const bridge: IpcBridge = {
-  onTaskStatus(listener){
-    const handler=(_event:Electron.IpcRendererEvent,id:string,message:string)=>listener(id,message);
-    ipcRenderer.on(IPC_CHANNELS.TASK_STATUS,handler);
-    return ()=>ipcRenderer.off(IPC_CHANNELS.TASK_STATUS,handler);
+  onTaskStatus(listener) {
+    const handler = (_event: Electron.IpcRendererEvent, id: string, message: string) => listener(id, message);
+    ipcRenderer.on(IPC_CHANNELS.TASK_STATUS, handler);
+    return () => ipcRenderer.off(IPC_CHANNELS.TASK_STATUS, handler);
   },
   library: {
     audio: (id) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_AUDIO, id),
@@ -118,6 +118,22 @@ const bridge: IpcBridge = {
         ipcRenderer.off(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, handler);
       };
     },
+    planProductionJob: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PLAN_PRODUCTION_JOB, input),
+    confirmProductionJob: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CONFIRM_PRODUCTION_JOB, input),
+    cancelProductionJob: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CANCEL_PRODUCTION_JOB, input),
+    stopProductionJob: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_STOP_PRODUCTION_JOB, input),
+    getProductionJob: (jobId) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_GET_PRODUCTION_JOB, jobId),
+    getActiveProductionJob: (workId, episodeId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.EPISODES_GET_ACTIVE_PRODUCTION_JOB, workId, episodeId),
+    resumeProductionJob: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_RESUME_PRODUCTION_JOB, input),
+    onProductionJobEvent: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, event: import('@foleystage/shared').ProductionJobEvent) =>
+        listener(event);
+      ipcRenderer.on(IPC_CHANNELS.EPISODES_PRODUCTION_JOB_EVENT, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.EPISODES_PRODUCTION_JOB_EVENT, handler);
+      };
+    },
     recover: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_RECOVER, input),
     readMixAudio: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_MIX_AUDIO, input),
     exportMix: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_EXPORT_MIX, input),
@@ -131,6 +147,7 @@ const bridge: IpcBridge = {
     sample: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_SAMPLE, ...args),
     downloadSfx: (target) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX, target),
     save: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_SAVE, ...args),
+    cleanupCandidates: (jobIds) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_CLEANUP_CANDIDATES, jobIds),
   },
   agent: {
     pending: (workId) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_PENDING, workId),

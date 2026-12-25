@@ -77,14 +77,14 @@ if (!process.versions.electron) {
     .whenReady()
     .then(async () => {
       const dist = path.resolve(path.dirname(file), '../../../renderer/dist');
-      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/core/database.js');
-      const { SettingsService } = require('../../dist/core/settings-service.js');
-      const { systemSecretCodec } = require('../../dist/core/settings-secrets.js');
-      require('../../dist/core/book-search.js').lookupPublishedBook = async () => ({url:'https://openlibrary.org/works/OL1W',excerpt:'公开书目简介'});
-      const { createWorksService } = require('../../dist/core/works.js');
-      const { createEpisodesService } = require('../../dist/core/episodes.js');
-      const { storeAudio } = require('../../dist/speech/files.js');
-      const { qwenTransport, PLUS } = require('../../dist/speech/qwen.js');
+      const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
+      const { SettingsService } = require('../../dist/modules/settings/service.js');
+      const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
+      require('../../dist/modules/books/search.js').lookupPublishedBook = async () => ({url:'https://openlibrary.org/works/OL1W',excerpt:'公开书目简介'});
+      const { createWorksService } = require('../../dist/modules/works/index.js');
+      const { createEpisodesService } = require('../../dist/modules/episodes/index.js');
+      const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
+      const { qwenTransport, PLUS } = require('../../dist/modules/voices/qwen.js');
 
       initializeDatabase(root);
       const db = getDatabase();
@@ -387,8 +387,8 @@ if (!process.versions.electron) {
           nodeIntegration: false,
         },
       });
-      require('../../dist/core/window-manager.js').configureWindowPermissions(win);
-      require('../../dist/core/window-manager.js').getMainWindow = () => win;
+      require('../../dist/infrastructure/window/window-manager.js').configureWindowPermissions(win);
+      require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
       require('../../dist/ipc/index.js').registerIpcHandlers();
 
       await win.loadURL(DEV_RENDERER_URL);

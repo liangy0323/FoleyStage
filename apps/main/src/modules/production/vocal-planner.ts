@@ -1,0 +1,592 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type {
+  EpisodeStudioDetail,
+  ProduceSegmentPlanItem,
+  ProductionJobMode,
+  ProductionJobScope,
+  SegmentRecordingSummary,
+  TrialReferenceDisclosure,
+} from '@foleystage/shared';
+import type { SettingsService } from '@/modules/settings';
+import { SettingsError } from '@/modules/settings';
+import { NEXT } from '@/modules/voices/qwen';
+import { rootOf } from '@/modules/works/shared';
+import type { PlannedVocalSegmentJob, ResolvedVoiceReference, SpeechConnection } from '@/types';
+import { actingDirection, compileNextSegmentPrompt } from './prompt-compiler';
+import { resolveAuthorizedVoiceRef } from './references';
+import { ADAPTER_VERSION, hashJson, PENDING_REQUEST_SQL } from './schemas';
+import { computeVocalScopeHash } from './scope-hash';
+import { MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
+
+/**
+ * 纯只读人声范围规划（零数据库写入、零计费请求）：
+ * 统一用于单段试制与整集制作的预检报价，以及音效完成后 verifying_scope 的范围复核。
+ */
+export const planVocalScope = async (
+  db: DatabaseSync,
+  settings: Pick<SettingsService, 'speechConnection'>,
+  detail: EpisodeStudioDetail,
+  params: {
+    scope: ProductionJobScope;
+    segmentId?: string | null;
+    forceRerecord?: boolean;
+  }
+): Promise<
+  | {
+      ok: true;
+      scope: ProductionJobScope;
+      mode: ProductionJobMode;
+      model: string;
+      workspaceId: string;
+      vocalScopeHash: string;
+      recordSegments: ProduceSegmentPlanItem[];
+      reuseSegments: ProduceSegmentPlanItem[];
+      plannedJobs: PlannedVocalSegmentJob[];
+      newLineCount: number;
+      reusedLineCount: number;
+      references: TrialReferenceDisclosure[];
+      pendingCueLabels: string[];
+      trial?: {
+        segmentId: string;
+        segmentNumber: number;
+        firstPosition: number;
+        lastPosition: number;
+        lineCount: number;
+        sceneSound: string | null;
+        reused: boolean;
+        reusedRecording: SegmentRecordingSummary | null;
+        compiledPreview: string;
+      };
+    }
+  | {
+      ok: false;
+      code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
+      message: string;
+      firstIssueLineId: string | null;
+      issues: string[];
+    }
+> => {
+  const workId = detail.work.id;
+  const episodeId = detail.episode.id;
+  const forceRerecord = Boolean(params.forceRerecord);
+
+  if (!detail.segments.length || !detail.lines.length) {
+    return {
+      ok: false,
+      code: 'PRECHECK',
+      message: '当前剧本没有任何台词或连录段。',
+      firstIssueLineId: null,
+      issues: ['当前剧本没有任何台词或连录段。'],
+    };
+  }
+
+  const charById = new Map(detail.work.characters.map((c) => [c.id, c]));
+  const lineById = new Map(detail.lines.map((l) => [l.id, l]));
+
+  let targetSegments: Array<{ seg: EpisodeStudioDetail['segments'][number]; index: number }>;
+  if (params.scope === 'trial') {
+    const segIdx = detail.segments.findIndex((seg) => seg.id === params.segmentId);
+    if (segIdx < 0) {
+      return {
+        ok: false,
+        code: 'STALE',
+        message: '未找到要试制的连录段。',
+        firstIssueLineId: null,
+        issues: ['未找到要试制的连录段。'],
+      };
+    }
+    targetSegments = [{ seg: detail.segments[segIdx], index: segIdx }];
+  } else {
+    targetSegments = detail.segments.map((seg, index) => ({ seg, index }));
+  }
+
+  // 1. 逐句核验说话人、音色与演播指导
+  const precheckIssues: string[] = [];
+  let firstIssueLineId: string | null = null;
+  for (const { seg } of targetSegments) {
+    const segLines = seg.lineIds
+      .map((id) => lineById.get(id))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (!segLines.length) {
+      precheckIssues.push('连录段内没有可录制的台词。');
+      continue;
+    }
+    for (const line of segLines) {
+      const char = line.characterId ? charById.get(line.characterId) : undefined;
+      let hasIssue = false;
+      if (!char) {
+        precheckIssues.push(`第 ${line.position} 句尚未确认说话人。`);
+        hasIssue = true;
+      } else if (!char.voiceId) {
+        precheckIssues.push(`第 ${line.position} 句的角色「${char.name}」尚未选择音色。`);
+        hasIssue = true;
+      }
+      if (!line.direction?.trim()) {
+        precheckIssues.push(`第 ${line.position} 句缺少演播指导。`);
+        hasIssue = true;
+      }
+      if (hasIssue && !firstIssueLineId) firstIssueLineId = line.id;
+    }
+  }
+  if (precheckIssues.length > 0) {
+    return {
+      ok: false,
+      code: 'PRECHECK',
+      message: precheckIssues[0],
+      firstIssueLineId,
+      issues: precheckIssues,
+    };
+  }
+
+  // 2. 整集模式先核验超限段
+  if (params.scope === 'episode') {
+    const blocked = detail.segments.filter((s) => s.limit);
+    if (blocked.length) {
+      const issues = blocked.map(
+        (s) =>
+          `第 ${s.firstPosition}–${s.lastPosition} 句：${s.limit!.reason}${s.limit!.cuts.length ? '，请在段头按建议拆分。' : ''}`
+      );
+      return {
+        ok: false,
+        code: 'LIMIT',
+        firstIssueLineId: blocked[0].firstLineId,
+        issues,
+        message: issues[0],
+      };
+    }
+  }
+
+  const pendingCueLabels =
+    params.scope === 'episode'
+      ? detail.soundCues.filter((c) => c.decision === 'pending' && !c.autoGenerate).map((c) => c.label)
+      : [];
+
+  // 3. 整集全复用（remix_only）快速路径：无需强制连接百炼即可更新混音
+  const allReusableEpisode = params.scope === 'episode' && detail.segments.every((seg) => Boolean(seg.recording));
+  if (allReusableEpisode) {
+    let workspaceId = '';
+    try {
+      workspaceId = (await settings.speechConnection()).workspaceId;
+    } catch {
+      /* 纯本地混音不强依赖百炼空间 */
+    }
+    const reuseSegments: ProduceSegmentPlanItem[] = [];
+    const reuseHashItems: Array<{
+      segmentId: string;
+      firstPosition: number;
+      lastPosition: number;
+      sceneSound: string | null;
+      reusedRequestId: string | null;
+      lineSignature: Array<{
+        lineId: string;
+        characterId: string | null;
+        voiceId: string | null;
+        body: string;
+        direction: string | null;
+      }>;
+    }> = [];
+    for (const { seg, index } of targetSegments) {
+      const segLines = seg.lineIds.map((id) => lineById.get(id)!).filter(Boolean);
+      const names = [...new Set(segLines.map((l) => charById.get(l.characterId!)?.name || '待确认'))];
+      reuseSegments.push({
+        segmentId: seg.id,
+        segmentNumber: index + 1,
+        firstPosition: seg.firstPosition,
+        lastPosition: seg.lastPosition,
+        lineCount: segLines.length,
+        sceneSound: seg.sceneSound,
+        characterNames: names,
+        reused: true,
+        legacyMultiVoice: seg.recording?.legacyMultiVoice,
+        reusedDurationMs: seg.recording?.durationMs ?? null,
+      });
+      reuseHashItems.push({
+        segmentId: seg.id,
+        firstPosition: seg.firstPosition,
+        lastPosition: seg.lastPosition,
+        sceneSound: seg.sceneSound,
+        reusedRequestId: seg.recording?.requestId ?? null,
+        lineSignature: segLines.map((l) => ({
+          lineId: l.id,
+          characterId: l.characterId,
+          voiceId: l.characterId ? (charById.get(l.characterId)?.voiceId ?? null) : null,
+          body: l.body,
+          direction: l.direction,
+        })),
+      });
+    }
+    const vocalScopeHash = computeVocalScopeHash({
+      scope: 'episode',
+      segmentId: null,
+      forceRerecord: false,
+      mode: 'remix_only',
+      model: NEXT,
+      workspaceId,
+      reuseSegments: reuseHashItems,
+      recordJobs: [],
+    });
+    return {
+      ok: true,
+      scope: 'episode',
+      mode: 'remix_only',
+      model: NEXT,
+      workspaceId,
+      vocalScopeHash,
+      recordSegments: [],
+      reuseSegments,
+      plannedJobs: [],
+      newLineCount: 0,
+      reusedLineCount: detail.lines.length,
+      references: [],
+      pendingCueLabels,
+    };
+  }
+
+  // 4. 需要试制校验或录制人声：读取百炼语音配置
+  let speechConfig: SpeechConnection;
+  try {
+    speechConfig = await settings.speechConnection();
+  } catch (error) {
+    const msg = error instanceof SettingsError ? error.message : '尚未配置百炼千问语音服务，请前往设置完成配置。';
+    return { ok: false, code: 'CONFIG', message: msg, firstIssueLineId: null, issues: [msg] };
+  }
+
+  const root = rootOf(db);
+  const resolvedRefCache = new Map<
+    string,
+    | {
+        ok: true;
+        refId: string;
+        voiceId: string;
+        voiceName: string;
+        voiceVersion: string;
+        assetId: string;
+        sha256: string;
+        durationMs: number;
+        bytes: number;
+        mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
+        source: 'design' | 'clone' | 'builtin' | 'derived';
+        rightsRef: string;
+      }
+    | { ok: false; code: 'RIGHTS' | 'REFERENCE'; message: string }
+  >();
+
+  const recordSegments: ProduceSegmentPlanItem[] = [];
+  const reuseSegments: ProduceSegmentPlanItem[] = [];
+  const reuseHashItems: Array<{
+    segmentId: string;
+    firstPosition: number;
+    lastPosition: number;
+    sceneSound: string | null;
+    reusedRequestId: string | null;
+    lineSignature: Array<{
+      lineId: string;
+      characterId: string | null;
+      voiceId: string | null;
+      body: string;
+      direction: string | null;
+    }>;
+  }> = [];
+  const plannedJobs: PlannedVocalSegmentJob[] = [];
+  const uniqueDisclosures = new Map<string, TrialReferenceDisclosure>();
+  const refIssues: string[] = [];
+  let rightsFailure = false;
+  let trialMeta:
+    | {
+        segmentId: string;
+        segmentNumber: number;
+        firstPosition: number;
+        lastPosition: number;
+        lineCount: number;
+        sceneSound: string | null;
+        reused: boolean;
+        reusedRecording: SegmentRecordingSummary | null;
+        compiledPreview: string;
+      }
+    | undefined;
+
+  for (const { seg, index: segIndex } of targetSegments) {
+    const segLines = seg.lineIds.map((id) => lineById.get(id)!).filter(Boolean);
+    const names = [...new Set(segLines.map((l) => charById.get(l.characterId!)?.name || '待确认'))];
+
+    // 整集模式下已有兼容录音的段落直接复用，无需上传其参考音频
+    if (params.scope === 'episode' && seg.recording) {
+      reuseSegments.push({
+        segmentId: seg.id,
+        segmentNumber: segIndex + 1,
+        firstPosition: seg.firstPosition,
+        lastPosition: seg.lastPosition,
+        lineCount: segLines.length,
+        sceneSound: seg.sceneSound,
+        characterNames: names,
+        reused: true,
+        legacyMultiVoice: seg.recording.legacyMultiVoice,
+        reusedDurationMs: seg.recording.durationMs,
+      });
+      reuseHashItems.push({
+        segmentId: seg.id,
+        firstPosition: seg.firstPosition,
+        lastPosition: seg.lastPosition,
+        sceneSound: seg.sceneSound,
+        reusedRequestId: seg.recording.requestId,
+        lineSignature: segLines.map((l) => ({
+          lineId: l.id,
+          characterId: l.characterId,
+          voiceId: l.characterId ? (charById.get(l.characterId)?.voiceId ?? null) : null,
+          body: l.body,
+          direction: l.direction,
+        })),
+      });
+      continue;
+    }
+
+    const estimatedMs = seg.estimatedMs ?? segLines.reduce((sum, l) => sum + Math.max(1200, l.body.length * 240), 0);
+    if (estimatedMs > MAX_SEGMENT_ESTIMATED_MS) {
+      const msg =
+        params.scope === 'trial'
+          ? `本段预估时长约 ${Math.round(estimatedMs / 1000)} 秒，超过千问 Next 单次 120 秒上限，请先在合适位置拆段后再试制。`
+          : `第 ${segIndex + 1} 段（第 ${seg.firstPosition}–${seg.lastPosition} 句）预估时长约 ${Math.round(estimatedMs / 1000)} 秒，超过千问 Next 单次 120 秒上限，请先拆段。`;
+      return { ok: false, code: 'LIMIT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
+    }
+
+    const voiceSlotMap = new Map<string, number>();
+    const roleSlots: Array<{ characterId: string; characterName: string; voiceId: string; slot: number }> = [];
+    const segResolvedRefs: ResolvedVoiceReference[] = [];
+
+    for (const line of segLines) {
+      const char = charById.get(line.characterId!)!;
+      const voiceId = char.voiceId!;
+      let slot = voiceSlotMap.get(voiceId);
+      if (slot === undefined) {
+        slot = voiceSlotMap.size + 1;
+        if (slot > MAX_NEXT_REFS) {
+          const msg =
+            params.scope === 'trial'
+              ? `本段共需 ${slot} 种不同参考音色，超过千问 Next 单次最多 ${MAX_NEXT_REFS} 条参考上限，请先拆段后再试制。`
+              : `第 ${segIndex + 1} 段（第 ${seg.firstPosition}–${seg.lastPosition} 句）超过千问 Next 单次最多 ${MAX_NEXT_REFS} 条参考音色上限，请先拆段。`;
+          return { ok: false, code: 'LIMIT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
+        }
+        voiceSlotMap.set(voiceId, slot);
+
+        let resolved = resolvedRefCache.get(voiceId);
+        if (!resolved) {
+          resolved = await resolveAuthorizedVoiceRef(db, root, speechConfig.workspaceId, char.name, voiceId);
+          resolvedRefCache.set(voiceId, resolved);
+        }
+        if (!resolved.ok) {
+          if (resolved.code === 'RIGHTS') rightsFailure = true;
+          if (!refIssues.includes(resolved.message)) refIssues.push(resolved.message);
+        } else {
+          segResolvedRefs.push({ slot, characterId: char.id, characterName: char.name, ...resolved });
+          if (!uniqueDisclosures.has(voiceId)) {
+            uniqueDisclosures.set(voiceId, {
+              slot: params.scope === 'trial' ? slot : uniqueDisclosures.size + 1,
+              characterId: char.id,
+              characterName: char.name,
+              voiceId: resolved.voiceId,
+              voiceName: resolved.voiceName,
+              source: resolved.source,
+              durationMs: resolved.durationMs,
+              bytes: resolved.bytes,
+              rightsRef: resolved.rightsRef,
+            });
+          }
+        }
+      }
+      if (!roleSlots.some((r) => r.characterId === char.id)) {
+        roleSlots.push({ characterId: char.id, characterName: char.name, voiceId, slot });
+      }
+    }
+
+    if (refIssues.length > 0) continue;
+
+    const firstScene = detail.scenes.find((s) => s.id === segLines[0].sceneId);
+    const textPrompt = compileNextSegmentPrompt({
+      sceneContext: [
+        firstScene?.listener && '听众位置：' + firstScene.listener,
+        firstScene?.context,
+        firstScene?.turningPoint && '表演转折：' + firstScene.turningPoint,
+      ]
+        .filter(Boolean)
+        .join('。'),
+      sceneDirection: firstScene?.direction ?? null,
+      carryIn: seg.carryIn,
+      sceneSound: seg.sceneSound,
+      roleSlots: roleSlots.map((item) => ({
+        characterId: item.characterId,
+        characterName: item.characterName,
+        slot: item.slot,
+      })),
+      lines: segLines.map((line) => ({
+        characterId: line.characterId!,
+        characterName: charById.get(line.characterId!)!.name,
+        direction: actingDirection(detail, line, line === segLines.at(-1)),
+        body: line.body,
+      })),
+    });
+
+    const compiledInput = {
+      schemaVersion: 1 as const,
+      adapterVersion: ADAPTER_VERSION,
+      model: NEXT,
+      workspaceId: speechConfig.workspaceId,
+      workId,
+      episodeId,
+      segmentId: seg.id,
+      sceneSound: seg.sceneSound,
+      format: 'wav' as const,
+      sampleRate: 48000,
+      channels: 2,
+      textPrompt,
+      lines: segLines.map((line, idx) => ({
+        ordinal: idx + 1,
+        lineId: line.id,
+        characterId: line.characterId!,
+        body: line.body,
+        direction: actingDirection(detail, line, line === segLines.at(-1)),
+        slot: voiceSlotMap.get(charById.get(line.characterId!)!.voiceId!)!,
+      })),
+      refs: segResolvedRefs.map((r) => ({
+        slot: r.slot,
+        refId: r.refId,
+        voiceId: r.voiceId,
+        voiceVersion: r.voiceVersion,
+        assetId: r.assetId,
+        sha256: r.sha256,
+        mime: r.mime,
+      })),
+    };
+    const inputHash = hashJson(compiledInput);
+
+    const inFlight = db.prepare(PENDING_REQUEST_SQL).get(inputHash, workId, episodeId, seg.id, ADAPTER_VERSION);
+    if (inFlight) {
+      const msg =
+        inFlight.state === 'unknown'
+          ? `${params.scope === 'trial' ? '本段' : `第 ${segIndex + 1} 段`}存在结果待核账的合成请求，请先核对百炼账单后再决定是否重录。`
+          : `${params.scope === 'trial' ? '本段' : `第 ${segIndex + 1} 段`}已有正在合成或待下载的请求，请勿重复提交。`;
+      return { ok: false, code: 'IN_FLIGHT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
+    }
+
+    if (params.scope === 'trial') {
+      const existingRecording = !forceRerecord ? seg.recording : null;
+      trialMeta = {
+        segmentId: seg.id,
+        segmentNumber: segIndex + 1,
+        firstPosition: seg.firstPosition,
+        lastPosition: seg.lastPosition,
+        lineCount: segLines.length,
+        sceneSound: seg.sceneSound,
+        reused: Boolean(existingRecording),
+        reusedRecording: existingRecording,
+        compiledPreview: textPrompt,
+      };
+      if (existingRecording) {
+        reuseSegments.push({
+          segmentId: seg.id,
+          segmentNumber: segIndex + 1,
+          firstPosition: seg.firstPosition,
+          lastPosition: seg.lastPosition,
+          lineCount: segLines.length,
+          sceneSound: seg.sceneSound,
+          characterNames: names,
+          reused: true,
+          legacyMultiVoice: existingRecording.legacyMultiVoice,
+          reusedDurationMs: existingRecording.durationMs,
+        });
+        reuseHashItems.push({
+          segmentId: seg.id,
+          firstPosition: seg.firstPosition,
+          lastPosition: seg.lastPosition,
+          sceneSound: seg.sceneSound,
+          reusedRequestId: existingRecording.requestId,
+          lineSignature: segLines.map((l) => ({
+            lineId: l.id,
+            characterId: l.characterId,
+            voiceId: l.characterId ? (charById.get(l.characterId)?.voiceId ?? null) : null,
+            body: l.body,
+            direction: l.direction,
+          })),
+        });
+        continue;
+      }
+    }
+
+    recordSegments.push({
+      segmentId: seg.id,
+      segmentNumber: segIndex + 1,
+      firstPosition: seg.firstPosition,
+      lastPosition: seg.lastPosition,
+      lineCount: segLines.length,
+      sceneSound: seg.sceneSound,
+      characterNames: names,
+      reused: false,
+      reusedDurationMs: null,
+    });
+    plannedJobs.push({
+      segmentId: seg.id,
+      segmentNumber: segIndex + 1,
+      firstPosition: seg.firstPosition,
+      lastPosition: seg.lastPosition,
+      sceneSound: seg.sceneSound,
+      characterNames: names,
+      inputHash,
+      compiledInput,
+      segLines: segLines.map((line) => ({
+        id: line.id,
+        characterId: line.characterId!,
+        slot: voiceSlotMap.get(charById.get(line.characterId!)!.voiceId!)!,
+      })),
+      refs: segResolvedRefs,
+    });
+  }
+
+  if (refIssues.length > 0) {
+    return {
+      ok: false,
+      code: rightsFailure ? 'RIGHTS' : 'REFERENCE',
+      message: refIssues[0],
+      firstIssueLineId: null,
+      issues: refIssues,
+    };
+  }
+
+  const mode: ProductionJobMode =
+    params.scope === 'trial'
+      ? trialMeta?.reused
+        ? 'trial_reuse'
+        : 'trial_record'
+      : recordSegments.length > 0
+        ? 'record_and_mix'
+        : 'remix_only';
+
+  const vocalScopeHash = computeVocalScopeHash({
+    scope: params.scope,
+    segmentId: params.scope === 'trial' ? (params.segmentId ?? null) : null,
+    forceRerecord,
+    mode,
+    model: NEXT,
+    workspaceId: speechConfig.workspaceId,
+    reuseSegments: reuseHashItems,
+    recordJobs: plannedJobs,
+  });
+
+  const newLineCount = recordSegments.reduce((sum, s) => sum + s.lineCount, 0);
+  const reusedLineCount = reuseSegments.reduce((sum, s) => sum + s.lineCount, 0);
+
+  return {
+    ok: true,
+    scope: params.scope,
+    mode,
+    model: NEXT,
+    workspaceId: speechConfig.workspaceId,
+    vocalScopeHash,
+    recordSegments,
+    reuseSegments,
+    plannedJobs,
+    newLineCount,
+    reusedLineCount,
+    references: [...uniqueDisclosures.values()],
+    pendingCueLabels,
+    ...(trialMeta ? { trial: trialMeta } : {}),
+  };
+};
