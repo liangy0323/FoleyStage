@@ -68,6 +68,12 @@ export const registerWorksHandlers = (works: WorksAPI): void => {
     }, '创建作品失败，请检查作品信息与工作目录后重试。')
   );
 
+  handleRendererRequest(
+    IPC_CHANNELS.WORKS_CONFIGURE_ENGINE,
+    (_win, input: Parameters<WorksAPI['configureEngine']>[0]) =>
+      runWrite(() => works.configureEngine(input), '操作失败，请刷新作品后重试。')
+  );
+
   handleRendererRequest(IPC_CHANNELS.WORKS_UPDATE, (_win, input: UpdateWorkInput) =>
     runWrite(async () => {
       verifyImageBuffer(input?.cover, '封面图片');

@@ -48,6 +48,29 @@ const change = z.discriminatedUnion('type', [
     effort: z.enum(['off', 'on', 'low', 'medium', 'high', 'xhigh', 'max']).nullable(),
   }),
   z.strictObject({ type: z.literal('saveSpeech'), draft: speech }),
+  z.strictObject({
+    type: z.literal('saveArk'),
+    draft: z.strictObject({
+      apiKey,
+      ...proxy,
+      accessKeys: z
+        .strictObject({
+          accessKeyId: z
+            .string()
+            .trim()
+            .regex(/^[A-Za-z0-9_+=.-]{1,256}$/),
+          secretAccessKey: z
+            .string()
+            .trim()
+            .min(1)
+            .max(512)
+            .regex(/^[\x21-\x7E]+$/),
+        })
+        .optional(),
+    }),
+  }),
+  z.strictObject({ type: z.literal('syncArkSpeakers') }),
+  z.strictObject({ type: z.literal('removeArk') }),
   z.strictObject({ type: z.literal('globalProxy'), url: z.string().trim().max(2048) }),
   z.strictObject({ type: z.literal('preferences'), patch: preferences }),
 ]);

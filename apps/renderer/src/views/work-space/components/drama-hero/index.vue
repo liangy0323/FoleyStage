@@ -10,6 +10,11 @@
       <div class="drama-hero__source">
         <base-icon icon="Headphones" :size="14" aria-hidden="true" />
         {{ modeLabel }}
+        <base-button variant="ghost" size="xs" aria-label="配音引擎设置" @click="engineOpen = true">
+          {{ props.drama.speechEngine === 'ark' ? '火山 Seed-Audio 1.5' : '千问 Next' }}
+          {{ props.drama.speechEngineLocked ? '· 已锁定' : '' }}
+          <base-icon icon="ChevronRight" :size="13" />
+        </base-button>
         <span v-if="props.drama.author" class="drama-hero__author" :title="props.drama.author">
           {{ props.drama.author }}
         </span>
@@ -41,6 +46,13 @@
       </base-button>
       <drama-actions :drama="props.drama" detail @updated="emits('updated', $event)" @removed="emits('removed')" />
     </div>
+
+    <work-engine-dialog
+      v-if="engineOpen"
+      :work="props.drama"
+      @close="engineOpen = false"
+      @updated="emits('updated', $event)"
+    />
 
     <base-dialog
       v-model="isEditing"
@@ -104,6 +116,7 @@
 </template>
 
 <script setup lang="ts">
+import WorkEngineDialog from './work-engine-dialog.vue';
 import DramaActions from '@/components/business/drama-actions/index.vue';
 import { toast } from '@/composables';
 import { extractWorkErrorMessage } from '@/services';
@@ -145,6 +158,7 @@ interface Emits {
 
 const emits = defineEmits<Emits>();
 
+const engineOpen = ref(false);
 const workbenchStore = useWorkbenchStore();
 
 const isEditing = ref(false);

@@ -6,6 +6,8 @@
 
 ## 核心入口
 
+- `engine.ts` 负责 `works:configure-engine`。改选时核对原引擎和角色绑定，在同一事务中取消未发任务并解绑。锁定后复制只保留原稿、角色、档案与导演稿，不带入音色绑定、录音、账单和授权。
+
 - `service.ts`：`createWorksService(db, options)` — 主进程统一装配的作品业务入口。
 - `repository.ts`：`listWorks(db)`、`getWorkDetail(db, id)` — 作品摘要与完整详情只读查询。
 - `shared.ts`：`WorkError`、`detectManagedImage`、`rootOf`、`collectUnreferencedAssetsInTx`、`unlinkReclaimableFiles` — 作品域通用校验与资产回收原语。

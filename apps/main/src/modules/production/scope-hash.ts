@@ -1,4 +1,5 @@
 import type { ProductionJobEffectItem, ProductionJobMode, ProductionJobScope } from '@foleystage/shared';
+import { VOICE_RATES } from '@foleystage/shared';
 import type { PlannedVocalSegmentJob } from '@/types';
 import { hashJson } from './schemas';
 
@@ -58,6 +59,7 @@ export const computeApprovedScopeHash = (
   hashJson({
     v: 1,
     vocalScopeHash,
+    priceVersion: VOICE_RATES.version,
     effects: effects.map((item) => ({
       promptKey: item.promptKey,
       cueIds: item.cueIds,

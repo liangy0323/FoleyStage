@@ -1,4 +1,3 @@
-export { builtinRoot, readBuiltinCatalog, registerBuiltins } from './builtin-catalog';
 export {
   readAudio,
   readMedia,

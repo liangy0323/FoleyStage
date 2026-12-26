@@ -1,3 +1,5 @@
+import { recordingUsage } from './usage';
+import { buildQwenRequest } from './audio-request';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EpisodeMixSummary, SegmentRecordingSummary, ProductionJobSnapshot } from '@foleystage/shared';
@@ -5,7 +7,7 @@ import { normalizeQwenWav, waveInfo } from '@/infrastructure/audio';
 import { formatLocalDateKey, transaction } from '@/infrastructure/database';
 import { taskStatus } from '@/infrastructure/jobs';
 import { storeAudio } from '@/infrastructure/storage';
-import { isPreConnectNetworkError, NEXT, parseReply } from '@/modules/voices/qwen';
+import { isPreConnectNetworkError, parseReply } from '@/modules/voices/qwen';
 import { rootOf } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
 
@@ -20,7 +22,8 @@ export const readSegmentRecordingsMap = (
   db: DatabaseSync,
   workId: string,
   episodeId: string,
-  scriptRev: number
+  scriptRev: number,
+  candidates?: Map<string, SegmentRecordingSummary>
 ): Map<string, SegmentRecordingSummary> => {
   const map = new Map<string, SegmentRecordingSummary>();
 
@@ -55,7 +58,7 @@ export const readSegmentRecordingsMap = (
 
   const compatRows = db
     .prepare(
-      `SELECT ct.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at,
+      `SELECT req.trial_choice, q.script_rev AS source_rev, ct.segment_id, r.request_id, r.asset_id, r.duration_ms, coalesce(q.approved_at, 0) AS created_at,
               (coalesce(json_extract(req.compiled_input_json,'$.adapterVersion'),1)<2
                AND json_array_length(req.compiled_input_json,'$.refs')>1) AS legacy_multi
        FROM compatible_takes ct
@@ -81,8 +84,12 @@ export const readSegmentRecordingsMap = (
 
   for (const row of compatRows) {
     const segId = String(row.segment_id);
-    if (!map.has(segId)) {
-      map.set(segId, {
+    if (row.trial_choice === 'discarded') continue;
+    const pending = row.trial_choice === 'pending';
+    if (pending && row.source_rev !== scriptRev) continue;
+    const target = pending ? candidates : map;
+    if (target && !target.has(segId)) {
+      target.set(segId, {
         requestId: String(row.request_id),
         assetId: String(row.asset_id),
         durationMs: Number(row.duration_ms),
@@ -177,7 +184,8 @@ export const persistRecording = async (
     const currentEpRev = Number(
       db.prepare('SELECT script_rev FROM episodes WHERE work_id = ? AND id = ?').get(workId, episodeId)?.script_rev ?? 0
     );
-    if (currentEpRev === scriptRev) {
+    const candidate = db.prepare('SELECT trial_choice FROM requests WHERE id=?').get(requestId);
+    if (currentEpRev === scriptRev && candidate?.trial_choice !== 'pending') {
       db.prepare(
         `INSERT INTO segment_picks(work_id, episode_id, script_rev, segment_id, request_id)
          VALUES (?, ?, ?, ?, ?)
@@ -302,22 +310,14 @@ export const executeSendingRequest = async (
   let saveStart: number | null = null;
   let stage = 'headers';
   let errorCode: string | null = null;
-  const deadline = AbortSignal.timeout(180_000);
+  // 与整集试验的请求上限一致。下载独立计时，响应体仍受传输层空闲超时保护。
+  const responseLimitSeconds = 600;
+  const deadline = AbortSignal.timeout(responseLimitSeconds * 1000);
 
   try {
     const notify = params.onProgress ?? taskStatus;
     notify('正在提交配音请求', 'submitting');
-    const requestBody = {
-      model: NEXT,
-      input: {
-        seed: recordingSeed(requestId),
-        text_prompt: compiled.textPrompt,
-        references: referencesPayload,
-        format: compiled.format,
-        sample_rate: compiled.sampleRate,
-        channels: compiled.channels,
-      },
-    };
+    const requestBody = buildQwenRequest(compiled.textPrompt, referencesPayload, recordingSeed(requestId));
 
     startedAt = Date.now();
     db.prepare("UPDATE requests SET started_at=? WHERE id=? AND state='sending'").run(startedAt, requestId);
@@ -351,7 +351,7 @@ export const executeSendingRequest = async (
       ).run(
         nextState,
         providerRequestId,
-        Object.keys(parsedReply.usage).length ? JSON.stringify(parsedReply.usage) : null,
+        recordingUsage('qwen', parsedReply.usage),
         parsedReply.reason ?? parsedReply.error,
         requestId
       );
@@ -361,7 +361,7 @@ export const executeSendingRequest = async (
           : parsedReply.error === 'LIMIT'
             ? '百炼语音服务触发限流或额度不足，请稍后重试。'
             : parsedReply.error === 'UNKNOWN'
-              ? '百炼返回结果不明确，已记录为待核账，请核对账单后再决定是否重录。'
+              ? `${describeRecordingFailure(stage, errorCode) ?? '百炼响应异常'}。结果待核账，不会自动重发。`
               : '百炼拒绝了本次合成请求，请检查演播文本与参考音频规范。';
       return {
         ok: false,
@@ -381,7 +381,7 @@ export const executeSendingRequest = async (
        WHERE id = ? AND state = 'sending'`
     ).run(
       providerRequestId,
-      Object.keys(parsedReply.usage).length ? JSON.stringify(parsedReply.usage) : null,
+      recordingUsage('qwen', parsedReply.usage),
       JSON.stringify({ until, sealed: sealed?.toString('base64'), duration: parsedReply.usage.duration }),
       requestId
     );
@@ -474,9 +474,9 @@ export const executeSendingRequest = async (
     return {
       ok: false,
       state: 'unknown',
-      code: 'NETWORK_UNKNOWN',
+      code: timedOut ? 'POST_TIMEOUT' : 'NETWORK_UNKNOWN',
       message: timedOut
-        ? '等待千问响应已达 180 秒，结果待核账，不会自动重发。'
+        ? `等待千问响应已达 ${responseLimitSeconds} 秒，结果待核账，不会自动重发。`
         : errorCode === 'UND_ERR_BODY_TIMEOUT'
           ? '读取千问响应时连续 95 秒未收到数据，结果待核账，不会自动重发。'
           : '网络中断或结果不明，已记为待核账且不会自动重发，请先核对百炼账单。',

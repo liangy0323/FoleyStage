@@ -173,7 +173,10 @@ export const buildDirectorReport = (db: DatabaseSync, input: DirectorReportInput
           r.updated_at-r.created_at AS run_ms,r.attempt AS attempts,s.started_at-r.created_at AS since_start,
           json_extract(r.base_json,'$.totalChunks') AS initial_chunks,
           coalesce(json_extract(s.context_meta_json,'$.usage.firstLineMs'),json_extract(c.checkpoint_json,'$.firstLineMs')) AS first_line_ms,
+          json_extract(s.context_meta_json,'$.usage.firstTextMs') AS first_text_ms,
+          json_extract(c.checkpoint_json,'$.ignoredReplies') AS ignored_replies,
           json_extract(s.context_meta_json,'$.effort') AS effort,
+          json_extract(s.context_meta_json,'$.balanced') AS balanced,
           json_extract(s.context_meta_json,'$.usage.reasoningTokens') AS reasoning,
           json_extract(s.context_meta_json,'$.usage.visibleChars') AS chars,
           json_extract(s.context_meta_json,'$.usage.outputLimit') AS limited,
@@ -213,14 +216,18 @@ export const buildDirectorReport = (db: DatabaseSync, input: DirectorReportInput
         '- ' +
           [
             `步骤 ${step.step_no} · ${step.phase} · ${step.chunk_key} · ${step.state}`,
+            ...(step.ignored_replies ? ['已忽略 ' + step.ignored_replies + ' 条无效接话标注，保留原演法'] : []),
             ...(step.retry ? ['超限重做，原步骤 ' + step.retry] : []),
             ...(step.limited ? ['模型输出达上限'] : step.error_code ? [step.error_code] : []),
             '本次耗时 ' + elapsed(step.duration),
             '首响应 ' + elapsed(step.first_response_ms),
             ...(step.phase === 'plan'
               ? [
+                  '首个正文片段 ' + elapsed(step.first_text_ms),
                   '首句草稿 ' + elapsed(step.first_line_ms),
-                  '思考档位 ' + (step.effort === 'default' ? '模型默认' : (step.effort ?? '未记录')),
+                  '思考档位 ' +
+                    (step.effort === 'default' ? '模型默认' : (step.effort ?? '未记录')) +
+                    (step.balanced ? '（中 · 均衡）' : ''),
                 ]
               : []),
             '输入 token ' + (step.input_tokens ?? '未报告'),
@@ -269,6 +276,26 @@ export const buildDirectorReport = (db: DatabaseSync, input: DirectorReportInput
       if (line.sceneId !== sceneId) {
         sceneId = line.sceneId;
         const scene = sceneById.get(sceneId);
+        const score = script.context?.performance?.[sceneId];
+        if (score) {
+          out.push(
+            literal(
+              '本场声源\n' +
+                score.voices
+                  .map(
+                    (v) =>
+                      (script.lines.find((l) => l.characterId === v.characterId)?.publicName ?? v.characterId) +
+                      ' · ' +
+                      v.description
+                  )
+                  .join('\n') +
+                '\n原句分组 ' +
+                score.beats.map((b) => b.sourceIds.join('、')).join(' / ') +
+                '\n收尾 ' +
+                score.ending
+            )
+          );
+        }
         if (scene)
           out.push(
             literal(

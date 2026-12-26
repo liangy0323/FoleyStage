@@ -1,5 +1,5 @@
 import type { AgentUsage } from './agent';
-import type { EpisodeExportFormat, EpisodeLoudnessLufs, ThinkingEffort } from './settings';
+import type { EpisodeExportFormat, EpisodeLoudnessLufs, SpeechEngine, ThinkingEffort } from './settings';
 import type { WorkCharacterRoleType, WorkDefaultMode, WorkDetail } from './works';
 
 /**
@@ -94,6 +94,7 @@ export interface CreateSingleEpisodeInput {
     author?: string;
     synopsis?: string;
     defaultMode?: WorkDefaultMode;
+    speechEngine: SpeechEngine;
     cover?: Uint8Array | null;
     outlineMd?: string;
   };
@@ -175,7 +176,7 @@ export type ExtractCastResult =
       ok: true;
       openingOutline?: string | null;
       narratorStyle: string;
-      narrator?: Pick<DraftCastCharacter,'gender'|'ageBand'|'voiceAdvice'>;
+      narrator?: Pick<DraftCastCharacter, 'gender' | 'ageBand' | 'voiceAdvice'>;
       candidates: ExtractCastCandidate[];
       usage: AgentUsage;
     }
@@ -197,7 +198,7 @@ export interface PrepareEpisodeInput {
    */
   resumeAttempt?: number;
   /**
-   * 仅新准备任务可选用原句编号，恢复时沿用已保存的协议。
+   * 新任务省略，默认按场编排。仅历史协议回放指定，恢复时以检查点为准。
    */
   compactPlan?: boolean;
 }
@@ -215,8 +216,8 @@ export interface StopPrepareInput {
  * 主进程实时推送的 5 步单集准备进度事件
  */
 export interface EpisodePrepareProgress {
-  draft?:{speaker:string;excerpt:string;count:number};
-  updatedAt?:number;
+  draft?: { speaker: string; excerpt: string; count: number };
+  updatedAt?: number;
   operationId: string;
   workId: string;
   episodeId: string;
@@ -318,7 +319,7 @@ export interface SegmentRecordingSummary {
  * 导演稿的连录段规划
  */
 export interface EpisodeSegment {
-  limit?: {reason:string;cuts:number[]};
+  limit?: { reason: string; cuts: number[] };
   id: string;
   firstLineId: string;
   lastLineId: string;
@@ -331,6 +332,7 @@ export interface EpisodeSegment {
   lockedBefore: boolean;
   estimatedMs: number | null;
   recording: SegmentRecordingSummary | null;
+  candidate?: SegmentRecordingSummary;
 }
 
 /**
@@ -366,6 +368,16 @@ export interface EpisodeDirectorContext {
   schemaVersion: 1;
   intro: string;
   sceneNotes: Record<string, string[]>;
+  /** 按场次保存原句分组与声源。开场、正文和演法沿用可编辑的场次和台词。 */
+  performance?: Record<
+    string,
+    {
+      chunkIndex: number;
+      ending: string;
+      voices: { characterId: string; description: string }[];
+      beats: { lineIds: string[]; sourceIds: number[] }[];
+    }
+  >;
 }
 
 /**
@@ -634,6 +646,8 @@ export type PlanSegmentTrialResult =
       lastPosition: number;
       lineCount: number;
       sceneSound: string | null;
+      engine?: 'ark' | 'qwen';
+      priceVersion?: string;
       model: string;
       workspaceId: string;
       expiresAtMs: number;
@@ -749,6 +763,8 @@ export type PlanEpisodeProduceResult =
       ok: true;
       mode: 'record_and_mix' | 'remix_only';
       quoteId: string;
+      engine?: 'ark' | 'qwen';
+      priceVersion?: string;
       model: string;
       workspaceId: string;
       expiresAtMs: number;
@@ -894,9 +910,10 @@ export interface ExportMixResult {
 /**
  * 恢复历史版本、续传录音或确认已核账。
  */
-export type EpisodeRecoveryInput = { workId:string; episodeId:string } & (
-  | { action:'restore'; mixRev:number; baseScriptRev:number; baseMixRev:number }
-  | { action:'download' | 'acknowledge'; requestId:string }
+export type EpisodeRecoveryInput = { workId: string; episodeId: string } & (
+  | { action: 'adopt' | 'discard'; requestId: string; baseScriptRev: number }
+  | { action: 'restore'; mixRev: number; baseScriptRev: number; baseMixRev: number }
+  | { action: 'download' | 'acknowledge'; requestId: string }
 );
 
 /** 仅暴露处理单笔录音所需的定位信息，不传回下载地址或密文。 */
@@ -1024,6 +1041,8 @@ export interface PlanProductionJobInput {
 export type PlanProductionJobResult =
   | {
       ok: true;
+      engine: 'ark' | 'qwen';
+      priceVersion: string;
       jobId: string;
       scope: ProductionJobScope;
       mode: ProductionJobMode;
@@ -1288,8 +1307,7 @@ export interface EpisodesAPI {
   onDirectorProgress: (listener: (progress: DirectorDiscussProgress) => void) => () => void;
   directorAccept: (input: DirectorAcceptInput) => Promise<DirectorAcceptResult>;
   directorUndo: (input: DirectorUndoInput) => Promise<EpisodeStudioDetail>;
-  saveSoundCue: (input: SaveSoundCueInput) => Promise<EpisodeScriptMutationResult>;
-  removeSoundCue: (input: RemoveSoundCueInput) => Promise<EpisodeScriptMutationResult>;
+
   toggleSegmentBreak: (input: ToggleSegmentBreakInput) => Promise<EpisodeScriptMutationResult>;
   updateSegmentSound: (input: UpdateSegmentSoundInput) => Promise<EpisodeScriptMutationResult>;
   planSegmentTrial: (input: PlanSegmentTrialInput) => Promise<PlanSegmentTrialResult>;

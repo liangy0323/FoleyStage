@@ -109,6 +109,104 @@ const setup = async (t) => {
   };
 };
 
+test('P3a 火山目录分页签名查询，按官方 ID 匹配，失败不覆盖，不发送合成请求', async (t) => {
+  const {db, settings, service, posts, restart}=await setup(t);
+  const {MockAgent,getGlobalDispatcher,setGlobalDispatcher}=require('undici');
+  const {readArkSample}=require('../../dist/modules/voices/ark-samples.js');
+  const {inspectLocal,clearCache}=require('../../dist/modules/settings/maintenance.js');
+  const root=db.prepare('SELECT work_root FROM preferences WHERE id=1').get().work_root;
+  const [a,b,c,...rest]=(await createLibrary(db).voices()).presets;
+  const agent=new MockAgent();
+  const previous=getGlobalDispatcher();
+  agent.disableNetConnect();
+  setGlobalDispatcher(agent);
+  t.after(async()=>{setGlobalDispatcher(previous);await agent.close()});
+  const query=()=>settings.apply({type:'syncArkSpeakers'});
+  const draft={apiKey:'test-ark-only',proxyMode:'direct',customProxyUrl:''};
+  await settings.apply({type:'saveArk',draft});
+  await assert.rejects(query(), /Access Key/);
+  const accessKeys={accessKeyId:'test-user-id',secretAccessKey:'private-test-key'};
+  await assert.rejects(settings.apply({type:'saveArk',draft:{...draft,accessKeys:{accessKeyId:'incomplete'}}}),/格式/);
+  const saved=await settings.apply({type:'saveArk',draft:{...draft,accessKeys}});
+  assert.equal(saved.ark.hasAccessKeys,true);
+  assert.ok(!JSON.stringify(saved).includes('test-user-id'));
+  assert.equal((await settings.preflightSpeech('ark')).ok,false);
+  const host='https://lf3-static.bytednsdoc.com';
+  const api=agent.get('https://open.volcengineapi.com');
+  const page=(Page)=>api.intercept({
+    path:'/?Action=ListSpeakers&Version=2025-05-20',method:'POST',
+    body:JSON.stringify({ResourceIDs:['seed-tts-2.0'],Page,Limit:30}),
+    headers:{authorization:/^HMAC-SHA256 Credential=test-user-id\/\d{8}\/cn-beijing\/speech_saas_prod\/request, SignedHeaders=host;x-content-sha256;x-date, Signature=[a-f0-9]{64}$/}
+  });
+  const { ARK_AVATAR_BASE } = require('@foleystage/shared');
+  const avatar = ARK_AVATAR_BASE+'测试头像.png';
+  const list=[
+    {VoiceType:a.speaker,ShortTrialURL:host+'.invalid/a.mp3',TrialURL:host+'/a.wav',Avatar:avatar},
+    {VoiceType:c.speaker,TrialURL:host+'/x?token=private',Avatar:avatar+'?token=private'},
+    {VoiceType:'unknown',TrialURL:host+'/invalid.wav'},
+    ...rest.slice(0,27).map(p=>({VoiceType:p.speaker}))
+  ];
+  const first=()=>page(1).reply(200,{Result:{Total:31,Speakers:list}});
+  first();
+  page(2).reply(200,{Result:{Total:31,Speakers:[{VoiceType:b.speaker,ShortTrialURL:host+'/b.wav',Avatar:ARK_AVATAR_BASE+'../other.png'}]}});
+  const synced=await query();
+  assert.equal(synced.ark.sampleCount,2);
+  assert.equal(synced.ark.catalogCount,30);
+  const {presets}=await createLibrary(db).voices();
+  assert.equal(presets.find(p=>p.id===a.id).avatarUrl,new URL(avatar).href);
+  assert.equal(presets.filter(p=>p.avatarUrl).length,1);
+  assert.equal((await settings.preflightSpeech('ark')).ok,true);
+  first();
+  page(2).reply(403,{ResponseMetadata:{Error:{Code:'AccessDenied',Message:'private-test-key'}}});
+  await assert.rejects(query(),e=>e.message.includes('权限')&&!e.message.includes('private-test-key'));
+  assert.equal(settings.read().ark.sampleCount,2);
+  await assert.rejects(service.sample({voiceId:c.id}),/暂无官方样例/);
+  agent.get(host).intercept({method:'GET',path:'/a.wav'}).reply(200,wav());
+  agent.get(host).intercept({method:'GET',path:'/b.wav'}).reply(302,'',{headers:{location:'https://example.com'}});
+  await assert.rejects(readArkSample(db,root,b.id,agent),/下载失败/);
+  assert.deepEqual(await readArkSample(db,root,a.id,agent),wav());
+  agent.assertNoPendingInterceptors();
+  const next=restart();
+  assert.equal((await next.settings.preflightSpeech('ark')).ok,true);
+  assert.deepEqual(await next.service.sample({voiceId:a.id}),wav());
+  assert.equal(await clearCache(next.db,(await inspectLocal(next.db)).cacheRevision),wav().length);
+  await assert.rejects(readArkSample(next.db,root,a.id,agent),/下载失败/);
+  const changed=await next.settings.apply({type:'saveArk',draft:{...draft,accessKeys:{...accessKeys,secretAccessKey:'new-test-secret'}}});
+  assert.equal(changed.ark.sampleCount,0);
+  assert.equal((await createLibrary(next.db).voices()).presets.filter(p=>p.avatarUrl).length,0);
+  assert.equal((await next.settings.preflightSpeech('ark')).ok,false);
+  const removed=await next.settings.apply({type:'removeArk'});
+  assert.equal(removed.ark.hasAccessKeys,false);
+  assert.equal(posts.length,0);
+});
+
+test('P3a Vivi 浮点 WAV 仅允许官方试听，拒绝截断的样例，正式制作仍要求整数 PCM', async (t) => {
+  const {db, posts} = await setup(t);
+  const {MockAgent} = require('undici');
+  const {readArkSample} = require('../../dist/modules/voices/ark-samples.js');
+  const {waveInfo} = require('../../dist/infrastructure/audio/index.js');
+  const root = db.prepare('SELECT work_root FROM preferences WHERE id=1').get().work_root;
+  const id = 'ark:zh_female_vv_uranus_bigtts';
+  const host = 'https://lf3-static.bytednsdoc.com';
+  db.prepare('INSERT INTO ark_speaker_samples(voice_id,sample_url) VALUES(?,?)').run(id,host+'/vv.wav');
+  const bytes = wav();
+  bytes.writeUInt16LE(3,20);
+  bytes.writeUInt32LE(24000*4,28);
+  bytes.writeUInt16LE(4,32);
+  bytes.writeUInt16LE(32,34);
+  assert.throws(()=>waveInfo(bytes),/WAV/);
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  t.after(()=>agent.close());
+  const wavRequest = () => agent.get(host).intercept({method:'GET',path:'/vv.wav'});
+  wavRequest().reply(200,bytes.subarray(0,-4));
+  await assert.rejects(readArkSample(db,root,id,agent),/下载失败/);
+  wavRequest().reply(200,bytes);
+  assert.deepEqual(await readArkSample(db,root,id,agent),bytes);
+  agent.assertNoPendingInterceptors();
+  assert.equal(posts.length,0);
+});
+
 test('不再注册或下载系统音色，旧库数据保留且不会出现在个人音色库', async (t) => {
   const { db, service, posts, downloads, restart } = await setup(t);
   assert.equal(db.prepare("SELECT count(*) AS n FROM voices WHERE kind='builtin'").get().n, 0);
@@ -254,7 +352,7 @@ test('克隆成功但试镜被拒，重启重试只合成试镜', async (t) => {
 
 test('下载只读取本地音效，不接收路径或触发入库，清理文件名', async (t) => {
   const { service, posts, db, run } = await setup(t);
-  const count = readStudioCounts(db).sfxCount;
+  const count = db.prepare("SELECT count(*) AS n FROM library_items WHERE kind='sfx' AND removed_at IS NULL").get().n;
   const { id: jobId } = await run(effect);
   await assert.rejects(service.sfxDownload({ jobId, path: '/other' }));
   const { bytes, fileName } = await service.sfxDownload({ jobId, name: '房间/门:敲击.wav' });
@@ -264,13 +362,13 @@ test('下载只读取本地音效，不接收路径或触发入库，清理文�
     (await service.sfxDownload({ jobId, name: 'CON.wav' })).fileName,
     '千问音效-' + jobId.slice(0, 8) + '.wav'
   );
-  assert.equal(readStudioCounts(db).sfxCount, count);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM library_items WHERE kind='sfx' AND removed_at IS NULL").get().n, count);
   assert.equal(posts.length, 1);
 });
 
 test('Next 音效只上传声音描述和时长。候选确认后只入库一次，改时长不复用', async (t) => {
   const { service, posts, db, run } = await setup(t);
-  const count = readStudioCounts(db).sfxCount;
+  const count = db.prepare("SELECT count(*) AS n FROM library_items WHERE kind='sfx' AND removed_at IS NULL").get().n;
   const job = await run(effect);
   assert.equal(posts[0].body.model, NEXT);
   assert.deepEqual(Object.keys(posts[0].body.input), ['text_prompt']);
@@ -278,7 +376,7 @@ test('Next 音效只上传声音描述和时长。候选确认后只入库一次
   assert.equal(job.state, 'ready');
   assert.equal(job.estimatedMicros, null);
   assert.equal(job.actualMicros, null);
-  assert.equal(readStudioCounts(db).sfxCount, count);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM library_items WHERE kind='sfx' AND removed_at IS NULL").get().n, count);
   const save = {
     jobId: job.id,
     name: '敲门',
@@ -288,7 +386,7 @@ test('Next 音效只上传声音描述和时长。候选确认后只入库一次
   await assert.rejects(service.save({ ...save, input: { ...effect, seconds: 8 } }));
   assert.equal(await service.save(save), job.id);
   assert.equal(await service.save(save), job.id);
-  assert.equal(readStudioCounts(db).sfxCount, count + 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM library_items WHERE kind='sfx' AND removed_at IS NULL").get().n, count + 1);
   assert.equal(db.prepare('SELECT duration_ms FROM library_items WHERE id=?').get(job.id).duration_ms, 4000);
   assert.equal((await service.plan(effect)).job.id, job.id);
   assert.notEqual((await service.plan(effect, true)).job.id, job.id);
@@ -347,48 +445,11 @@ test('Plus 复刻试镜支持单声道流式头，失败后重启仅重下，编
   assert.equal(await service.save(request), id);
   assert.equal(posts.length, 2);
 });
-test('素材入库独立校验，按类型整批移出，重开后不补回，保留受管文件和已移出的生成回执', async (t) => {
-  const { db, run, service, restart, posts } = await setup(t);
-  const lib = createLibrary(db);
-  const local = {
-    kind: 'sfx',
-    name: '大雨',
-    fileName: '测试.wav',
-    groupName: '天气',
-    keywords: ['下雨'],
-    sceneHint: '',
-    loop: true,
-    audio: wav(),
-  };
-  for (const change of [
-    { name: '  ' },
-    { fileName: '../test.wav' },
-    { audio: wav().subarray(0, -2) },
-    { audio: Buffer.from('damaged') },
-    { fileName: 'test.mp3' },
-  ]) {
-    await assert.rejects(lib.importAsset({ ...local, ...change }));
-  }
-  assert.equal((await lib.stats()).sfxCount, 68);
-  const sample = await lib.importAsset(local);
-  const bgm = await lib.importAsset({ ...local, kind: 'bgm', groupName: '紧张', sceneHint: '门外' });
-  await assert.rejects(lib.removeAssets('sfx', [sample.id, bgm.id]));
-  assert.deepEqual(await lib.audio(sample.id), wav());
-  const gen = await run(effect);
-  const save = { jobId: gen.id, input: effect, name: '木门', effect: { category: '门窗', loop: false, keywords: [] } };
-  await service.save(save);
-  await lib.removeAssets('sfx', [sample.id, gen.id, 'sfx-004-01']);
-  const next = restart();
-  const again = createLibrary(next.db);
-  const rows = await again.assets();
-  assert.equal(rows.length, 80);
-  assert.equal(rows[0].sceneHint, '门外');
-  assert.deepEqual(await again.audio(bgm.id), wav());
-  await assert.rejects(again.audio(sample.id));
-  await assert.rejects(again.audio('sfx-004-01'));
-  assert.deepEqual(await next.service.sample({ jobId: gen.id }), wav(4));
-  assert.equal(await next.service.save(save), gen.id);
-  assert.equal(posts.length, 1);
+test('素材能力已退出库接口，历史记录保持可读',async(t)=>{
+const {db}=await setup(t);
+const library=createLibrary(db);
+for(const key of ['assets','audio','packStatus','importAsset','removeAssets'])assert.equal(key in library,false);
+assert.equal(db.prepare('SELECT count(*) AS count FROM library_items').get().count,0);
 });
 test('Next 流式占位头按收齐的 PCM 帧修正，恢复、试听、下载和入库共用同一份声音', async (t) => {
   const { client, posts, db, run, restart } = await setup(t);

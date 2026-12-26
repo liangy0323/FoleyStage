@@ -39,19 +39,17 @@ const bridge: IpcBridge = {
     return () => ipcRenderer.off(IPC_CHANNELS.TASK_STATUS, handler);
   },
   library: {
-    audio: (id) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_AUDIO, id),
     voices: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_VOICES),
     updateVoice: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_UPDATE_VOICE, ...args),
-    importAsset: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_IMPORT_ASSET, ...args),
-    removeAssets: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_REMOVE_ASSETS, ...args),
-    packStatus: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_PACK_STATUS, ...args),
+
     deletePersonalVoices: (ids) => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_DELETE_VOICES, ids),
-    assets: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ASSETS),
+
     stats: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_STATS),
     works: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_WORKS),
     activity: () => ipcRenderer.invoke(IPC_CHANNELS.LIBRARY_ACTIVITY),
   },
   works: {
+    configureEngine: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_CONFIGURE_ENGINE, input),
     list: () => ipcRenderer.invoke(IPC_CHANNELS.WORKS_LIST),
     get: (id) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_GET, id),
     create: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_CREATE, input),
@@ -72,6 +70,7 @@ const bridge: IpcBridge = {
     storyStop: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_STORY_STOP, input),
     storyAccept: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_STORY_ACCEPT, input),
   },
+  openPlayer: (workId, episodeId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_OPEN, workId, episodeId),
   episodes: {
     createSingle: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CREATE_SINGLE, input),
     get: (workId, episodeId) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_GET, workId, episodeId),
@@ -79,10 +78,7 @@ const bridge: IpcBridge = {
     prepare: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PREPARE, input),
     stopPrepare: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_STOP_PREPARE, input),
     onPrepareProgress: (listener) => {
-      const handler = (
-        _event: Electron.IpcRendererEvent,
-        progress: EpisodePrepareProgress
-      ) => listener(progress);
+      const handler = (_event: Electron.IpcRendererEvent, progress: EpisodePrepareProgress) => listener(progress);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_PREPARE_PROGRESS, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.EPISODES_PREPARE_PROGRESS, handler);
@@ -95,10 +91,7 @@ const bridge: IpcBridge = {
     directorDiscuss: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_DISCUSS, input),
     directorStop: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_STOP, input),
     onDirectorProgress: (listener) => {
-      const handler = (
-        _event: Electron.IpcRendererEvent,
-        progress: DirectorDiscussProgress
-      ) => listener(progress);
+      const handler = (_event: Electron.IpcRendererEvent, progress: DirectorDiscussProgress) => listener(progress);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_DIRECTOR_PROGRESS, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.EPISODES_DIRECTOR_PROGRESS, handler);
@@ -106,8 +99,7 @@ const bridge: IpcBridge = {
     },
     directorAccept: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_ACCEPT, input),
     directorUndo: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_UNDO, input),
-    saveSoundCue: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_SAVE_SOUND_CUE, input),
-    removeSoundCue: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_REMOVE_SOUND_CUE, input),
+
     toggleSegmentBreak: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_TOGGLE_SEGMENT_BREAK, input),
     updateSegmentSound: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_UPDATE_SEGMENT_SOUND, input),
     planSegmentTrial: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PLAN_SEGMENT_TRIAL, input),
@@ -119,10 +111,7 @@ const bridge: IpcBridge = {
     confirmEpisodeProduce: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CONFIRM_PRODUCE, input),
     cancelProduceQuote: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_CANCEL_PRODUCE_QUOTE, input),
     onProduceProgress: (listener) => {
-      const handler = (
-        _event: Electron.IpcRendererEvent,
-        progress: EpisodeProduceProgress
-      ) => listener(progress);
+      const handler = (_event: Electron.IpcRendererEvent, progress: EpisodeProduceProgress) => listener(progress);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.EPISODES_PRODUCE_PROGRESS, handler);
@@ -137,8 +126,7 @@ const bridge: IpcBridge = {
       ipcRenderer.invoke(IPC_CHANNELS.EPISODES_GET_ACTIVE_PRODUCTION_JOB, workId, episodeId),
     resumeProductionJob: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_RESUME_PRODUCTION_JOB, input),
     onProductionJobEvent: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, event: ProductionJobEvent) =>
-        listener(event);
+      const handler = (_event: Electron.IpcRendererEvent, event: ProductionJobEvent) => listener(event);
       ipcRenderer.on(IPC_CHANNELS.EPISODES_PRODUCTION_JOB_EVENT, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.EPISODES_PRODUCTION_JOB_EVENT, handler);
@@ -157,7 +145,7 @@ const bridge: IpcBridge = {
     history: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_HISTORY, ...args),
     recover: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_RECOVER, ...args),
     sample: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_SAMPLE, ...args),
-    downloadSfx: (target) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX, target),
+
     save: (...args) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_SAVE, ...args),
     cleanupCandidates: (jobIds) => ipcRenderer.invoke(IPC_CHANNELS.SPEECH_CLEANUP_CANDIDATES, jobIds),
   },
@@ -167,8 +155,7 @@ const bridge: IpcBridge = {
     resume: (input, attempt) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RESUME, input, attempt),
     stop: (target) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_STOP, target),
     onProgress: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, progress: AgentProgress) =>
-        listener(progress);
+      const handler = (_event: Electron.IpcRendererEvent, progress: AgentProgress) => listener(progress);
       ipcRenderer.on(IPC_CHANNELS.AGENT_PROGRESS, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.AGENT_PROGRESS, handler);
@@ -176,6 +163,7 @@ const bridge: IpcBridge = {
     },
   },
   settings: {
+    preflightSpeech: (engine) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_PREFLIGHT_SPEECH, engine),
     inspectLocal: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_INSPECT_LOCAL),
     clearCache: (revision) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_CLEAR_CACHE, revision),
     checkUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_CHECK_UPDATES),
@@ -243,4 +231,10 @@ const bridge: IpcBridge = {
   },
 };
 
-contextBridge.exposeInMainWorld('electronAPI', bridge);
+if (process.argv.includes('--foley-player')) {
+  contextBridge.exposeInMainWorld('foleyPlayer', {
+    load: (episodeIndex?: number) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_ACTION, 'load', episodeIndex),
+    minimize: () => void ipcRenderer.invoke(IPC_CHANNELS.PLAYER_ACTION, 'minimize'),
+    close: () => void ipcRenderer.invoke(IPC_CHANNELS.PLAYER_ACTION, 'close'),
+  } satisfies import('@foleystage/shared').PlayerBridge);
+} else contextBridge.exposeInMainWorld('electronAPI', bridge);

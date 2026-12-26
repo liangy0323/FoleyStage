@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { compileVoiceDesignPrompt, type SpeechInput, type SpeechJob, type SpeechPlan } from '@foleystage/shared';
+import {
+  VOICE_RATES,
+  compileVoiceDesignPrompt,
+  type SpeechInput,
+  type SpeechJob,
+  type SpeechPlan,
+} from '@foleystage/shared';
 import type { SpeechManifest, SpeechReceipt, SpeechRow } from '@/types';
 import { hash, sha, SpeechError } from '@/infrastructure/audio';
 import { NEXT, PLUS } from './qwen';
@@ -117,7 +123,16 @@ export const describe = (row: SpeechRow): SpeechPlan => {
   const job = publicJob(row);
   const needsConsent = row.kind === 'clone' && job.state === 'planned';
   const estimatedMicros = job.state !== 'planned' ? 0 : (manifestOf(row).auditionMicros ?? job.estimatedMicros);
-  const cost = '按每万字符 1.4 元估算约 ' + ((estimatedMicros ?? 0) / 1000000).toFixed(5) + ' 元，实际以百炼账单为准。';
+  const cost =
+    estimatedMicros == null
+      ? '费用待核对，实际以百炼账单为准。'
+      : '约 ' +
+        Math.round(estimatedMicros / VOICE_RATES.plusMicrosPerUnit) +
+        ' 个计费字符，按每万字符 ' +
+        VOICE_RATES.plusMicrosPerUnit / 100 +
+        ' 元估算约 ' +
+        (estimatedMicros / 1000000).toFixed(5) +
+        ' 元。正式配音另计，实际以百炼账单为准。';
   const notice =
     job.state !== 'planned'
       ? {
@@ -189,7 +204,8 @@ export class SpeechLedger {
         ? null
         : input.kind === 'design'
           ? 0
-          : [...input.previewText].reduce((n, c) => n + (c.charCodeAt(0) > 127 ? 2 : 1), 0) * 140;
+          : [...input.previewText].reduce((n, c) => n + (c.charCodeAt(0) > 127 ? 2 : 1), 0) *
+            VOICE_RATES.plusMicrosPerUnit;
     const scopedVariantHash =
       (input.kind === 'sfx' || input.kind === 'design') && manifest.previousId
         ? hash([manifest.requestHash, manifest.previousId])
@@ -216,13 +232,29 @@ export class SpeechLedger {
 
   /** 状态抢占在网络调用前完成。相同内容的其他报价即使确认也不能并发发出。 */
   claim(row: SpeechRow, receipt: SpeechReceipt): void {
-    const now = Date.now();
+    // 整集音效使用同一次确认的时间。独立任务没有关联的在执行制作单，仍按当前时间核价。
+    const run =
+      row.kind === 'sfx'
+        ? this.db
+            .prepare(
+              `SELECT r.approved_at FROM production_run_effects f JOIN production_runs r ON r.id=f.run_id
+       JOIN episodes e ON e.id=r.episode_id AND e.work_id=r.work_id
+       WHERE f.generation_job_id=? AND f.state='sending' AND r.state='running_sfx'
+         AND r.workspace_id=? AND r.approved_at<r.expires_at
+         AND r.current_script_rev=e.script_rev AND e.archived_at IS NULL`
+            )
+            .get(row.id, row.workspace_id)
+        : undefined;
+    const now = Number(run?.approved_at ?? Date.now());
     const manifest = manifestOf(row);
     if (row.expires_at <= now || manifest.settings !== this.settings().signature)
       throw new SpeechError('报价已过期或语音配置已变更，请重新确认。');
     const lookupDigest = row.kind === 'sfx' || row.kind === 'design' ? manifest.requestHash : row.input_hash;
     const prior = this.previous(row.kind, lookupDigest);
-    const retry = (row.kind === 'sfx' || row.kind === 'design') && Boolean(manifest.retryJobId) && prior?.id === manifest.retryJobId;
+    const retry =
+      (row.kind === 'sfx' || row.kind === 'design') &&
+      Boolean(manifest.retryJobId) &&
+      prior?.id === manifest.retryJobId;
     if (
       prior?.id !== manifest.previousId ||
       (retry ? prior?.state !== 'unknown' && prior?.state !== 'received' : prior && prior.state !== 'ready')

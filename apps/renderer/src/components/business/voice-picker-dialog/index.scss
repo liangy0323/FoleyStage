@@ -3,6 +3,12 @@
   flex-direction: column;
   min-height: 0;
 
+  &__notice {
+    padding: 12px 20px 0;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+  }
+
   &__tabs {
     display: flex;
     align-items: center;
@@ -153,6 +159,22 @@
     position: absolute;
     inset: 0;
     border-radius: inherit;
+  }
+
+  &__avatar {
+    position: absolute;
+    inset: 0;
+    --poster-radius: var(--radius-circle);
+  }
+
+  &__avatar + * {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    padding: 2px;
+    border-radius: var(--radius-circle);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-card);
   }
 
   &__play {

@@ -91,14 +91,19 @@ export interface CastOutput {
   openingOutline?: string | null;
   /** 建议的本剧旁白风格 */
   narratorStyle: string;
-  narratorVoice?: {prompt:string;preview:string;gender:'male'|'female'|'neutral'|null;ageBand:'youth'|'young'|'middle'|'elder'|null};
+  narratorVoice?: {
+    prompt: string;
+    preview: string;
+    gender: 'male' | 'female' | 'neutral' | null;
+    ageBand: 'youth' | 'young' | 'middle' | 'elder' | null;
+  };
   /** 识别出的候选角色清单 */
   candidates: Array<{
     name: string;
     roleType: 'lead' | 'supporting' | 'unspecified';
     storyProfile: string;
-    prompt?:string;
-    preview?:string;
+    prompt?: string;
+    preview?: string;
     aliases: string[];
     gender: 'male' | 'female' | 'neutral' | null;
     ageBand: 'youth' | 'young' | 'middle' | 'elder' | null;
@@ -106,10 +111,25 @@ export interface CastOutput {
   }>;
 }
 
+/** 原文坐标采用 UTF-16 偏移，原句编号从当前规划块的 1 开始。 */
+export interface PerformancePlan {
+  rows: { text: string; body: string; speaker?: string; start: number; end: number }[];
+  lines: [number, number, string, string?][];
+  stageNotes: { after: number; text: string }[];
+  parse(raw: unknown): {
+    parsed: PrepareChunkOutput;
+    anchors: AnchoredLineRange[];
+    complete: boolean;
+    ignoredReplies: number;
+  };
+}
+
 /**
  * 模型单集单分块准备结构化输出
  */
 export interface PrepareChunkOutput {
+  /** 场次原始表演分组，在发布时映射为作品内稳定 ID。 */
+  performance?: { voices: Record<string, string>; scenes: { ending: string; groups: number[][] }[] };
   /** 首集空白故事档案开篇建议 */
   openingOutline: string | null;
   /** 导演总体构思说明 */
@@ -325,6 +345,8 @@ export interface MixPlanAssetInput {
  * MixPlan v1 中按序排程的单段人声条目
  */
 export interface MixPlanSpeechEntry {
+  startFrame?: number;
+  endFrame?: number;
   segmentId: string;
   requestId: string;
   assetId: string;
@@ -417,6 +439,9 @@ export interface EpisodeProductionService {
  * 统一后台制作流水线持久化在 production_runs.manifest_json 中的可核对清单
  */
 export interface ProductionRunManifest {
+  engine: 'ark' | 'qwen';
+  accountScope: string;
+  priceVersion: string;
   schemaVersion: 1;
   scope: 'trial' | 'episode';
   segmentId: string | null;
@@ -459,7 +484,58 @@ export interface ResolvedVoiceReference {
 /**
  * 主进程规划后的单段待录制人声规格（纯内存计划，未写 quotes）
  */
+export interface VocalRole {
+  characterId: string;
+  characterName: string;
+  voiceId: string;
+  slot: number;
+}
+
+export interface ArkAudioRequest {
+  model: string;
+  content: (
+    | { type: 'text'; text: string }
+    | { type: 'audio_url'; audio_url: { url: string }; role: 'reference_audio' }
+  )[];
+  output_format: 'wav';
+  audio_config: { sample_rate: 48000 };
+}
+
+/** 服务明确拒绝才允许将发送判为失败。已取得地址后仅恢复下载。 */
+export interface ArkReceipt {
+  providerRequestId: string | null;
+  url: string;
+  durationMs: number | null;
+}
+
+export type ArkResult =
+  | { state: 'failed' | 'unknown'; providerRequestId: string | null; code: string }
+  | { state: 'received'; providerRequestId: string | null; code: 'DOWNLOAD' | 'RECEIPT' }
+  | { state: 'ready'; providerRequestId: string | null; audio: Buffer; durationMs: number | null };
+
+export interface ArkSegmentPlan {
+  versions: string[];
+  accountScope: string;
+  segmentId: string;
+  segmentNumber: number;
+  request: ArkAudioRequest;
+  inputHash: string;
+  estimatedMicros: number | null;
+  roles: VocalRole[];
+}
+
+export interface VocalPlanFailure {
+  ok: false;
+  code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
+  message: string;
+  issues: string[];
+  firstIssueLineId: string | null;
+  recovery?: EpisodeStudioDetail['recovery'];
+}
+
 export interface PlannedVocalSegmentJob {
+  ark?: ArkSegmentPlan;
+
   segmentId: string;
   segmentNumber: number;
   firstPosition: number;
@@ -561,8 +637,11 @@ export interface ExportControl {
   onCommit: () => void;
 }
 
-export type ProductionLine = Pick<EpisodeLine, 'id'|'position'|'body'|'gapAfterMs'|'characterId'|'triggers'>;
-export type ProductionBoundary = Pick<EpisodeSegment, 'id'|'firstLineId'|'lastLineId'|'carryIn'|'sceneSound'|'reason'|'lockedBefore'|'estimatedMs'>;
+export type ProductionLine = Pick<EpisodeLine, 'id' | 'position' | 'body' | 'gapAfterMs' | 'characterId' | 'triggers'>;
+export type ProductionBoundary = Pick<
+  EpisodeSegment,
+  'id' | 'firstLineId' | 'lastLineId' | 'carryIn' | 'sceneSound' | 'reason' | 'lockedBefore' | 'estimatedMs'
+>;
 
 /**
  * 已发布单集剧本的完整只读快照

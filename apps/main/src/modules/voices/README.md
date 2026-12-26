@@ -6,6 +6,11 @@
 
 ## 核心入口
 
+- `binding.ts` 依据音色引擎和来源区分千问参考音与火山预置音色。旧千问内置音色继续保留原引用及授权规则。方舟已开放内置选声和预检，正式付费合成仍拦截。
+- `ark-presets.ts` 提供火山 2.0 内置音色目录，绑定时才写入所选音色。`clone-slot.ts` 只判断模拟槽位回执的下一步，不执行购买或训练。方舟自有音色注册和豆包语音复刻分开验证，暂未开放用户入口。
+- 独立音效的历史逻辑用于兼容旧任务。新建作品的环境、动作和配乐随场景编排，不从音色库发起。
+- `ark-speakers.ts` 用独立 AK/SK 分页查询 ListSpeakers。`ark-samples.ts` 过滤可信试听链接并按需缓存音频，不调用合成。
+
 - `service.ts`：`SpeechService` — `plan`、`confirm`、`cancel`、`history`、`recover`、`sample`、`sfxDownload`、`save`、`cleanupCandidates`、`dispose`。
 - `qwen.ts`：`qwenTransport`、`parseReply`、`isPreConnectNetworkError`、`checkedUrl`、`PLUS`、`NEXT`、`DESIGN`、`CLONE`、`VOICE_PREFIX`。
 - `jobs.ts`：任务查询、`design`/`sfx` 通用 `retryJobId` 与 `regenerate` 派生哈希去重、待确认任务创建与取消辅助函数。

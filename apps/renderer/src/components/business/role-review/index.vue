@@ -42,6 +42,7 @@
 
       <section class="role-review__grid">
         <role-card
+          :engine="props.engine"
           :role="narrator"
           :portrait="portraits.get(narrator.id)"
           :selected="true"
@@ -53,6 +54,7 @@
         <role-card
           v-for="item in candidates"
           :key="item.role.id"
+          :engine="props.engine"
           v-model:selected="item.selected"
           :role="item.role"
           :portrait="portraits.get(item.role.id)"
@@ -77,6 +79,7 @@
 
       <voice-dialogs
         ref="voicesDialog"
+        :engine="props.engine"
         :work-id="props.workId || ''"
         :review="{ outline: props.outlineMd || opening, excerpt: props.excerpts[0] || props.excerpt || '' }"
         :title="props.title"
@@ -90,9 +93,12 @@
           <base-icon icon="ArrowLeft" :size="14" aria-hidden="true" />上一步
         </base-button>
         <span class="u-tabular">
-          已选 {{ selectedRoles.length }} 位角色 · {{ selectedRoles.filter((role) => Boolean(role.voiceId)).length }} 位已选声
+          已选 {{ selectedRoles.length }} 位角色 ·
+          {{ selectedRoles.filter((role) => Boolean(role.voiceId)).length }} 位已选声
         </span>
-        <base-button v-if="!props.retry" :disabled="props.submitting" @click="emits('confirm', [], opening)">跳过本步</base-button>
+        <base-button v-if="!props.retry" :disabled="props.submitting" @click="emits('confirm', [], opening)"
+          >跳过本步</base-button
+        >
         <base-button variant="primary" :loading="props.submitting" @click="handleConfirm">
           {{ props.action }}
         </base-button>
@@ -164,6 +170,7 @@ import type { RoleReviewCandidate, SegmentedOption, VoiceActorOption } from '@/t
 import { rolePortraits } from '@/utils';
 
 interface Props {
+  engine?: import('@foleystage/shared').SpeechEngine;
   workId?: string;
   title: string;
   mode: WorkDefaultMode;
@@ -211,7 +218,10 @@ const narrator = ref<WorkCharacterSummary>({
   ageBand: existingNarrator.value?.ageBand ?? null,
   avatarUrl: undefined,
   hasCustomAvatar: false,
-  voiceId: existingNarrator.value?.voiceSource === 'preset' ? null : existingNarrator.value?.voiceId ?? null,
+  voiceId:
+    props.engine !== 'ark' && existingNarrator.value?.voiceSource === 'preset'
+      ? null
+      : (existingNarrator.value?.voiceId ?? null),
   voiceName: existingNarrator.value?.voiceName ?? null,
   voiceSource: existingNarrator.value?.voiceSource ?? null,
 });
@@ -238,8 +248,7 @@ const selectedRoles = computed<WorkCharacterSummary[]>(() => [
 ]);
 
 const isNewRole = computed<boolean>(
-  () =>
-    edit.value?.roleType !== 'narrator' && !candidates.value.some((item) => item.role.id === edit.value?.id)
+  () => edit.value?.roleType !== 'narrator' && !candidates.value.some((item) => item.role.id === edit.value?.id)
 );
 
 const createTempRoleId = (): string =>
@@ -247,12 +256,12 @@ const createTempRoleId = (): string =>
     ? `draft-${crypto.randomUUID()}`
     : `draft-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 
-const castOp=ref('');
+const castOp = ref('');
 const opening = ref('');
 const runExtract = async (): Promise<void> => {
   opening.value = '';
   const seq = ++extractSeq;
-  castOp.value=crypto.randomUUID();
+  castOp.value = crypto.randomUUID();
   extractStatus.value = 'loading';
   extractMessage.value = '';
   try {
@@ -264,7 +273,7 @@ const runExtract = async (): Promise<void> => {
           ? [props.excerpt.slice(0, 4000)]
           : [];
     const result = await getEpisodesService().extractCast({
-      operationId:castOp.value,
+      operationId: castOp.value,
       workId: props.workId || undefined,
       workTitle: props.title || '未命名作品',
       mode: props.mode,
@@ -284,7 +293,7 @@ const runExtract = async (): Promise<void> => {
     }
 
     opening.value = result.openingOutline || '';
-    if(!narrator.value.voiceId && result.narrator){
+    if (!narrator.value.voiceId && result.narrator) {
       narrator.value.voiceAdvice ??= result.narrator.voiceAdvice;
       narrator.value.gender ??= result.narrator.gender ?? null;
       narrator.value.ageBand ??= result.narrator.ageBand ?? null;
@@ -293,10 +302,7 @@ const runExtract = async (): Promise<void> => {
       narrator.value = { ...narrator.value, storyProfile: result.narratorStyle };
     }
 
-    const existingNames = new Set([
-      ...props.existing.map((c) => c.name),
-      ...candidates.value.map((c) => c.role.name),
-    ]);
+    const existingNames = new Set([...props.existing.map((c) => c.name), ...candidates.value.map((c) => c.role.name)]);
     const extracted: RoleReviewCandidate[] = [];
     for (const item of result.candidates) {
       if (existingNames.has(item.name)) continue;
@@ -309,8 +315,8 @@ const runExtract = async (): Promise<void> => {
           name: item.name,
           roleType: item.roleType,
           storyProfile: item.storyProfile,
-          voiceAdvice:item.voiceAdvice,
-          evidence:item.evidence,
+          voiceAdvice: item.voiceAdvice,
+          evidence: item.evidence,
           aliases: item.aliases,
           gender: item.gender,
           ageBand: item.ageBand,
@@ -425,7 +431,7 @@ const handleConfirm = (): void => {
       name: role.name,
       roleType: role.roleType,
       storyProfile: role.storyProfile,
-      ...(role.voiceAdvice?{voiceAdvice:{...role.voiceAdvice}}:{}),
+      ...(role.voiceAdvice ? { voiceAdvice: { ...role.voiceAdvice } } : {}),
       ...(aliases.length ? { aliases } : {}),
       gender: role.gender ?? null,
       ageBand: role.ageBand ?? null,

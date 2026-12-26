@@ -6,7 +6,9 @@ import { readAudio } from '@/infrastructure/storage';
 import type { SettingsService } from '@/modules/settings';
 import { rootOf, WorkError } from '@/modules/works/shared';
 import type { SecretCodec, SpeechTransport } from '@/types';
-import { persistRecording } from './recordings';
+import { Agent, ProxyAgent } from 'undici';
+import { downloadArkAudio } from './ark';
+import { persistRecording, readSegmentRecordingsMap } from './recordings';
 import { idSchema } from './schemas';
 
 /**
@@ -14,11 +16,12 @@ import { idSchema } from './schemas';
  */
 export const recoverProductionItem = async (
   db: DatabaseSync,
-  settings: Pick<SettingsService, 'speechConnection'>,
+  settings: Pick<SettingsService, 'speechConnection'> & Partial<Pick<SettingsService, 'recordingConnection'>>,
   deps: {
     readDetail: (workId: string, episodeId: string) => Promise<EpisodeStudioDetail | null>;
     transport: SpeechTransport;
     activeControllers: Map<string, AbortController>;
+    arkDispatcher?: import('undici').Dispatcher;
     codec?: SecretCodec;
   },
   raw: unknown
@@ -33,12 +36,51 @@ export const recoverProductionItem = async (
         baseMixRev: z.int().positive(),
         baseScriptRev: z.int().positive(),
       }),
+      z.strictObject({
+        ...common,
+        action: z.enum(['adopt', 'discard']),
+        requestId: idSchema,
+        baseScriptRev: z.int().positive(),
+      }),
       z.strictObject({ ...common, action: z.enum(['download', 'acknowledge']), requestId: idSchema }),
     ])
     .parse(raw);
 
   const { workId, episodeId } = input;
-  if (input.action === 'restore') {
+  if (input.action === 'adopt' || input.action === 'discard') {
+    const { requestId, baseScriptRev } = input;
+    if (input.action === 'adopt') {
+      const rec = db
+        .prepare(
+          'SELECT r.asset_id FROM recordings r JOIN requests req ON req.id=r.request_id JOIN quotes q ON q.id=req.quote_id WHERE r.request_id=? AND q.work_id=? AND q.episode_id=?'
+        )
+        .get(requestId, workId, episodeId);
+      if (!rec) throw new WorkError('试制录音不存在。');
+      await readAudio(db, rootOf(db), String(rec.asset_id));
+    }
+    transaction(db, () => {
+      const candidates = new Map<string, NonNullable<EpisodeStudioDetail['segments'][number]['candidate']>>();
+      readSegmentRecordingsMap(db, workId, episodeId, baseScriptRev, candidates);
+      const segment = [...candidates].find(([, item]) => item.requestId === requestId)?.[0];
+      if (
+        !segment ||
+        !db
+          .prepare('SELECT 1 FROM episodes WHERE work_id=? AND id=? AND script_rev=? AND archived_at IS NULL')
+          .get(workId, episodeId, baseScriptRev)
+      )
+        throw new WorkError('试制录音或剧本已变更，请刷新后再试。');
+      const adopt = input.action === 'adopt';
+      db.prepare("UPDATE requests SET trial_choice=? WHERE id=? AND trial_choice='pending'").run(
+        adopt ? 'adopted' : 'discarded',
+        requestId
+      );
+      if (adopt)
+        db.prepare(
+          `INSERT INTO segment_picks(work_id,episode_id,script_rev,segment_id,request_id)
+        VALUES (?,?,?,?,?) ON CONFLICT(work_id,episode_id,script_rev,segment_id) DO UPDATE SET request_id=excluded.request_id`
+        ).run(workId, episodeId, baseScriptRev, segment, requestId);
+    });
+  } else if (input.action === 'restore') {
     const target = db
       .prepare(
         `SELECT m.script_rev, m.master_asset_id FROM mixes m
@@ -80,7 +122,7 @@ export const recoverProductionItem = async (
     if (deps.activeControllers.has(key)) throw new WorkError('正在处理该录音，请稍候。');
     const row = db
       .prepare(
-        `SELECT r.*, q.script_rev, q.workspace_id FROM requests r JOIN quotes q ON q.id=r.quote_id
+        `SELECT r.*, q.script_rev, q.workspace_id,q.engine,q.account_scope FROM requests r JOIN quotes q ON q.id=r.quote_id
          WHERE r.id=? AND q.work_id=? AND q.episode_id=? AND r.state IN ('received','unknown')`
       )
       .get(requestId, workId, episodeId);
@@ -97,14 +139,24 @@ export const recoverProductionItem = async (
         if (row.state !== 'received' || !receipt.sealed || !deps.codec || receipt.until <= Date.now()) {
           throw new WorkError('没有有效下载地址，请先核对账单。');
         }
-        const config = await settings.speechConnection();
-        if (row.workspace_id !== config.workspaceId) throw new WorkError('请切回原百炼业务空间后重试下载。');
         const url = await deps.codec.decrypt(Buffer.from(receipt.sealed, 'base64'));
-        const audio = await deps.transport.download(
-          url,
-          config.proxyUrl,
-          AbortSignal.any([ctrl.signal, AbortSignal.timeout(120000)])
-        );
+        const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(120000)]);
+        let audio: Buffer;
+        if (row.engine === 'ark') {
+          const config = await settings.recordingConnection?.('ark');
+          if (config?.engine !== 'ark' || config.accountScope !== row.account_scope)
+            throw new WorkError('请切回原火山账号后重试下载。');
+          const dispatcher = deps.arkDispatcher ?? (config.proxyUrl ? new ProxyAgent(config.proxyUrl) : new Agent());
+          try {
+            audio = await downloadArkAudio(url, dispatcher, signal);
+          } finally {
+            if (!deps.arkDispatcher) await dispatcher.destroy();
+          }
+        } else {
+          const config = await settings.speechConnection();
+          if (row.workspace_id !== config.workspaceId) throw new WorkError('请切回原百炼业务空间后重试下载。');
+          audio = await deps.transport.download(url, config.proxyUrl, signal);
+        }
         await persistRecording(
           db,
           workId,

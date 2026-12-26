@@ -16,6 +16,11 @@
 import { createSidebarFlow } from '@/engine/sidebar-flow';
 import { drawStill, SIZE } from '@/engine/sidebar-flow/particles';
 
+interface Props {
+  paused?: boolean;
+}
+
+const props = defineProps<Props>();
 const FRAME_MS = 1000 / 30;
 const canvas = useTemplateRef<HTMLCanvasElement>('canvas');
 const still = useTemplateRef<HTMLCanvasElement>('still');
@@ -80,7 +85,7 @@ const sync = (): void => {
   const ratio = Math.max(2, Math.min(window.devicePixelRatio || 1, 3));
   renderer.resize(Math.round(el.clientWidth * ratio), Math.round(el.clientHeight * ratio));
   renderer.renderAt(elapsed / 1000);
-  if (reducedMotion?.matches) return;
+  if (props.paused || reducedMotion?.matches) return;
 
   lastDraw = performance.now();
   nextDraw = lastDraw + FRAME_MS;
@@ -98,6 +103,8 @@ const handleRestored = (): void => {
   isFallback.value = false;
   void nextTick(sync);
 };
+
+watch(() => props.paused, sync);
 
 watch(still, (el) => {
   if (el) {

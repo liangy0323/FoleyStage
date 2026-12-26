@@ -1,6 +1,35 @@
 import type { SpeechJob, SpeechJobTimings } from '@foleystage/shared';
 import type { SpeechConnection } from './settings';
 
+/** 方舟 Files 的自有音色注册结果，仅由主进程通过已获授权的原始回执构造。 */
+export interface ArkVoiceFile {
+  id: string;
+  purpose: 'voice';
+  status: string;
+  expire_at: number;
+  accountScope: string;
+  authorized: boolean;
+}
+
+/** 豆包语音复刻服务的独立额度快照，不复用方舟账号或音色设计次数。 */
+export interface CloneSlot {
+  id: string;
+  accountScope: string;
+  version: string;
+  expiresAt: number;
+  billing: 'prepaid' | 'postpaid';
+  trained: boolean;
+  activated: boolean;
+  remaining: number | null;
+  balanceYuan: number | null;
+}
+
+/** 由主进程校验并保存的火山目录资源。 */
+export interface ArkSpeakerLinks {
+  sampleUrl: string | null;
+  avatarUrl: string | null;
+}
+
 /** 仅限进程内的传输接口。测试可注入本地应答。 */
 export interface SpeechTransport {
   post: (

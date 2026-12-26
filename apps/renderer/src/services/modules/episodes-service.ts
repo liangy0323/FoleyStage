@@ -27,6 +27,7 @@ const sanitizeCreateSingleInput = (input: CreateSingleEpisodeInput): CreateSingl
           title: String(input.work.title),
           ...(input.work.author !== undefined ? { author: String(input.work.author) } : {}),
           ...(input.work.synopsis !== undefined ? { synopsis: String(input.work.synopsis) } : {}),
+          speechEngine: input.work.speechEngine,
           ...(input.work.defaultMode ? { defaultMode: input.work.defaultMode } : {}),
           ...(input.work.cover !== undefined
             ? { cover: input.work.cover ? new Uint8Array(input.work.cover) : null }
@@ -162,40 +163,6 @@ const desktopEpisodesService: EpisodesAPI = {
       });
     } catch (error) {
       throw new Error(extractWorkErrorMessage(error, '撤销演法调整失败，原剧本未变动。'), { cause: error });
-    }
-  },
-  async saveSoundCue(input) {
-    try {
-      return await desktopBridge().episodes.saveSoundCue({
-        workId: String(input.workId),
-        episodeId: String(input.episodeId),
-        baseScriptRev: Number(input.baseScriptRev),
-        ...(input.cueId ? { cueId: String(input.cueId) } : {}),
-        kind: input.kind,
-        libraryItemId: String(input.libraryItemId),
-        startLineId: String(input.startLineId),
-        ...(input.endLineId !== undefined ? { endLineId: input.endLineId ? String(input.endLineId) : null } : {}),
-        anchorKind: input.anchorKind,
-        ...(input.waitBeforeNextLine !== undefined ? { waitBeforeNextLine: Boolean(input.waitBeforeNextLine) } : {}),
-        ...(input.playMode ? { playMode: input.playMode } : {}),
-        gainDb: Number(input.gainDb),
-        fadeInMs: Number(input.fadeInMs),
-        fadeOutMs: Number(input.fadeOutMs),
-      });
-    } catch (error) {
-      throw new Error(extractWorkErrorMessage(error, '保存声音安排失败，原剧本未变动。'), { cause: error });
-    }
-  },
-  async removeSoundCue(input) {
-    try {
-      return await desktopBridge().episodes.removeSoundCue({
-        workId: String(input.workId),
-        episodeId: String(input.episodeId),
-        baseScriptRev: Number(input.baseScriptRev),
-        cueId: String(input.cueId),
-      });
-    } catch (error) {
-      throw new Error(extractWorkErrorMessage(error, '移除声音安排失败，原剧本未变动。'), { cause: error });
     }
   },
   async toggleSegmentBreak(input) {

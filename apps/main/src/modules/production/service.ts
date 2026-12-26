@@ -20,10 +20,11 @@ import { createTrialActions } from './trial';
  */
 export const createEpisodeProductionService = (
   db: DatabaseSync,
-  settings: Pick<SettingsService, 'speechConnection'>,
+  settings: Pick<SettingsService, 'speechConnection'> & Partial<Pick<SettingsService, 'recordingConnection'>>,
   deps: {
     readDetail: (workId: string, episodeId: string) => Promise<EpisodeStudioDetail | null>;
     attachSoundCue?: (input: SaveSoundCueInput) => Promise<EpisodeScriptMutationResult>;
+    arkDispatcher?: import('undici').Dispatcher;
     codec?: SecretCodec;
     speechTransport?: SpeechTransport;
     speech?: SpeechEffectRunner;
@@ -62,6 +63,7 @@ export const createEpisodeProductionService = (
         throw new Error('缺少声音安排关联回调，无法在后台流水线中挂接音效。');
       }),
     transport,
+    arkDispatcher: deps.arkDispatcher,
     speech: deps.speech,
     effectConcurrency: deps.effectConcurrency,
     jobs: deps.jobs,
@@ -108,6 +110,7 @@ export const createEpisodeProductionService = (
           readDetail: deps.readDetail,
           transport,
           activeControllers,
+          arkDispatcher: deps.arkDispatcher,
           codec: deps.codec,
         },
         raw

@@ -13,7 +13,7 @@
     <div class="produce-dialog">
       <div v-if="props.state.loading" class="produce-dialog__loading" role="status">
         <base-loading :size="18" />
-        <span>正在核对全集连录段、可复用录音与参考干声授权…</span>
+        <span>正在核对全集连录段、可复用录音与选声授权…</span>
       </div>
 
       <template v-else-if="props.state.plan && !props.state.plan.ok">
@@ -22,7 +22,7 @@
           <ul>
             <li v-for="(item, idx) in props.state.plan.issues" :key="idx">{{ item }}</li>
           </ul>
-          <small>本次检查未提交新的合成请求。已有请求的费用请以百炼账单为准。</small>
+          <small>本次检查未提交新的合成请求。已有请求以对应平台账单为准。</small>
         </div>
         <slot />
       </template>
@@ -32,9 +32,7 @@
         <div class="produce-dialog__summary">
           <strong class="u-tabular">
             <template v-if="props.state.plan.mode === 'remix_only'">
-              全部 {{ props.state.plan.reuseSegments.length }} 段（{{
-                props.state.plan.reusedLineCount
-              }}
+              全部 {{ props.state.plan.reuseSegments.length }} 段（{{ props.state.plan.reusedLineCount }}
               句）均可复用已有录音
             </template>
             <template v-else>
@@ -46,12 +44,13 @@
             新增人声请求为 0，不上传参考音频。{{ effects.requests ? '仅新增音效按量计费。' : '本地混音不产生费用。' }}
           </p>
           <p v-else class="u-tabular">
-            合成引擎：{{ props.state.plan.model }} · 百炼业务空间 {{ props.state.plan.workspaceId }}
+            {{ props.state.plan.engine === 'ark' ? '火山方舟' : '千问 Next' }} · {{ props.state.plan.model }}
+            <template v-if="props.state.plan.workspaceId"> · 百炼业务空间 {{ props.state.plan.workspaceId }}</template>
           </p>
         </div>
 
         <div v-if="props.state.plan.recordSegments.length" class="produce-dialog__section">
-          <header>本次实际录制范围（共 {{ props.state.plan.recordSegments.length }} 次千问 Next 请求）</header>
+          <header>本次实际录制范围（共 {{ props.state.plan.recordSegments.length }} 次配音请求）</header>
           <ul>
             <li v-for="seg in props.state.plan.recordSegments" :key="seg.segmentId">
               <span class="produce-dialog__tag produce-dialog__tag--record u-tabular"
@@ -106,9 +105,11 @@
 
         <div v-if="props.state.plan.pendingCueLabels.length" class="produce-dialog__pending" role="status">
           <div style="min-width: 0">
-            <strong>本集有 {{ props.state.plan.pendingCueLabels.length }} 处声音素材尚未匹配</strong>
+            <strong>本集有 {{ props.state.plan.pendingCueLabels.length }} 处旧版独立轨未处理</strong>
             <p>
-              未匹配项：{{ props.state.plan.pendingCueLabels.join('、') }}。开始混音前须先为其匹配素材，或明确略过。
+              {{
+                props.state.plan.pendingCueLabels.join('、')
+              }}。略过后不会单独生成。如需保留这些声音，请先写入对应段落的声音指导。
             </p>
           </div>
           <base-button
@@ -118,15 +119,27 @@
             :disabled="props.state.submitting"
             @click="emits('skip-pending')"
           >
-            略过待匹配素材并更新范围
+            略过旧版独立轨并更新范围
           </base-button>
         </div>
 
         <template v-if="props.state.plan.mode === 'record_and_mix'">
           <div class="produce-dialog__cost">
             <p>
-              计费披露：确认后将向阿里云百炼依次发起 <strong>{{ props.state.plan.recordSegments.length }} 次</strong>
-              千问 Next 合成请求，其余已兼容段全部复用。实际金额以百炼实时账单为准，本地不虚构估价。
+              本次新录 <strong>{{ props.state.plan.recordSegments.length }} 段</strong>，每段一次请求。
+              <template v-if="props.state.plan.engine === 'ark'"
+                >火山按返回时长计费，¥{{ VOICE_RATES.arkYuanPerMinute }} / 分钟。{{
+                  props.state.plan.estimatedMicros === null
+                    ? '暂无法估价'
+                    : '预计 ¥' + (props.state.plan.estimatedMicros / 1000000).toFixed(2)
+                }}。仅发送剧本与音色编号。</template
+              >
+              <template v-else
+                >千问每百万 Token 输入 ¥{{ VOICE_RATES.nextInputYuanPerMillion }}、输出 ¥{{
+                  VOICE_RATES.nextOutputYuanPerMillion
+                }}。本次暂无法估算，实际用量待回执确认。</template
+              >
+              复用免费，最终费用以平台账单为准。
             </p>
             <small class="u-tabular">
               报价有效至 {{ formatExpiry(props.state.plan.expiresAtMs) }}；取消不会发起任何云端请求。
@@ -151,17 +164,23 @@
           >
           <label v-if="props.state.plan.mode === 'record_and_mix'">
             <input v-model="consentToUpload" type="checkbox" :disabled="busy" />
-            <span>我已获得参考干声的使用与上传授权</span>
+            <span>{{
+              props.state.plan.engine === 'ark'
+                ? '我同意向火山发送本次剧本和内置音色编号'
+                : '我已获得参考干声的使用与上传授权'
+            }}</span>
           </label>
           <label v-if="props.state.plan.mode === 'record_and_mix' || effects.requests">
             <input v-model="approveCost" type="checkbox" :disabled="busy" />
             <span
-              >确认按量付费 · 人声 {{ props.state.plan.recordSegments.length }} 次 · 音效
-              {{ effects.requests }} 次</span
+              >确认按量付费 · 人声 {{ props.state.plan.recordSegments.length }} 次<template v-if="effects.requests">
+                · 音效 {{ effects.requests }} 次</template
+              ></span
             >
           </label>
           <small v-if="effects.message" role="status"
-            >{{ effects.message }} <task-time :key="effects.task" v-if="effects.task" :task-id="effects.task" fallback="正在处理音效"
+            >{{ effects.message }}
+            <task-time :key="effects.task" v-if="effects.task" :task-id="effects.task" fallback="正在处理音效"
           /></small>
           <small v-else-if="isExpired">报价已过期，请重新获取报价</small>
           <small v-else-if="props.state.plan.pendingCueLabels.length"
@@ -169,7 +188,9 @@
             <button type="button" @click="emits('resolve')">去处理</button></small
           >
           <small v-else-if="!canSubmit && !busy && (props.state.plan.mode === 'record_and_mix' || effects.requests)">{{
-            props.state.plan.mode === 'record_and_mix' && !consentToUpload ? '请确认参考干声授权' : '请确认本次付费范围'
+            props.state.plan.mode === 'record_and_mix' && !consentToUpload
+              ? '请确认剧本与选声授权'
+              : '请确认本次付费范围'
           }}</small>
         </div>
         <div class="confirm-actions">
@@ -220,6 +241,7 @@
 </template>
 
 <script setup lang="ts">
+import { VOICE_RATES } from '@foleystage/shared';
 import TaskTime from '@/components/business/task-time.vue';
 import type { StudioProduceState } from '@/types';
 

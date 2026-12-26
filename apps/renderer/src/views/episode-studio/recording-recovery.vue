@@ -15,9 +15,9 @@
       >
       <span v-if="item.failureDetail">首次失败 · {{ item.failureDetail }}</span>
       <span>本地请求 {{ item.requestId }}</span>
-      <span v-if="item.providerId">百炼请求 {{ item.providerId }}</span>
+      <span v-if="item.providerId">配音平台请求 {{ item.providerId }}</span>
       <span v-if="item.state === 'unknown'"
-        >未收到明确结果，请先核对百炼账单。<template v-if="!item.failureDetail && item.reason"
+        >未收到明确结果，请先核对配音平台账单。<template v-if="!item.failureDetail && item.reason"
           >（{{ item.reason }}）</template
         ></span
       >

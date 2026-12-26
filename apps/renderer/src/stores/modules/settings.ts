@@ -6,6 +6,8 @@ import type {
   ModelProvider,
   SettingsChange,
   SettingsSnapshot,
+  ArkSpeechDraft,
+  SpeechEngine,
   SpeechDraft,
   StudioPreferences,
   ThinkingEffort,
@@ -155,6 +157,14 @@ export const useSettingsStore = defineStore('settings', () => {
   );
 
   const speech = computed<SettingsSnapshot['speech']>(() => snapshot.value.speech);
+  const ark = computed(() => snapshot.value.ark);
+  const isArkReady = computed(
+    () =>
+      ark.value.hasKey &&
+      ark.value.hasAccessKeys &&
+      ark.value.sampleCount > 0 &&
+      (ark.value.proxyMode !== 'global' || isGlobalProxyValid.value)
+  );
   const isQwenReady = computed<boolean>(
     () =>
       speech.value.workspaceId.trim().length > 0 &&
@@ -215,12 +225,12 @@ export const useSettingsStore = defineStore('settings', () => {
       },
       {
         id: 'tts',
-        title: '百炼千问配音与音色设计',
-        status: isQwenReady.value ? 'ready' : 'missing',
-        statusLabel: isQwenReady.value ? '已配置' : '待配置',
-        detail: isQwenReady.value
-          ? `阿里云百炼北京 · 业务空间 ${speech.value.workspaceId}`
-          : '请检查百炼北京业务空间 ID、密钥与代理配置',
+        title: '配音引擎',
+        status: isQwenReady.value || isArkReady.value ? 'ready' : 'missing',
+        statusLabel: isQwenReady.value || isArkReady.value ? '已配置' : '待配置',
+        detail:
+          [isQwenReady.value && '百炼千问', isArkReady.value && '火山方舟'].filter(Boolean).join('、') ||
+          '请配置百炼千问或火山方舟',
         hint: '密钥经桌面安全存储加密保存，连接检测仅在手动点击后触发。',
         targetTab: 'speech',
         actionLabel: '去配置语音',
@@ -379,6 +389,12 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   };
 
+  const saveArk = (draft: ArkSpeechDraft): Promise<SettingsSnapshot> => enqueueApply({ type: 'saveArk', draft });
+  const syncArkSpeakers = (): Promise<SettingsSnapshot> => enqueueApply({ type: 'syncArkSpeakers' });
+  const removeArk = (): Promise<SettingsSnapshot> => enqueueApply({ type: 'removeArk' });
+  const preflightSpeech = (engine: SpeechEngine): Promise<ConnectionTestResult> =>
+    getSettingsService().preflightSpeech(engine);
+
   const saveSpeech = async (draft: SpeechDraft): Promise<SettingsSnapshot> =>
     enqueueApply({
       type: 'saveSpeech',
@@ -527,6 +543,12 @@ export const useSettingsStore = defineStore('settings', () => {
     isLlmReady,
     speech,
     isQwenReady,
+    ark,
+    isArkReady,
+    saveArk,
+    removeArk,
+    syncArkSpeakers,
+    preflightSpeech,
     globalProxyUrl,
     isGlobalProxyValid,
     exportConfig,

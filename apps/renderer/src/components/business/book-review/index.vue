@@ -1,6 +1,7 @@
 <template>
   <role-review
     v-if="showRoles"
+    :engine="props.engine"
     :work-id="props.workId"
     :title="props.title"
     :mode="props.mode"
@@ -147,11 +148,7 @@
         >
           仅制作首个选段
         </base-button>
-        <base-button
-          variant="primary"
-          :disabled="selectedCount === 0 || props.submitting"
-          @click="showRoles = true"
-        >
+        <base-button variant="primary" :disabled="selectedCount === 0 || props.submitting" @click="showRoles = true">
           下一步 · 角色与音色
         </base-button>
       </footer>
@@ -160,18 +157,14 @@
 </template>
 
 <script setup lang="ts">
-import { cleanManuscript } from "@foleystage/shared";
+import { cleanManuscript } from '@foleystage/shared';
 import RoleReview from '@/components/business/role-review/index.vue';
 import { toast } from '@/composables';
 import type { BookPlanPart, DraftCastCharacter, WorkCharacterSummary, WorkDefaultMode } from '@foleystage/shared';
-import {
-  collectBookRoleExcerpts,
-  mapTextareaCursorToRawOffset,
-  mergeBookPlanParts,
-  splitBookPlanPart,
-} from '@/utils';
+import { collectBookRoleExcerpts, mapTextareaCursorToRawOffset, mergeBookPlanParts, splitBookPlanPart } from '@/utils';
 
 interface Props {
+  engine?: import('@foleystage/shared').SpeechEngine;
   workId?: string;
   title: string;
   fileName?: string;
@@ -211,11 +204,23 @@ const currentPart = computed<BookPlanPart | undefined>(() => parts.value[current
 const nextPart = computed<BookPlanPart | undefined>(() => parts.value[currentIndex.value + 1]);
 const selectedCount = computed<number>(() => parts.value.filter((p) => !p.excluded).length);
 const showOriginal = ref(false);
-const sourceText = computed(() => currentPart.value ? props.body.slice(currentPart.value.startOffset, currentPart.value.endOffset) : '');
+const sourceText = computed(() =>
+  currentPart.value ? props.body.slice(currentPart.value.startOffset, currentPart.value.endOffset) : ''
+);
 const cleaned = computed(() => cleanManuscript(sourceText.value));
-const castContext = computed(() => [
-  props.outlineMd, parts.value.filter(p => !p.excluded).slice(0, 3).map(p => p.title).join('、'),
-].filter(Boolean).join('\n').slice(0, 2500));
+const castContext = computed(() =>
+  [
+    props.outlineMd,
+    parts.value
+      .filter((p) => !p.excluded)
+      .slice(0, 3)
+      .map((p) => p.title)
+      .join('、'),
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 2500)
+);
 const sampledExcerpts = computed<string[]>(() => collectBookRoleExcerpts(props.body, parts.value));
 
 const handleLoadMore = (): void => {

@@ -321,6 +321,8 @@ export const exportEpisodeMix = async (
   }
 
   const plan = JSON.parse(String(mixRow.render_plan_json)) as MixPlanDocument;
+  if (plan.rendererVersion === 'scene-pcm-v1' && input.format === 'stems')
+    throw new WorkError('整段表演已经包含声场，不提供独立分轨，请导出 WAV。');
   const masterAssetId = String(mixRow.master_asset_id);
   const root = rootOf(db);
   stage('读取整集母带');

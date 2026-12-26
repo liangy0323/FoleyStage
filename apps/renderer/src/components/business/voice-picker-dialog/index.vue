@@ -16,6 +16,9 @@
         </button>
       </header>
 
+      <p v-if="props.engine === 'ark'" class="voice-picker__notice">
+        火山内置音色 · 试听已有样例和绑定不占专属槽位，正式配音 ¥{{ VOICE_RATES.arkYuanPerMinute }}／分钟。
+      </p>
       <div class="voice-picker__toolbar">
         <div class="voice-picker__filters">
           <base-segmented v-model="genderFilter" :options="genderOptions" size="sm" aria-label="声线性别筛选" />
@@ -28,7 +31,7 @@
           clearable
           class="voice-picker__search"
           aria-label="搜索配音演员"
-          placeholder="搜索音色、风格或关联角色"
+          :placeholder="props.engine === 'ark' ? '搜索音色、语言、方言或风格' : '搜索音色、风格或关联角色'"
         >
           <template #prefix>
             <base-icon icon="Search" :size="14" aria-hidden="true" />
@@ -37,7 +40,7 @@
       </div>
 
       <base-scrollbar class="voice-picker__scroll" :max-height="420">
-        <div v-if="voiceStore.loadFailed && voiceStore.voices.length === 0" class="voice-picker__empty">
+        <div v-if="voiceStore.loadFailed && voices.length === 0" class="voice-picker__empty">
           <base-empty size="sm" title="暂时无法读取音色库" description="请检查本地数据库或网络设置后重试。">
             <base-button variant="secondary" size="sm" @click="handleReloadCatalog">
               <base-icon icon="RefreshCw" :size="14" aria-hidden="true" />重试
@@ -46,7 +49,16 @@
         </div>
 
         <div v-else-if="filteredVoices.length === 0" class="voice-picker__empty">
-          <base-empty size="sm" :title="voices.length ? `当前「${currentTabLabel}」下没有匹配的音色` : '暂无可绑定音色，请返回角色卡设计音色或先克隆声音'">
+          <base-empty
+            size="sm"
+            :title="
+              voices.length
+                ? `当前「${currentTabLabel}」下没有匹配的音色`
+                : props.engine === 'ark'
+                  ? '暂无可用内置音色'
+                  : '暂无可绑定音色，请返回角色卡设计音色或先克隆声音'
+            "
+          >
             <base-button v-if="hasActiveFilter" variant="secondary" size="sm" @click="handleResetFilters">
               重置筛选条件
             </base-button>
@@ -80,6 +92,12 @@
               :title="isTrackPlaying(voice.id) ? '暂停试听' : '点击试听'"
               @click.stop="handlePreviewVoice(voice)"
             >
+              <base-poster
+                v-if="voice.avatarUrl"
+                class="voice-item__avatar"
+                :src="voice.avatarUrl"
+                :fallback="projectAvatar(voice.id)"
+              />
               <base-loading v-if="loadingVoiceId === voice.id" :size="14" />
               <base-icon v-else :icon="isTrackPlaying(voice.id) ? 'Pause' : 'Play'" :size="14" aria-hidden="true" />
             </button>
@@ -101,7 +119,7 @@
                   class="voice-item__tag"
                   :class="{ 'voice-item__tag--clone': voice.source === 'design' || voice.source === 'clone' }"
                 >
-                  {{ voice.previewOnly ? '仅试听 · 不可配音' : voice.source === 'design' ? '我的音色' : '音色克隆' }}
+                  {{ voice.previewOnly ? '仅试听 · 不可配音' : currentTabLabel }}
                 </span>
                 <span v-if="voice.designMeta?.linkedCharacterName" class="voice-item__tag">
                   {{ voice.designMeta.linkedCharacterName }}
@@ -121,12 +139,20 @@
     <template #footer="{ close }">
       <div class="voice-picker__foot">
         <span class="voice-picker__selected">
-          {{ selectedVoice?.previewOnly ? '该样音仅供试听，请选择已授权的音色' : selectedVoice ? `已选：${selectedVoice.label}` : '点击播放可在右下角即时试听，双击卡片或点确认完成绑定' }}
+          {{
+            selectedVoice?.previewOnly
+              ? '该样音仅供试听，请选择已授权的音色'
+              : selectedVoice
+                ? `已选：${selectedVoice.label}`
+                : '点击播放可在右下角即时试听，双击卡片或点确认完成绑定'
+          }}
         </span>
 
         <div class="voice-picker__actions">
           <base-button variant="secondary" @click="close">取消</base-button>
-          <base-button variant="primary" :disabled="!selectedVoice || selectedVoice.previewOnly" @click="handleConfirm">确认选择</base-button>
+          <base-button variant="primary" :disabled="!selectedVoice || selectedVoice.previewOnly" @click="handleConfirm"
+            >确认选择</base-button
+          >
         </div>
       </div>
     </template>
@@ -134,6 +160,7 @@
 </template>
 
 <script setup lang="ts">
+import { VOICE_RATES } from '@foleystage/shared';
 import { toast, useAudioPlayer } from '@/composables';
 import { speechError } from '@/services/modules/desktop-voice';
 import { useSettingsStore, useVoiceLibraryStore } from '@/stores';
@@ -146,6 +173,7 @@ const isOpen = defineModel<boolean>({ default: false });
  * 音色选择器入参
  */
 interface Props {
+  engine?: import('@foleystage/shared').SpeechEngine;
   /**
    * 打开时已绑定的音色标识
    */
@@ -158,6 +186,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  engine: 'qwen',
   selectedVoiceId: '',
   characterName: '',
 });
@@ -176,8 +205,14 @@ const emits = defineEmits<Emits>();
 
 const voiceStore = useVoiceLibraryStore();
 const settings = useSettingsStore();
-const voices = computed(()=>voiceStore.voices.filter(v=>!v.previewOnly &&
-  (!v.workspaceId || !settings.speech.workspaceId || v.workspaceId===settings.speech.workspaceId)));
+const voices = computed(() =>
+  voiceStore.voices.filter(
+    (v) =>
+      !v.previewOnly &&
+      (v.source === 'preset') === (props.engine === 'ark') &&
+      (!v.workspaceId || !settings.speech.workspaceId || v.workspaceId === settings.speech.workspaceId)
+  )
+);
 const player = useAudioPlayer();
 const { isTrackPlaying } = player;
 
@@ -193,17 +228,23 @@ const draftVoiceId = ref('');
 const loadingVoiceId = ref('');
 let previewSeq = 0;
 
-const sourceTabs = computed<readonly { value: VoiceSource; label: string; count: number }[]>(() => [
-  { value: 'design', label: '我的音色', count: voices.value.filter((v) => v.source === 'design').length },
-  { value: 'clone', label: '音色克隆', count: voices.value.filter((v) => v.source === 'clone').length },
-]);
+const sourceTabs = computed<readonly { value: VoiceSource; label: string; count: number }[]>(() =>
+  props.engine === 'ark'
+    ? [{ value: 'preset', label: '内置音色 · 推荐', count: voices.value.length }]
+    : [
+        { value: 'design', label: '音色设计', count: voices.value.filter((v) => v.source === 'design').length },
+        { value: 'clone', label: '音色克隆', count: voices.value.filter((v) => v.source === 'clone').length },
+      ]
+);
 
 const currentTabLabel = computed<string>(
   () => sourceTabs.value.find((tab) => tab.value === activeTab.value)?.label ?? '音色库'
 );
 
-const dialogTitle = computed<string>(() =>
-  props.characterName.trim() ? `为「${props.characterName.trim()}」选择配音演员` : '选择配音演员'
+const dialogTitle = computed<string>(
+  () =>
+    (props.engine === 'ark' ? '火山 · ' : '千问 · ') +
+    (props.characterName.trim() ? `为「${props.characterName.trim()}」选择配音演员` : '选择配音演员')
 );
 
 const hasActiveFilter = computed<boolean>(() => genderFilter.value !== 'all' || keyword.value.trim().length > 0);
@@ -250,8 +291,8 @@ const handlePreviewVoice = async (voice: VoiceActorOption): Promise<void> => {
       id: voice.id,
       title: voice.label,
       subtitle: meta?.previewText || voice.style,
-      badge: voice.source === 'design' ? '我的音色' : '音色克隆',
-      coverUrl: meta?.coverUrl || projectAvatar(voice.id),
+      badge: currentTabLabel.value,
+      coverUrl: voice.avatarUrl || meta?.coverUrl || projectAvatar(voice.id),
       duration: meta?.previewDurationSec ?? 0,
       audioUrl,
       releaseOnClose: voiceUrlOwned,
@@ -277,7 +318,11 @@ const handleReloadCatalog = async (): Promise<void> => {
 };
 
 const handleConfirmVoice = (voice: VoiceActorOption): void => {
-  if (voice.previewOnly) { toast.info('该声音仅供试听，请选择可用于配音的音色'); return; }
+  if (!voices.value.some((item) => item.id === voice.id)) return;
+  if (voice.previewOnly) {
+    toast.info('该声音仅供试听，请选择可用于配音的音色');
+    return;
+  }
   emits('select', voice);
   isOpen.value = false;
 };
@@ -288,6 +333,7 @@ const handleConfirm = (): void => {
 };
 
 const pickDefaultTab = (): VoiceSource => {
+  if (props.engine === 'ark') return 'preset';
   const bound = voices.value.find((item) => item.id === draftVoiceId.value);
   if (bound) return bound.source;
   if (voices.value.some((item) => item.source === 'design')) return 'design';
@@ -295,14 +341,20 @@ const pickDefaultTab = (): VoiceSource => {
   return 'design';
 };
 
-watch(isOpen, async (isNowOpen) => {
+watch(activeTab, cancelPendingPreview);
+watch(isOpen, async (isNowOpen, _, onCleanup) => {
   cancelPendingPreview();
+  let active = true;
+  onCleanup(() => {
+    active = false;
+  });
   if (!isNowOpen) return;
   draftVoiceId.value = props.selectedVoiceId || '';
   genderFilter.value = 'all';
   keyword.value = '';
+  activeTab.value = pickDefaultTab();
   await voiceStore.loadCatalog();
-  if (!isOpen.value) return;
+  if (!active || !isOpen.value) return;
   activeTab.value = pickDefaultTab();
 });
 

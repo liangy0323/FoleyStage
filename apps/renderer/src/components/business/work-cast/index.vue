@@ -11,6 +11,7 @@
       <role-card
         v-for="role in props.work.characters"
         :key="role.id"
+        :engine="props.work.speechEngine"
         class="work-cast__role"
         :role="role"
         :portrait="portraits.get(role.id)"
@@ -20,7 +21,13 @@
       />
     </div>
 
-    <voice-dialogs ref="voicesDialog" :work-id="props.work.id" :title="props.work.title" @bind="handleBindVoice" />
+    <voice-dialogs
+      ref="voicesDialog"
+      :engine="props.work.speechEngine"
+      :work-id="props.work.id"
+      :title="props.work.title"
+      @bind="handleBindVoice"
+    />
 
     <base-dialog
       :model-value="Boolean(draft)"

@@ -10,9 +10,7 @@ export const readStudioCounts = (db: DatabaseSync): StudioCounts => {
       `
     SELECT
       (SELECT count(*) FROM works) AS dramaCount,
-      (SELECT count(*) FROM voices WHERE archived_at IS NULL AND kind IN ('designed','cloned')) AS voiceCount,
-      (SELECT count(*) FROM library_items WHERE removed_at IS NULL AND kind='sfx') AS sfxCount,
-      (SELECT count(*) FROM library_items WHERE removed_at IS NULL AND kind='bgm') AS bgmCount
+      (SELECT count(*) FROM voices WHERE archived_at IS NULL AND kind IN ('designed','cloned')) AS voiceCount
   `
     )
     .get();
@@ -20,7 +18,5 @@ export const readStudioCounts = (db: DatabaseSync): StudioCounts => {
   return {
     dramaCount: Number(row.dramaCount),
     voiceCount: Number(row.voiceCount),
-    sfxCount: Number(row.sfxCount),
-    bgmCount: Number(row.bgmCount),
   };
 };

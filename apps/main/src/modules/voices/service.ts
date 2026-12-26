@@ -1,3 +1,5 @@
+import { readArkSample } from './ark-samples';
+import { findArkPreset } from './ark-presets';
 import { z } from 'zod';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -9,7 +11,7 @@ import {
 } from '@foleystage/shared';
 import type { SecretCodec, SpeechConnection, SpeechManifest, SpeechReceipt, SpeechRow, SpeechTransport } from '@/types';
 import type { SettingsService } from '@/modules/settings';
-import { resolveProxy } from '@/modules/settings';
+import { readPreview, resolveProxy } from '@/modules/settings';
 import { taskStatus } from '@/infrastructure/jobs';
 import { inspectClone, normalizeQwenWav, SpeechError, waveInfo } from '@/infrastructure/audio';
 import { readAudio, storeAudio } from '@/infrastructure/storage';
@@ -158,7 +160,7 @@ export class SpeechService {
       if (
         state.signature !== manifest.settings ||
         config.workspaceId !== row.workspace_id ||
-        Date.now() >= row.expires_at
+        (row.kind !== 'sfx' && Date.now() >= row.expires_at)
       )
         throw new SpeechError('配置已变更或报价过期，请重新确认。');
       const receipt: SpeechReceipt = {};
@@ -231,9 +233,12 @@ export class SpeechService {
     let requestId: string | null = null;
     try {
       taskStatus(
-        { clone: '正在等待千问复刻', audition: '正在等待千问生成', design: '正在等待千问生成', sfx: '正在等待千问生成' }[
-          input.kind
-        ]
+        {
+          clone: '正在等待千问复刻',
+          audition: '正在等待千问生成',
+          design: '正在等待千问生成',
+          sfx: '正在等待千问生成',
+        }[input.kind]
       );
       const reply = await generate(
         this.client,
@@ -396,9 +401,15 @@ export class SpeechService {
     }
     const row = this.db
       .prepare(
-        "SELECT sample_asset_id FROM voices WHERE id=? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions) AND archived_at IS NULL AND kind IN ('designed', 'cloned')"
+        'SELECT kind,sample_asset_id FROM voices WHERE id=? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions) AND archived_at IS NULL'
       )
       .get(target.voiceId);
+    if (findArkPreset(target.voiceId)) return readArkSample(this.db, root, target.voiceId);
+    if (row?.kind === 'builtin' && !row.sample_asset_id) {
+      return readPreview(root, target.voiceId).catch(() => {
+        throw new SpeechError('旧版音色样音已移除。');
+      });
+    }
     if (!row) throw new SpeechError('音色已移除。');
     if (!row.sample_asset_id) throw new SpeechError('未找到本地样音。');
     return readAudio(this.db, root, String(row.sample_asset_id));

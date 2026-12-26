@@ -1,7 +1,6 @@
 /**
  * S7.5 单条隔离 Electron 冒烟测试：
- * 覆盖导演台声音安排（千问生成音效「入库并选用」+ 取消应用保留素材、添加独立敲门音效与淡入淡出配乐、
- * 移除与撤销）及单段试制（内置无上传权提前拦截、更换个人授权音色、预览与取消零请求、双授权确认试制、
+ * 覆盖导演台场景试制、选声和重启回听。
  * 本段回听及退出重启后位置与录音完整留存）。全程使用隔离目录与本地替身，零真扣费。
  */
 import { seedLegacyVoice } from '../legacy-voice.mjs';
@@ -331,7 +330,7 @@ if (!process.versions.electron) {
         await seedVoice('v-s75-zhou', '沉稳男声', 'male');
 
         const works = createWorksService(db);
-        const work = await works.create({ title: '停摆的钟' });
+        const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
         await works.bindCharacterVoice({ workId: work.id, characterId: 'narrator', voiceId: 'v-s75-zhou' });
         const w1 = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
         const linId = w1.characters.find((c) => c.name === '林夏').id;
@@ -354,7 +353,7 @@ if (!process.versions.electron) {
           manuscriptText: SHORT_MANUSCRIPT,
         });
         assert.equal(
-          (await episodes.prepare({ operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {})).state,
+          (await episodes.prepare({ compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {})).state,
           'succeeded'
         );
       }
@@ -399,11 +398,6 @@ if (!process.versions.electron) {
           }
           throw Error(`[${mode}] timeout: ${label} | body=${document.body.innerText.slice(-600)}`);
         };
-        const setField = (el, v) => {
-          assertOk(Boolean(el), 'missing field');
-          el.value = v;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-        };
         const state = async () => (await fetch('/__test/state')).json();
         const shot = async (name) => {
           await delay(320);
@@ -416,90 +410,8 @@ if (!process.versions.electron) {
         await wait(() => find('.episode-stage') && list('.episode-stage__line').length === 5, '进入导演台');
 
         if (mode === 'sound-and-trial') {
-          // 1. 选第 1 句 -> 添加音效 -> 千问生成音效「入库并选用」-> 回到添加音效点「取消」-> 已入库素材仍保留！
-          find('article[data-line="0"] .episode-stage__text').click();
-          const addSfxBtn = await wait(() => find('.episode-stage__tools button', '添加音效'), '展示添加音效按钮');
-          addSfxBtn.click();
-          const mixDlg = await wait(() => findDialog('添加音效'), '打开添加音效弹窗');
-          [...mixDlg.querySelectorAll('button')].find((b) => b.innerText.includes('千问生成音效')).click();
-
-          const sfxDlg = await wait(() => findDialog('千问生成音效'), '打开千问生成音效弹窗');
-          setField(sfxDlg.querySelector('textarea[aria-label="声音描述"]'), '近处两下木门敲击，中间短暂停顿，安静室内');
-          const genBtn = await wait(() => {
-            const b = [...sfxDlg.querySelectorAll('button')].find((el) => el.innerText.includes('生成试听'));
-            return b && !b.disabled ? b : null;
-          }, '生成试听就绪');
-          genBtn.click();
-          const confirmBtn = await wait(() => find('.base-confirm button', '确认生成'), '付费二次确认弹窗');
-          confirmBtn.click();
-
-          const saveAndPickBtn = await wait(() => {
-            const b = [...sfxDlg.querySelectorAll('button')].find((el) => el.innerText.includes('入库并选用'));
-            return b && !b.disabled ? b : null;
-          }, '展示入库并选用按钮');
-          saveAndPickBtn.click();
-          await wait(() => !findDialog('千问生成音效'), '音效入库并回填选框');
-
-          // 在添加音效弹框中点取消 -> 剧本仍 0 处音效，但素材库已保留该千问音效
-          const mixDlgAfter = await wait(() => findDialog('添加音效'), '仍在添加音效弹窗');
-          [...mixDlgAfter.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '取消').click();
-          await wait(() => !findDialog('添加音效'), '取消关闭添加音效');
-          let st = await state();
-          assertOk(st.qwenSfxCount === 1 && st.cueCount === 0, `取消应用应保留已入库音效且不改剧本：${JSON.stringify(st)}`);
-
-          // 2. 再次添加音效 -> 选刚入库的敲门音效，设「等音效结束再接」-> 应用 -> 移除 -> 撤销恢复
-          find('article[data-line="0"] .episode-stage__text').click();
-          (await wait(() => find('.episode-stage__tools button', '添加音效'), '再次点添加音效')).click();
-          const mixDlg2 = await wait(() => findDialog('添加音效'), '再次打开添加音效');
-          mixDlg2.querySelector('.mix-panel .base-select__trigger').click();
-          const opt = await wait(() => find('.base-select-dropdown__option', '千问生成'), '下拉列出刚入库的千问音效');
-          opt.click();
-          await delay(80);
-          [...mixDlg2.querySelectorAll('.base-segmented__item')].find((b) => b.innerText.includes('等音效结束再接')).click();
-          await delay(80);
-          [...mixDlg2.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '应用').click();
-          await wait(() => !findDialog('添加音效') && find('.episode-stage__summary', '音效 1 处'), '音效已应用到第 1 句');
-
-          const chip = find('.episode-stage__sound-edit');
-          const label = chip.querySelector('.episode-stage__sound-name');
-          const old = label.textContent;
-          label.textContent = '骨尺隔空震动共鸣，落地后余音渐弱'.repeat(20);
-          const badge = document.createElement('em');
-          badge.textContent = '待匹配';
-          chip.insertBefore(badge, chip.lastElementChild);
-          chip.style.maxWidth = '280px';
-          assertOk(label.scrollWidth > label.clientWidth && chip.scrollWidth <= chip.clientWidth + 1, '长名称未单独收缩');
-          assertOk(badge.getBoundingClientRect().height < 26 && badge.getBoundingClientRect().width >= 30, '待匹配换行');
-          badge.remove();
-          label.textContent = old;
-          chip.style.removeProperty('max-width');
-
-          // 点音效芯片 -> 移除 -> 撤销恢复
-          find('.episode-stage__sound-edit').click();
-          const editMixDlg = await wait(() => findDialog('调整音效'), '打开调整音效');
-          [...editMixDlg.querySelectorAll('button')].find((b) => b.innerText.includes('移除本处音效')).click();
-          await wait(() => !findDialog('调整音效') && find('.episode-stage__summary', '音效 0 处'), '移除音效后归零');
-          const undoBtn = await wait(() => find('.episode-stage__row button', '撤销'), '出现撤销按钮');
-          undoBtn.click();
-          await wait(() => find('.episode-stage__summary', '音效 1 处'), '撤销恢复音效');
-
-          // 3. Shift 连选第 2–4 句 -> 添加有淡入淡出的配乐
-          find('article[data-line="1"] .episode-stage__text').click();
-          find('article[data-line="3"] .episode-stage__text').dispatchEvent(
-            new MouseEvent('click', { bubbles: true, shiftKey: true })
-          );
-          (await wait(() => find('.episode-stage__tools button', '添加配乐'), '展示添加配乐按钮')).click();
-          const bgmDlg = await wait(() => findDialog('添加配乐'), '打开添加配乐弹窗');
-          bgmDlg.querySelector('.mix-panel .base-select__trigger').click();
-          const bgmOpt = await wait(() => find('.base-select-dropdown__option', 'Paris 悬疑解说'), '内置 BGM 选项');
-          bgmOpt.click();
-          const applyBgmBtn = await wait(() => {
-            const b = [...bgmDlg.querySelectorAll('.base-dialog__footer button')].find((el) => el.innerText.trim() === '应用');
-            return b && !b.disabled ? b : null;
-          }, '添加配乐应用按钮就绪');
-          applyBgmBtn.click();
-          await wait(() => !findDialog('添加配乐') && find('.episode-stage__summary', '配乐 1 段'), '配乐应用成功');
-
+          let st=await state();
+          assertOk(!find('.episode-stage__tools button','添加音效') && st.sfxPosts===0,'无独立音效入口或额外合成');
           // 4. 点第 2 段「试制本段」-> 周远绑定内置音色无上传权被提前拦截 -> 零试制请求
           const seg2Try = () => [...document.querySelectorAll('.episode-stage__segment')][1]?.querySelector('.episode-stage__try');
           seg2Try().click();
@@ -513,11 +425,11 @@ if (!process.versions.electron) {
           const castDlg = await wait(() => findDialog('角色管理'), '打开角色管理');
           const zhouCard = () => [...castDlg.querySelectorAll('.role-card')].find((c) => c.innerText.includes('周远'));
           const replaceBtn = await wait(
-            () => [...(zhouCard()?.querySelectorAll('button') ?? [])].find((b) => b.innerText.includes('选择音色')),
+            () => [...(zhouCard()?.querySelectorAll('button') ?? [])].find((b) => b.innerText.includes('更换')),
             '周远更换音色按钮'
           );
           replaceBtn.click();
-          (await wait(() => find('.voice-picker__tab', '我的音色'), '切到我的音色页签')).click();
+          (await wait(() => find('.voice-picker__tab', '音色设计'), '切到我的音色页签')).click();
           await wait(() => find('.voice-item', '沉稳男声'), '音色选择器展示沉稳男声');
           find('.voice-item', '沉稳男声').querySelector('.voice-item__select').click();
           await delay(60);
@@ -579,9 +491,7 @@ if (!process.versions.electron) {
           return 'sound-and-trial-ok';
         }
 
-        // Phase 2（重启验证）：音效、配乐位置及第 2 段试制录音全部留存，零云端请求
-        assertOk(Boolean(find('.episode-stage__summary', '音效 1 处')), '重启后音效位置完整保留');
-        assertOk(Boolean(find('.episode-stage__summary', '配乐 1 段')), '重启后配乐位置完整保留');
+        // 重启后保留已录段，不再发起合成。
         const replayBtn = [...document.querySelectorAll('.episode-stage__segment')][1]?.querySelector(
           'button[aria-label="回听第 2 段"]'
         );

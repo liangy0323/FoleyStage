@@ -154,8 +154,7 @@ export const decodeAudioToStereo48k = async (bytes: Buffer): Promise<DecodedSter
 /**
  * 将 48 kHz 立体声浮点缓冲编码为标准 PCM16 WAV（带温和防削波软限幅，不破坏各轨相对增益比例）。
  */
-export const encodeStereo48kToWav = (samples: Float32Array): Buffer => {
-  const dataBytes = samples.length * 2;
+export const allocateStereoWav = (dataBytes: number): Buffer => {
   const out = Buffer.alloc(44 + dataBytes);
   out.write('RIFF', 0);
   out.writeUInt32LE(36 + dataBytes, 4);
@@ -170,6 +169,11 @@ export const encodeStereo48kToWav = (samples: Float32Array): Buffer => {
   out.write('data', 36);
   out.writeUInt32LE(dataBytes, 40);
 
+  return out;
+};
+
+export const encodeStereo48kToWav = (samples: Float32Array): Buffer => {
+  const out = allocateStereoWav(samples.length * 2);
   for (let i = 0; i < samples.length; i++) {
     let s = samples[i];
     if (s > 1) s = 1;

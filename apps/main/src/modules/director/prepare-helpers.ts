@@ -1,31 +1,20 @@
-import type { WorkDefaultMode } from '@foleystage/shared';
+import { matchScriptLine, type WorkDefaultMode } from '@foleystage/shared';
 import { isWeakDirection } from '@/agent/prompts';
-import type {
-  AnchoredLineRange,
-  ManuscriptChunk,
-  NormalizedSegment,
-  PrepareChunkOutput,
-} from '@/types';
+import type { AnchoredLineRange, ManuscriptChunk, NormalizedSegment, PrepareChunkOutput } from '@/types';
 
 const DEFAULT_MAX_CHUNK_CHARS = 1200;
 
 // 只对无歧义的署名台词使用短协议。舞台说明、无署名对白交给常规导演流程。
-const signedLine = /^([\p{L}\d·]{1,16})(?:[（(][^）)]{1,40}[）)])?\s*[：:]\s*(.+)$/u;
 export function scriptIndex(
-  text: string
+  text: string,
+  knownNames?: ReadonlySet<string>
 ): Map<string, { speakerName: string; body: string; sourceQuote: string }> | null {
   const records = new Map<string, { speakerName: string; body: string; sourceQuote: string }>();
   for (const raw of text.split(/\r?\n/)) {
     const sourceQuote = raw.trim();
     if (!sourceQuote) continue;
-    const match = signedLine.exec(sourceQuote);
-    if (
-      !match ||
-      /^(音效|配乐|背景音乐|环境音|场景|时间|地点|作者|角色|角色表|人物|标题|BGM|SFX|动作|说明)$/i.test(match[1]) ||
-      /[（(【[]/.test(match[2]) ||
-      match[2].length > 280
-    )
-      return null;
+    const match = matchScriptLine(sourceQuote, knownNames);
+    if (!match || /[（(【[]/.test(match[2]) || match[2].length > 280) return null;
     records.set('L' + (records.size + 1), { speakerName: match[1], body: match[2], sourceQuote });
   }
   return records.size ? records : null;
@@ -64,9 +53,7 @@ export const detectManuscriptKind = (body: string): 'script' | 'prose' | 'mixed'
     .map((line) => line.trim())
     .filter(Boolean);
   if (!lines.length) return 'prose';
-  const scriptLines = lines.filter((line) =>
-    /^[\u4e00-\u9fa5A-Za-z0-9·]{1,12}(?:[（(][^）)]{1,40}[）)])?\s*[：:]\s*\S/.test(line)
-  ).length;
+  const scriptLines = lines.filter((line) => matchScriptLine(line)).length;
   if (scriptLines >= 2 && scriptLines / lines.length >= 0.6) return 'script';
   if (scriptLines >= 2) return 'mixed';
   return 'prose';
@@ -259,6 +246,8 @@ export const verifyChunkQualityAndCoverage = (
     };
   }
 
+  // 新协议已按每个可朗读原句逐项校验，舞台说明和署名不计入台词字数。
+  if (parsed.performance && mode === 'script') return { ok: true };
   if (paragraphs.length >= 3) {
     const chunkTextLen = paragraphs.reduce((sum, p) => sum + p.length, 0);
     const outTextLen = parsed.lines.reduce((sum, l) => sum + l.body.trim().length, 0);
@@ -276,7 +265,7 @@ export const verifyChunkQualityAndCoverage = (
     const exact =
       mode === 'script' &&
       paragraphs.length === parsed.lines.length &&
-      paragraphs.every((p, i) => p === parsed.lines[i].sourceQuote && signedLine.exec(p)?.[2] === parsed.lines[i].body);
+      paragraphs.every((p, i) => p === parsed.lines[i].sourceQuote && matchScriptLine(p)?.[2] === parsed.lines[i].body);
     if (!exact && chunkTextLen > 40 && outTextLen < Math.floor(chunkTextLen * minCharRatio)) {
       return {
         ok: false,

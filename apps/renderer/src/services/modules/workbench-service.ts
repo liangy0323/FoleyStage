@@ -1,7 +1,6 @@
 import { desktopBridge } from './desktop';
 import type { CreationActivitySnapshot, StudioStatsSnapshot, WorkbenchDramaSummary, WorkbenchService } from '@/types';
 
-import { getAssetLibraryService } from './asset-service';
 import { getVoiceLibraryService } from './voice-service';
 
 const cloneWorks = (works: readonly WorkbenchDramaSummary[]): WorkbenchDramaSummary[] =>
@@ -16,13 +15,13 @@ const createEmptySnapshot = (): {
   activity: CreationActivitySnapshot;
 } => ({
   works: [],
-  stats: { dramaCount: 0, bgmCount: 0, sfxCount: 0, voiceCount: 0 },
+  stats: { dramaCount: 0, voiceCount: 0 },
   activity: { events: [], isDemoData: false },
 });
 
 /**
  * 构造隔离的本地演示工作台数据源，支持按区块模拟加载失败与重试恢复。
- * 未显式指定 stats 时，自动读取共享音色库与素材库适配器的实时统计数量。
+ * 未显式指定 stats 时，自动读取共享音色库适配器的实时统计数量。
  */
 export const createDemoWorkbenchService = (options?: {
   works?: WorkbenchDramaSummary[];
@@ -74,11 +73,8 @@ export const createDemoWorkbenchService = (options?: {
       if (fixedStats) {
         return { ...fixedStats };
       }
-      const assetCounts = getAssetLibraryService().getAssetCounts();
       return {
         dramaCount: worksData.length,
-        bgmCount: assetCounts.bgmCount,
-        sfxCount: assetCounts.sfxCount,
         voiceCount: getVoiceLibraryService().getPersonalVoiceCount(),
       };
     },

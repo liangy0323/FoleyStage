@@ -48,7 +48,6 @@ export const createMainContainer = (options?: { onStopByWork?: (workId: string) 
     codec: systemSecretCodec,
     verifyImage: verifyManagedImageBuffer,
     launchWorker: forkAgentWorker,
-    speech,
     jobs,
   });
 

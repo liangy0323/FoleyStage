@@ -5,6 +5,7 @@ import type {
   LocalInspection,
   ServiceProxy,
   SettingsChange,
+  SpeechEngine,
   SettingsSnapshot,
   StudioPreferences,
   ThinkingEffort,
@@ -287,6 +288,7 @@ export interface SettingsService {
   /**
    * 主动触发指定模型或语音草稿的连接检测（仅在用户点击后调用）
    */
+  preflightSpeech: (engine: SpeechEngine) => Promise<ConnectionTestResult>;
   testConnection: (input: ConnectionCheck) => Promise<ConnectionTestResult>;
 
   /**

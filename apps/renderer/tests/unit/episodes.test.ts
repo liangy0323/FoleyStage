@@ -61,7 +61,7 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       fetchWorks: listWorks,
       async fetchStudioStats() {
         const list = await listWorks();
-        return { dramaCount: list.length, bgmCount: 12, sfxCount: 68, voiceCount: 0 };
+        return { dramaCount: list.length, voiceCount: 0 };
       },
       async fetchCreationActivity() {
         return { events: [], isDemoData: false };
@@ -74,7 +74,11 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       async createSingle(input: CreateSingleEpisodeInput): Promise<CreateSingleEpisodeResult> {
         let workId = input.workId ?? '';
         if (!workId && input.work) {
-          const created = await demoWorks.create({ title: input.work.title, author: input.work.author });
+          const created = await demoWorks.create({
+            speechEngine: input.work.speechEngine,
+            title: input.work.title,
+            author: input.work.author,
+          });
           workId = created.id;
         }
         const eps = episodesByWork.get(workId) ?? [];
@@ -147,12 +151,6 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
         throw new Error('not used');
       },
       async directorUndo() {
-        throw new Error('not used');
-      },
-      async saveSoundCue() {
-        throw new Error('not used');
-      },
-      async removeSoundCue() {
         throw new Error('not used');
       },
       async toggleSegmentBreak() {
@@ -238,7 +236,7 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
     await store.loadAll();
 
     // 1. 先建空作品 -> 首页「我的有声剧」= 1，卡片按钮为「进入作品」
-    const work = await store.createWork({ title: '停摆的钟' });
+    const work = await store.createWork({ speechEngine: 'qwen', title: '停摆的钟' });
     expect(store.stats.dramaCount).toBe(1);
     expect(store.recentWorkCards[0].quickLabel).toBe('进入作品');
 
@@ -278,6 +276,8 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       author: '幕声',
       synopsis: '',
       origin: 'imported',
+      speechEngine: 'qwen',
+      speechEngineLocked: false,
       defaultMode: 'script',
       hasCustomCover: false,
       createdAtMs: 1000,
@@ -556,12 +556,6 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
         };
         return structuredClone(currentDetail);
       },
-      async saveSoundCue() {
-        return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
-      },
-      async removeSoundCue() {
-        return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
-      },
       async toggleSegmentBreak() {
         return { detail: structuredClone(currentDetail), previousScriptRev: currentDetail.episode.scriptRev ?? 1 };
       },
@@ -646,7 +640,7 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
         return [];
       },
       async fetchStudioStats() {
-        return { dramaCount: 1, bgmCount: 12, sfxCount: 68, voiceCount: 0 };
+        return { dramaCount: 1, voiceCount: 0 };
       },
       async fetchCreationActivity() {
         return { events: [], isDemoData: false };

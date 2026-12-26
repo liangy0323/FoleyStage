@@ -1,11 +1,13 @@
 <template>
   <voice-picker-dialog
     v-model="choosing"
+    :engine="props.engine"
     :character-name="target?.name"
     :selected-voice-id="target?.voiceId"
     @select="handleBind"
   />
   <voice-design-dialog
+    v-if="props.engine !== 'ark'"
     v-model="designing"
     :novel-id="props.workId"
     :novel-title="props.title"
@@ -46,6 +48,7 @@ import type { VoiceActorOption } from '@/types';
  * 角色选声与设计音色弹窗容器入参
  */
 interface Props {
+  engine?: import('@foleystage/shared').SpeechEngine;
   review?: { outline: string; excerpt: string };
   /**
    * 所属作品 ID
@@ -96,7 +99,7 @@ const draft = computed(() => {
 
 const open = (role: WorkCharacterSummary, mode: 'choose' | 'design'): void => {
   target.value = role;
-  if (mode === 'choose') {
+  if (mode === 'choose' || props.engine === 'ark') {
     choosing.value = true;
   } else {
     designing.value = true;
@@ -104,9 +107,17 @@ const open = (role: WorkCharacterSummary, mode: 'choose' | 'design'): void => {
 };
 
 const handleBind = (voice: VoiceActorOption): void => {
-  if (!target.value) return;
+  if (!target.value || (voice.source === 'preset') !== (props.engine === 'ark')) return;
   emits('bind', target.value.id, voice);
 };
 
+watch(
+  () => [props.engine, props.workId],
+  () => {
+    choosing.value = false;
+    designing.value = false;
+    target.value = undefined;
+  }
+);
 defineExpose({ open });
 </script>

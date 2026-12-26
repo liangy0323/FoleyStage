@@ -3,7 +3,7 @@ import './assets/styles/index.scss';
 import App from './App.vue';
 import { router } from './router';
 import { applyDevFixtureScenario } from './services';
-import { useAppStore, useAssetLibraryStore, useSettingsStore, useVoiceLibraryStore, useWorkbenchStore } from './stores';
+import { useAppStore, useSettingsStore, useVoiceLibraryStore, useWorkbenchStore } from './stores';
 import type { DevFixtureScenario, SettingsTabId } from '@/types';
 
 const app = createApp(App);
@@ -21,7 +21,6 @@ if (
   const appStore = useAppStore(pinia);
   const workbenchStore = useWorkbenchStore(pinia);
   const voiceStore = useVoiceLibraryStore(pinia);
-  const assetStore = useAssetLibraryStore(pinia);
   const settingsStore = useSettingsStore(pinia);
 
   const seedSingleModel = async (): Promise<void> => {
@@ -76,7 +75,6 @@ if (
         reloadWorkbench: () => workbenchStore.loadAll(),
         reloadSettings: () => settingsStore.loadSettings(),
         reloadVoices: () => voiceStore.loadCatalog(),
-        reloadAssets: () => assetStore.loadCatalog(),
         resetSettings: () => settingsStore.resetSettingsState(),
         seedSingleModel,
         seedMultiModels,
@@ -98,4 +96,6 @@ if (
   };
 }
 
-app.mount('#root');
+if ('foleyPlayer' in window) {
+  void import('./views/player.vue').then(({ default: Player }) => createApp(Player).mount('#root'));
+} else app.mount('#root');

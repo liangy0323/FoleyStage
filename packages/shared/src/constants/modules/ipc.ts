@@ -4,14 +4,9 @@
  * 主进程、Preload 与渲染进程统一引用该常量，避免硬编码字符串漂移。
  */
 export const IPC_CHANNELS = {
-  LIBRARY_AUDIO: 'library:audio',
   LIBRARY_VOICES: 'library:voices',
   LIBRARY_UPDATE_VOICE: 'library:update-voice',
-  LIBRARY_IMPORT_ASSET: 'library:import-asset',
-  LIBRARY_REMOVE_ASSETS: 'library:remove-assets',
-  LIBRARY_PACK_STATUS: 'library:pack-status',
   LIBRARY_DELETE_VOICES: 'library:delete-voices',
-  LIBRARY_ASSETS: 'library:assets',
   LIBRARY_STATS: 'library:stats',
   LIBRARY_WORKS: 'library:works',
   LIBRARY_ACTIVITY: 'library:activity',
@@ -19,6 +14,7 @@ export const IPC_CHANNELS = {
   WORKS_GET: 'works:get',
   WORKS_CREATE: 'works:create',
   WORKS_UPDATE: 'works:update',
+  WORKS_CONFIGURE_ENGINE: 'works:configure-engine',
   WORKS_DELETE: 'works:delete',
   WORKS_SAVE_CHARACTER: 'works:save-character',
   WORKS_BIND_CHARACTER_VOICE: 'works:bind-character-voice',
@@ -49,8 +45,7 @@ export const IPC_CHANNELS = {
   EPISODES_DIRECTOR_PROGRESS: 'episodes:director-progress',
   EPISODES_DIRECTOR_ACCEPT: 'episodes:director-accept',
   EPISODES_DIRECTOR_UNDO: 'episodes:director-undo',
-  EPISODES_SAVE_SOUND_CUE: 'episodes:save-sound-cue',
-  EPISODES_REMOVE_SOUND_CUE: 'episodes:remove-sound-cue',
+
   EPISODES_TOGGLE_SEGMENT_BREAK: 'episodes:toggle-segment-break',
   EPISODES_UPDATE_SEGMENT_SOUND: 'episodes:update-segment-sound',
   EPISODES_PLAN_SEGMENT_TRIAL: 'episodes:plan-segment-trial',
@@ -72,6 +67,8 @@ export const IPC_CHANNELS = {
   EPISODES_PRODUCTION_JOB_EVENT: 'episodes:production-job-event',
   EPISODES_RECOVER: 'episodes:recover',
   EPISODES_DIRECTOR_REPORT: 'episodes:director-report',
+  PLAYER_OPEN: 'episodes:player-open',
+  PLAYER_ACTION: 'episodes:player-action',
   EPISODES_MIX_AUDIO: 'episodes:mix-audio',
   EPISODES_EXPORT_MIX: 'episodes:export-mix',
   EPISODES_CANCEL_EXPORT: 'episodes:cancel-export',
@@ -81,7 +78,7 @@ export const IPC_CHANNELS = {
   SPEECH_HISTORY: 'speech:history',
   SPEECH_RECOVER: 'speech:recover',
   SPEECH_SAMPLE: 'speech:sample',
-  SPEECH_DOWNLOAD_SFX: 'speech:download-sfx',
+
   SPEECH_SAVE: 'speech:save',
   SPEECH_CLEANUP_CANDIDATES: 'speech:cleanup-candidates',
   AGENT_START: 'agent:start',
@@ -90,6 +87,7 @@ export const IPC_CHANNELS = {
   AGENT_PROGRESS: 'agent:progress',
   AGENT_PENDING: 'agent:pending',
   SETTINGS_READ: 'settings:read',
+  SETTINGS_PREFLIGHT_SPEECH: 'settings:preflight-speech',
   SETTINGS_APPLY: 'settings:apply',
   SETTINGS_INSPECT_LOCAL: 'settings:inspect-local',
   SETTINGS_CLEAR_CACHE: 'settings:clear-cache',

@@ -100,7 +100,7 @@ export const qwenTransport: SpeechTransport = {
       const response = await request(url, {
         method: 'POST',
         idempotent: false,
-        // 人声连录由录制层的 180 秒总期限约束。独立音效也用 SpeechSynthesizer，保留原等待上限。
+        // 人声连录由录制层统一设置响应期限。独立音效使用原等待上限。
         headersTimeout: options?.purpose === 'recording' ? 0 : HEADERS_TIMEOUT_MS,
         bodyTimeout: BODY_TIMEOUT_MS,
         dispatcher,

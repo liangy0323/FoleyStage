@@ -184,6 +184,17 @@ if (!process.versions.electron) {
             return;
           }
 
+          if (ctx.source) {
+            sendSseJson(res, {
+              profile: {
+                summary: '罗一凡调查老城钟楼的秘密。', tone: '悬疑', notes: '留意铁门。',
+                people: [{ name: '罗一凡', age: '', gender: '', relation: '调查者', evidence: '罗一凡推开老城钟楼的铁门' }],
+              },
+              review: '罗一凡的年龄尚未说明。',
+            });
+            return;
+          }
+
           if ('currentOutlineMd' in ctx) {
             sendSseJson(res, {
               reply: '已把钟楼停摆的伏笔提前至开篇首章。',
@@ -328,7 +339,7 @@ if (!process.versions.electron) {
         await seedVoice('v-s79-lin', '清冷林夏', 'female');
 
         const works = createWorksService(db);
-        const work = await works.create({ title: '停摆的钟' });
+        const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
         await works.bindCharacterVoice({ workId: work.id, characterId: 'narrator', voiceId: 'v-s79-nar' });
         const w1 = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
         const linId = w1.characters.find((c) => c.name === '林夏').id;
@@ -345,7 +356,7 @@ if (!process.versions.electron) {
           mode: 'script',
           manuscriptText: '旁白：门外响了两下。\n林夏：你不是说他不回来吗？',
         });
-        const prep = await episodes.prepare({ operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {});
+        const prep = await episodes.prepare({ compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {});
         assert.equal(prep.state, 'succeeded', `prepare failed: ${JSON.stringify(prep)}`);
         const d1 = await episodes.get(work.id, ep.episodeId);
         const plan = await episodes.planEpisodeProduce({
@@ -518,6 +529,32 @@ if (!process.versions.electron) {
           setField(document.querySelector('input[aria-label="作品名称"]'), '百九二章秘录');
           await wait(() => document.body.innerText.includes('确认分集 · 192'), '本地识别出 192 章');
 
+          const story = () => document.querySelector('.story-review');
+          const fill = () => find('.story-review button', 'AI 帮我填写');
+          await wait(() => fill() && !fill().disabled, '已配置模型，可主动预填');
+          const files = new DataTransfer();
+          files.items.add(new File(['罗一凡是调查者。'], '人物设定.txt', { type: 'text/plain' }));
+          const picker = story().querySelector('input[type="file"]');
+          picker.files = files.files;
+          picker.dispatchEvent(new Event('change', { bubbles: true }));
+          await wait(() => story().innerText.includes('已加入'), '已有 TXT 资料可直接导入');
+          fill().click();
+          await wait(() => story().innerText.includes('罗一凡的年龄尚未说明'), '展示仅需核对的问题');
+          if (!story().querySelector('textarea').value.includes('老城钟楼') ||
+              story().querySelector('[aria-label="人物姓名"]').value !== '罗一凡' ||
+              story().querySelector('[aria-label="年龄"]').value !== '' ||
+              document.querySelector('.engine-picker')) throw new Error('预填资料不正确或越过了作者确认');
+          story().scrollIntoView({ block: 'start' });
+          await wait(() => !document.body.innerText.includes('已导出至'), '导出提示消失后核对表单');
+          await shot('04-story-prefill-1366x768.png');
+          find('.story-review button', '还原').click();
+          await wait(() => !story().querySelector('[aria-label="人物姓名"]') && !story().querySelector('textarea').value, '还原填写前的草稿');
+
+          assertOk(story().innerText.includes('已加入'), '还原时保留导入资料');
+          fill().click();
+          await wait(() => story().querySelector('[aria-label="人物姓名"]'), '可以再次预填');
+          setField(story().querySelector('[aria-label="年龄"]'), '三十岁');
+
           // 展开更多作品信息 -> 点击联网搜索 -> 缺作者补作者「幕声」-> 确认采用首版档案
           document.querySelector('.work-create__more summary').click();
           const webBtn = await wait(() => find('.work-create__more button', '联网搜索'), '展示联网搜索按钮');
@@ -531,6 +568,10 @@ if (!process.versions.electron) {
           [...resDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('确认采用')).click();
           await wait(() => !findDialog('核对作品资料'), '已采用首版档案');
 
+          assertOk(story().querySelector('[aria-label="年龄"]')?.value === '三十岁', '采用联网资料保留手填年龄');
+          find('.story-review button','确认故事档案').click();
+          (await wait(()=>document.querySelector('.engine-picker input[value="qwen"]'),'档案确认后选择引擎')).click();
+          await delay(80);
           // 点「下一步 · 确认分集」-> 仅加载前 50 项，全选操作仍准确覆盖全部 192 项 -> 点「暂时跳过」
           find('.work-create footer button', '下一步 · 确认分集').click();
           await wait(() => find('.book-review') && document.body.innerText.includes('已选 192 / 192 集'), '进入确认分集并全选 192 集');
@@ -554,6 +595,7 @@ if (!process.versions.electron) {
           // 切到故事档案 -> AI 编剧讨论 -> 先放弃再采纳 -> 版本升级到第 2 版
           find('.work-space__bar .base-segmented__item', '故事档案').click();
           await wait(() => find('.story-partner', '百九二章秘录'), '展示带入的首版故事档案');
+          assertOk(find('.story-partner', '三十岁'), '创建后保留核对过的人物');
           find('.story-partner__ideas button', '把悬念提前').click();
           await wait(() => Boolean(find('.story-partner__footer button', '采纳调整')), 'AI 编剧给出调整预览');
           find('.story-partner__footer button', '放弃调整').click();

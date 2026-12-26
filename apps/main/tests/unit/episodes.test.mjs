@@ -1,8 +1,8 @@
 import { seedLegacyVoice } from '../legacy-voice.mjs';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -286,14 +286,14 @@ it('S7.3 单集原稿入库、缺模型保留原稿、五步准备、开篇补�
   const opId = randomUUID();
   const created = await episodes.createSingle({
     operationId: opId,
-    work: { title: '停摆的钟', author: '幕声', defaultMode: 'script' },
+    work: { speechEngine: 'qwen', title: '停摆的钟', author: '幕声', defaultMode: 'script' },
     episodeTitle: '午夜敲门',
     mode: 'script',
     manuscriptText: SHORT_SCRIPT,
   });
   const repeated = await episodes.createSingle({
     operationId: opId,
-    work: { title: '停摆的钟', author: '幕声', defaultMode: 'script' },
+    work: { speechEngine: 'qwen', title: '停摆的钟', author: '幕声', defaultMode: 'script' },
     episodeTitle: '午夜敲门',
     mode: 'script',
     manuscriptText: SHORT_SCRIPT,
@@ -303,7 +303,7 @@ it('S7.3 单集原稿入库、缺模型保留原稿、五步准备、开篇补�
 
   // 2. 未配置模型时尝试准备：必须暂停提示 CONFIG 且完整保留原稿，零模型调用
   const noModelResult = await episodes.prepare(
-    { operationId: randomUUID(), workId: created.workId, episodeId: created.episodeId },
+    { compactPlan: false, operationId: randomUUID(), workId: created.workId, episodeId: created.episodeId },
     () => {}
   );
   assert.equal(noModelResult.state, 'paused');
@@ -329,7 +329,7 @@ it('S7.3 单集原稿入库、缺模型保留原稿、五步准备、开篇补�
 
   const seenPhases = [];
   const prepResult = await episodes.prepare(
-    { operationId: randomUUID(), workId: created.workId, episodeId: created.episodeId },
+    { compactPlan: false, operationId: randomUUID(), workId: created.workId, episodeId: created.episodeId },
     (event) => {
       if (seenPhases[seenPhases.length - 1] !== event.phase) seenPhases.push(event.phase);
     }
@@ -359,7 +359,7 @@ it('S7.3 单集原稿入库、缺模型保留原稿、五步准备、开篇补�
 
   // 4. 已有剧本时再次调用 prepare（重开继续制作）：直接恢复已有版本，绝不再次调用模型（D1）
   const resumeExisting = await episodes.prepare(
-    { operationId: randomUUID(), workId: created.workId, episodeId: created.episodeId },
+    { compactPlan: false, operationId: randomUUID(), workId: created.workId, episodeId: created.episodeId },
     () => {}
   );
   assert.equal(resumeExisting.state, 'succeeded');
@@ -377,7 +377,7 @@ it('S7.3 单集原稿入库、缺模型保留原稿、五步准备、开篇补�
   assert.equal(ep2.episodeNumber, 2);
 
   const prep2 = await episodes.prepare(
-    { operationId: randomUUID(), workId: created.workId, episodeId: ep2.episodeId },
+    { compactPlan: false, operationId: randomUUID(), workId: created.workId, episodeId: ep2.episodeId },
     () => {}
   );
   assert.equal(prep2.state, 'succeeded');
@@ -533,7 +533,7 @@ it('S7.3 注入整场缺失与中途中断拦截发布、保留断点并单独�
   });
 
   const created = await episodes.createSingle({
-    work: { title: '两场测试剧', defaultMode: 'script' },
+    work: { speechEngine: 'qwen', title: '两场测试剧', defaultMode: 'script' },
     mode: 'script',
     manuscriptText: longText,
   });
@@ -541,7 +541,7 @@ it('S7.3 注入整场缺失与中途中断拦截发布、保留断点并单独�
   const runOp = randomUUID();
   // 第 1 次尝试：chunk-0 通过并存断点，chunk-1 因漏场被拦截，绝不发布残缺剧本
   const firstTry = await episodes.prepare(
-    { operationId: runOp, workId: created.workId, episodeId: created.episodeId },
+    { compactPlan: false, operationId: runOp, workId: created.workId, episodeId: created.episodeId },
     () => {}
   );
   assert.equal(firstTry.state, 'paused');
@@ -557,7 +557,7 @@ it('S7.3 注入整场缺失与中途中断拦截发布、保留断点并单独�
 
   // 第 2 次重试：复用 chunk-0 断点，chunk-1 遇到 429 中断后保持 paused
   const secondTry = await episodes.prepare(
-    { operationId: runOp, workId: created.workId, episodeId: created.episodeId, resumeAttempt: firstTry.attempt },
+    { compactPlan: false, operationId: runOp, workId: created.workId, episodeId: created.episodeId, resumeAttempt: firstTry.attempt },
     () => {}
   );
   assert.equal(secondTry.state, 'paused');
@@ -566,7 +566,7 @@ it('S7.3 注入整场缺失与中途中断拦截发布、保留断点并单独�
 
   // 第 3 次重试：仅补 chunk-1，完整发布 6 句剧本
   const thirdTry = await episodes.prepare(
-    { operationId: runOp, workId: created.workId, episodeId: created.episodeId, resumeAttempt: secondTry.attempt },
+    { compactPlan: false, operationId: runOp, workId: created.workId, episodeId: created.episodeId, resumeAttempt: secondTry.attempt },
     () => {}
   );
   assert.equal(thirdTry.state, 'succeeded');
@@ -639,7 +639,7 @@ it('S7.3 导演台就地修改归属/新建角色/批量归属/补指导、未�
   });
 
   // 先建空作品并额外添加一个“未出场角色”（未绑音色），验证其不阻塞本集复检
-  const work = await works.create({ title: '书房密谈' });
+  const work = await works.create({ speechEngine: 'qwen', title: '书房密谈' });
   await works.saveCharacter({ workId: work.id, name: '未出场角色', roleType: 'supporting' });
 
   const ep = await episodes.createSingle({
@@ -650,7 +650,7 @@ it('S7.3 导演台就地修改归属/新建角色/批量归属/补指导、未�
   });
 
   const prep = await episodes.prepare(
-    { operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId },
+    { compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId },
     () => {}
   );
   assert.equal(prep.state, 'succeeded');
@@ -833,7 +833,7 @@ it('S7.4 与 AI 导演讨论不改稿、停止保护、越界拦截、手改冲�
     launchWorker: createInProcessWorkerLauncher(),
   });
 
-  const work = await works.create({ title: '停摆的钟' });
+  const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
   await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
   await works.saveCharacter({ workId: work.id, name: '周远', roleType: 'supporting' });
 
@@ -845,7 +845,7 @@ it('S7.4 与 AI 导演讨论不改稿、停止保护、越界拦截、手改冲�
       '旁白：门外响了两下。屋里的人忽然都不说话了。\n林夏：你不是说，他今晚不回来吗？\n周远：我……我说的是明晚。',
   });
   const prep = await episodes.prepare(
-    { operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId },
+    { compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId },
     () => {}
   );
   assert.equal(prep.state, 'succeeded');
@@ -1154,7 +1154,7 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
     });
 
   const episodes = makeEpisodes();
-  const work = await works.create({ title: '停摆的钟' });
+  const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
   const w1 = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
   const linId = w1.characters.find((c) => c.name === '林夏').id;
   const w2 = await works.saveCharacter({ workId: work.id, name: '周远', roleType: 'supporting' });
@@ -1167,7 +1167,7 @@ it('S7.5 声音安排、拆段、场景声、上传权/缺参考/过期报价拦
     manuscriptText:
       '旁白：门外响了两下。屋里的人忽然都不说话了。\n林夏：你不是说，他今晚不回来吗？\n周远：我……我说的是明晚。',
   });
-  assert.equal((await episodes.prepare({ operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {})).state, 'succeeded');
+  assert.equal((await episodes.prepare({ compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {})).state, 'succeeded');
 
   // === 1. 声音安排、配乐防重叠、拆段与撤销 ===
   const d1 = await episodes.get(work.id, ep.episodeId);
@@ -1689,7 +1689,7 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
     });
 
   const episodes = makeEpisodes();
-  const work = await works.create({ title: '停摆的钟' });
+  const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
   const lin = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
   const zhou = await works.saveCharacter({ workId: work.id, name: '周远', roleType: 'supporting' });
   const linId = lin.characters.find((c) => c.name === '林夏').id;
@@ -1724,7 +1724,7 @@ it('S7.6 整集配音、部分成功与结果未知防重扣、连点互斥、�
     manuscriptText:
       '旁白：门外响了两下。屋里的人忽然都不说话了。\n林夏：你不是说，他今晚不回来吗？\n周远：我……我说的是明晚。\n林夏：那你躲什么？\n周远：我没躲，我在找拖鞋。',
   });
-  const prep = await episodes.prepare({ operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {});
+  const prep = await episodes.prepare({ compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {});
   assert.equal(prep.state, 'succeeded');
 
   // 加入 1 个已匹配敲门音效与 1 段已匹配配乐（此时剧本中还有 1 个 pending 未匹配雨声）
@@ -2258,7 +2258,7 @@ it('S7.7 成片导出：clock-mix.json LRC 时间点、WAV/MP3 320/FLAC/三轨�
     });
 
   const episodes = makeEpisodes();
-  const work = await works.create({ title: '停摆的钟' });
+  const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
   const lin = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
   const linId = lin.characters.find((c) => c.name === '林夏').id;
 
@@ -2287,7 +2287,7 @@ it('S7.7 成片导出：clock-mix.json LRC 时间点、WAV/MP3 320/FLAC/三轨�
     mode: 'script',
     manuscriptText: '旁白：门外响了两下。\n林夏：你不是说他不回来吗？',
   });
-  await episodes.prepare({ operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {});
+  await episodes.prepare({ compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {});
   let detail = await episodes.get(work.id, ep.episodeId);
   const addSfx = await episodes.saveSoundCue({
     workId: work.id,
@@ -2528,8 +2528,8 @@ it('S7-010/011 清洗保留原文偏移，模型截断缩段，限流后重开�
   settings.apply({type:'addModel',provider:'custom',label:'清洗测试',fields:{model:'mock',baseUrl,apiKey:'sk-test',proxyMode:'direct',customProxyUrl:''}});
   const service = database => createEpisodesService(database, new SettingsService(database, plainCodec), {launchWorker:createInProcessWorkerLauncher()});
   const episodes = service(db);
-  const created = await episodes.createSingle({work:{title:'北风',defaultMode:'faithful'},mode:'faithful',manuscriptText:text});
-  const request = {operationId:randomUUID(),workId:created.workId,episodeId:created.episodeId};
+  const created = await episodes.createSingle({work:{speechEngine:'qwen',title:'北风',defaultMode:'faithful'},mode:'faithful',manuscriptText:text});
+  const request = {compactPlan:false,operationId:randomUUID(),workId:created.workId,episodeId:created.episodeId};
   const first = await episodes.prepare(request,()=>{});
   assert.equal(first.reason,'LIMIT',JSON.stringify(first));
   assert.equal(first.completedChunks,1);
@@ -2613,8 +2613,8 @@ it('S7-025 署名剧本只返回演法，逐行还原、预览与检查原稿次
   });
   settings.apply({type:'addModel',provider:'custom',label:'导演测试',fields:{model:'mock',baseUrl,apiKey:'sk-test',proxyMode:'direct',customProxyUrl:''}});
   const service=createEpisodesService(db,settings,{launchWorker:createInProcessWorkerLauncher()});
-  const {workId,episodeId}=await service.createSingle({work:{title:'停摆',defaultMode:'script'},mode:'script',manuscriptText:SHORT_SCRIPT});
-  const result=await service.prepare({workId,episodeId,operationId:randomUUID()},()=>{});
+  const {workId,episodeId}=await service.createSingle({work:{speechEngine:'qwen',title:'停摆',defaultMode:'script'},mode:'script',manuscriptText:SHORT_SCRIPT});
+  const result=await service.prepare({compactPlan:false,workId,episodeId,operationId:randomUUID()},()=>{});
   assert.equal(result.state,'succeeded',JSON.stringify(result));
   const detail=await service.get(workId,episodeId);
   assert.deepEqual(detail.lines.map(l=>l.body),[...index.values()].map(l=>l.body));
@@ -2774,7 +2774,7 @@ it('B1.1 同稿单变量 HTTP 回放，原稿、对戏、声音落点与千问�
   const prompts = [];
   for (const format of ['full', 'compact', 'invalid']) {
     const { workId, episodeId } = await service.createSingle({
-      work: { title: '门外', defaultMode: 'adapt' },
+      work: { speechEngine: 'qwen', title: '门外', defaultMode: 'adapt' },
       mode: 'adapt',
       manuscriptText: text,
     });
@@ -2895,7 +2895,7 @@ it('B1.2 固定两块原稿，分别在 full 和 compact 内只改变 DeepSeek �
         { maxChunkChars: 200, launchWorker: createInProcessWorkerLauncher() }
       );
       const { workId, episodeId } = await service.createSingle({
-        work: { title: '敲门', defaultMode: 'adapt' },
+        work: { speechEngine: 'qwen', title: '敲门', defaultMode: 'adapt' },
         mode: 'adapt',
         manuscriptText: rows.join('\n'),
       });
@@ -2929,4 +2929,755 @@ it('B1.2 固定两块原稿，分别在 full 和 compact 内只改变 DeepSeek �
       );
     }
   }
+});
+
+const {
+  createPerformancePlan,
+  performanceChunks,
+  performancePreview,
+} = require('../../dist/modules/director/performance-plan.js');
+
+async function setupPerformance(t, manuscriptText, handler, mode = 'faithful') {
+  const db = setupDb(t).open();
+  const settings = new SettingsService(db, plainCodec);
+  const requests = [];
+  const baseUrl = await setupMockLlmServer(t, (body) => {
+    const ctx = JSON.parse(body.messages.at(-1).content);
+    requests.push(ctx);
+    return handler(ctx, requests.length);
+  });
+  settings.apply({
+    type: 'addModel',
+    provider: 'custom',
+    label: '回放导演',
+    fields: { model: 'mock', baseUrl, apiKey: 'sk-test', proxyMode: 'direct', customProxyUrl: '' },
+  });
+  const service = createEpisodesService(db, settings, { launchWorker: createInProcessWorkerLauncher() });
+  const { workId, episodeId } = await service.createSingle({
+    work: { speechEngine: 'ark', title: '导演回放', defaultMode: mode },
+    mode,
+    manuscriptText,
+  });
+  const request = { workId, episodeId, operationId: randomUUID() };
+  const prepare = (resumeAttempt) => service.prepare({ ...request, resumeAttempt }, () => {});
+  return { db, service, workId, episodeId, requests, prepare };
+}
+
+it('火山整集授权绑定账号，响应缺失时不得继续派发或自动重录', async (t) => {
+  const { MockAgent } = require('undici');
+  const { createEpisodeProductionService } = require('../../dist/modules/production/service.js');
+  const { listPersonalVoices } = require('../../dist/modules/voices/index.js');
+  const { bindWorkCharacterVoice } = require('../../dist/modules/characters/index.js');
+  const { db, service, workId, episodeId, prepare } = await setupPerformance(t, '甲：听见了吗？\n乙：听见了。', () => ({
+    voices: { 甲: '老年，轻声', 乙: '青年，低声' },
+    scenes: [{ opening: '门后传来敲门声', sound: '低沉的敲门声', beats: [
+      [1, '甲', '轻声问话'], [2, '乙', '压低声音回应', { replyTo: 1 }]
+    ], ending: '脚步声远去' }]
+  }), 'script');
+  assert.equal((await prepare()).state, 'succeeded');
+  const settings = new SettingsService(db, plainCodec);
+  const save = (apiKey) => settings.apply({ type: 'saveArk', draft: { proxyMode: 'direct', customProxyUrl: '', apiKey } });
+  await save('test-ark-local-only');
+  const { presets } = await listPersonalVoices(db);
+  for (const [i,c] of db.prepare('SELECT id FROM characters WHERE work_id=?').all(workId).entries()) {
+    bindWorkCharacterVoice(db, { workId, characterId:c.id, voiceId:presets[i].id });
+  }
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  t.after(() => agent.close());
+  let sends=0;
+  agent.get('https://ark.cn-beijing.volces.com').intercept({method:'POST',path:'/api/v3/contents/generations'})
+    .reply(()=>{sends++;return {statusCode:200,data:{id:'unknown-ark-receipt'}}}).persist();
+  const manager = createEpisodeProductionService(db,settings,{codec:plainCodec,arkDispatcher:agent,readDetail:(...args)=>service.get(...args)});
+  t.after(()=>manager.dispose());
+  const detail=await service.get(workId,episodeId);
+  const plan=()=>manager.planProductionJob({workId,episodeId,baseScriptRev:detail.episode.scriptRev,scope:'episode'});
+  const confirm=(jobId,approveCost=true)=>manager.confirmProductionJob({workId,episodeId,jobId,approveCost,consentToUpload:true});
+  const initial=await plan();
+  assert.ok(initial.ok,initial.message);
+  assert.ok(initial.estimatedMicros>0);
+  assert.equal((await confirm(initial.jobId,false)).code,'CONSENT_REQUIRED');
+  await save('test-ark-different-account');
+  assert.equal((await confirm(initial.jobId)).ok,false);
+  assert.equal(sends,0);
+  const current=await plan();
+  assert.ok(current.ok,current.message);
+  assert.ok((await confirm(current.jobId)).ok);
+  for(let i=0;i<200 && manager.getProductionJob(current.jobId).state!=='failed';i++) await new Promise(r=>setTimeout(r,10));
+  assert.equal(sends,1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM requests WHERE state='unknown'").get().n,1);
+  assert.equal((await plan()).ok,false);
+  assert.equal(sends,1);
+});
+
+it(
+  'P2/P3 冻结导演输出按正式入口完成两轮，复验 15 份火山请求',
+  {
+    skip: !process.env.FOLEY_P2_FIXTURE || !process.env.FOLEY_P2_SOURCE,
+  },
+  async (t) => {
+    const load = (dir) =>
+      JSON.parse(readFileSync(path.join(process.env.FOLEY_P2_FIXTURE, dir, 'director.json'), 'utf8'));
+    const first = load('segment-1/duel-01'),
+      rest = load('episode-01');
+    const text = readFileSync(process.env.FOLEY_P2_SOURCE, 'utf8');
+    const { opening, beats, ending } = JSON.parse(first.raw);
+    // 历史开场只标演法。按听审已核定的组次和描述顺序补声源，不从演法猜人名。
+    const names = ['旁白', '导航电子女声', '宋怀昭', '旁白', '小周', '旁白'];
+    const descriptions = opening.split(/[；。]/u);
+    const voices = Object.fromEntries([0, 2, 4, 1].map((n, i) => [names[n], descriptions[i + 1]]));
+    const start = { voices, scenes: [{ opening, beats: beats.map((b, i) => [b.ids, names[i], b.direction]), ending }] };
+    const tail = JSON.parse(rest.raw);
+    const { requests, prepare, service, workId, episodeId, db } = await setupPerformance(t, text, (ctx) =>
+      ctx.phase === 'opening' ? start : tail
+    );
+    const presetRoot = path.join(process.env.FOLEY_P2_FIXTURE, 'ark-preset-01');
+    const roster = [
+      ...readFileSync(path.join(presetRoot, '预置选角与导演稿.md'), 'utf8').matchAll(
+        /^(.+?) · (.+?) · (zh_\w+_bigtts)\s*$/gmu
+      ),
+    ];
+    assert.equal(roster.length, 7);
+    const settings = new SettingsService(db, plainCodec);
+    await settings.apply({
+      type: 'saveArk',
+      draft: { proxyMode: 'direct', customProxyUrl: '', apiKey: 'test-ark-local-only' },
+    });
+    const { listPersonalVoices } = require('../../dist/modules/voices/index.js');
+    const { bindWorkCharacterVoice } = require('../../dist/modules/characters/index.js');
+    const { presets } = await listPersonalVoices(db);
+    for (const [, name, , remote] of roster) {
+      const preset = presets.find((p) => p.speaker === remote);
+      assert.ok(preset, '内置音色目录缺少 ' + remote);
+      if (name !== '旁白')
+        db.prepare("INSERT INTO characters(work_id,id,name,role_type) VALUES (?,?,?,'supporting')").run(
+          workId,
+          randomUUID(),
+          name
+        );
+      const characterId = db.prepare('SELECT id FROM characters WHERE work_id=? AND name=?').get(workId, name).id;
+      bindWorkCharacterVoice(db, {workId,characterId,voiceId:preset.id});
+    }
+    const result = await prepare();
+    assert.equal(
+      result.state,
+      'succeeded',
+      JSON.stringify(result) + JSON.stringify(requests.map((x) => [x.phase, x.lines?.length]))
+    );
+    assert.deepEqual(
+      requests.map((x) => [x.phase, x.lines.length, x.maxVoices]),
+      [
+        ['opening', 9, 6],
+        ['continuation', 94, 6],
+      ]
+    );
+    assert.equal(requests[1].previous.opening, opening);
+    assert.equal(requests[1].previous.ending, ending);
+    assert.deepEqual(
+      requests[1].lines.map((l) => l[2]),
+      rest.input.lines.map((l) => l[2])
+    );
+    assert.ok(requests.every((x) => !x.localSoundLibrary && !x.manuscriptChunk));
+    const detail = await service.get(workId, episodeId);
+    assert.deepEqual(
+      detail.lines.slice(0, 9).map((l) => l.body),
+      first.input.lines.map((l) => l.text)
+    );
+    assert.deepEqual(
+      detail.lines.slice(9).map((l) => l.body),
+      rest.input.lines.map((l) => l[2].replace(/^“(.*)”$/u, '$1'))
+    );
+    assert.equal(detail.soundCues.length, 0);
+    assert.equal(detail.segments.length, 15);
+    const cast = new Map(
+      db
+        .prepare('SELECT id,name FROM characters WHERE work_id=?')
+        .all(workId)
+        .map((c) => [c.id, c.name])
+    );
+    const { planVocalScope } = require('../../dist/modules/production/vocal-planner.js');
+    const plan = await planVocalScope(db, settings, detail, { scope: 'episode' });
+    assert.ok(plan.ok, plan.message);
+    assert.equal(plan.engine, 'ark');
+    const sha = (s) => createHash('sha256').update(s).digest('hex');
+    const hashes = [];
+    const { MockAgent } = require('undici');
+    const { sendArkRecording } = require('../../dist/modules/production/ark.js');
+    const agent = new MockAgent();
+    agent.disableNetConnect();
+    t.after(() => agent.close());
+    const config = await settings.recordingConnection('ark');
+    for (const [i, job] of plan.plannedJobs.entries()) {
+      const part = i + 1;
+      for (const forceRerecord of [false, true]) {
+        const trial = await planVocalScope(db, settings, detail, {
+          scope: 'trial',
+          segmentId: job.segmentId,
+          forceRerecord,
+        });
+        assert.ok(trial.ok, trial.message);
+        assert.deepEqual(trial.plannedJobs, [job]);
+        assert.equal(trial.estimatedMicros, job.estimatedMicros);
+      }
+      const expected = JSON.parse(
+        readFileSync(path.join(presetRoot, 'part-' + String(part).padStart(2, '0'), 'input.json'), 'utf8')
+      );
+      let body;
+      agent
+        .get('https://ark.cn-beijing.volces.com')
+        .intercept({ method: 'POST', path: '/api/v3/contents/generations' })
+        .reply((opts) => {
+          body = JSON.parse(opts.body);
+          return { statusCode: 403, data: { error: { code: 'OfflineFixture' } } };
+        });
+      const intercepted = await sendArkRecording(config, job, async () => {}, new AbortController().signal, agent);
+      assert.equal(intercepted.code, 'OfflineFixture');
+      assert.deepEqual(body, job.request);
+      assert.equal(body.model, 'doubao-seed-audio-1-5-261128');
+      assert.equal(body.output_format, 'wav');
+      assert.deepEqual(body.audio_config, { sample_rate: 48000 });
+      assert.deepEqual(
+        body.content.slice(1),
+        expected.speakers.map((s) => ({
+          type: 'audio_url',
+          audio_url: { url: 'speaker://' + s },
+          role: 'reference_audio',
+        })),
+        '第 ' + part + ' 段音色'
+      );
+      const prompt = body.content[0].text;
+      const chars = [...prompt];
+      const mismatch = [...expected.prompt].findIndex((v, j) => v !== chars[j]);
+      assert.ok(prompt === expected.prompt, '第 ' + part + ' 段文本，首次差异位置 ' + mismatch);
+      const digest = sha(JSON.stringify(body));
+      assert.equal(digest, expected.digest, '第 ' + part + ' 段请求');
+      hashes.push(digest);
+    }
+    assert.equal(sha(hashes.join('\n')), '7a45f14aa03c00d62ccb80d3fe8fe78e673501eadfbc60e66142a69322c1ff0c');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM requests').get().n, 0);
+    const {createEpisodeProductionService}=require('../../dist/modules/production/service.js');
+    const manager=createEpisodeProductionService(db,settings,{codec:plainCodec,arkDispatcher:agent,readDetail:(...args)=>service.get(...args)});
+    t.after(()=>manager.dispose());
+    const base={workId,episodeId,baseScriptRev:detail.episode.scriptRev};
+    const args={...base,scope:'episode'};
+    const trialArgs={...base,scope:'trial',segmentId:plan.plannedJobs[0].segmentId};
+    const confirm=(jobId,approveCost=true)=>manager.confirmProductionJob({workId,episodeId,jobId,approveCost,consentToUpload:true});
+    const settle=async(jobId)=>{
+      for(let i=0;i<3000;i++){
+        const {state,message}=manager.getProductionJob(jobId);
+        if(['failed','scope_changed','stopped','succeeded'].includes(state))return {state,message};
+        await new Promise(r=>setTimeout(r,20));
+      }
+      assert.fail('超时');
+    };
+    let posts=0;
+    const trial=await manager.planProductionJob(trialArgs);
+    assert.ok(trial.ok,trial.message);
+    assert.equal(trial.estimatedMicros,plan.plannedJobs[0].estimatedMicros);
+    assert.equal((await confirm(trial.jobId,false)).code,'CONSENT_REQUIRED');
+    assert.equal(posts,0);
+    for(const [i,job] of plan.plannedJobs.entries()){
+       const dir=path.join(presetRoot,'part-'+String(i+1).padStart(2,'0'));
+       const usage=JSON.parse(readFileSync(path.join(dir,'ark.json'),'utf8')).usage;
+       const pathName='/offline-'+i;
+       agent.get('https://ark.cn-beijing.volces.com').intercept({method:'POST',path:'/api/v3/contents/generations',body:JSON.stringify(job.request)})
+       .reply(()=>{posts++;return {statusCode:200,data:{id:'fixture-'+i,usage,content:{audios:[{url:'https://audio.volces.com'+pathName}]}}}});
+       const source=agent.get('https://audio.volces.com');
+       if(i===0)source.intercept({method:'GET',path:pathName}).reply(503,'busy');
+       source.intercept({method:'GET',path:pathName}).reply(200,()=>readFileSync(path.join(dir,'ark.wav')));
+    }
+    const confirmed=await confirm(trial.jobId);
+    assert.ok(confirmed.ok,confirmed.message);
+    const firstResult=await settle(trial.jobId);
+    assert.equal(firstResult.state,'failed',firstResult.message);
+    assert.equal(posts,1,firstResult.message);
+    assert.equal((await manager.planProductionJob(args)).code,'IN_FLIGHT');
+    const receipt=db.prepare('SELECT id,state,remote_receipt FROM requests').get();
+    assert.equal(receipt.state,'received');
+    const recovered=await manager.recover({workId,episodeId,requestId:receipt.id,action:'download'});
+    assert.equal(recovered.segments[0].recording,null);
+    assert.equal(recovered.segments[0].candidate.requestId,receipt.id);
+    assert.equal((await manager.planProductionJob(args)).ok,false);
+    const adopt={...base,requestId:receipt.id,action:'adopt'};
+    await assert.rejects(manager.recover({...adopt,baseScriptRev:999}));
+    await manager.recover(adopt);
+    await assert.rejects(manager.recover(adopt));
+    assert.equal(posts,1);
+    const episode=await manager.planProductionJob(args);
+    assert.ok(episode.ok,episode.message);
+    assert.equal(episode.episode.reuseSegments.length,1);
+    assert.equal(episode.episode.recordSegments.length,14);
+    const started=await confirm(episode.jobId);
+    assert.ok(started.ok,started.message);
+    const end=await settle(episode.jobId);
+    assert.equal(end.state,'succeeded',end.message);
+    assert.equal(posts,15);
+    assert.equal(db.prepare("SELECT sum(json_extract(usage_json,'$.duration_ms')) AS ms FROM requests").get().ms,925160);
+    const totals = db.prepare("SELECT sum(json_extract(usage_json,'$.rated_micros')) AS micros,count(actual_micros) AS paid FROM requests").get();
+    assert.equal((totals.micros/1000000).toFixed(2),'15.42');
+    assert.equal(totals.paid,0);
+    const allReuse=await manager.planProductionJob(args);
+    assert.equal(allReuse.mode,'remix_only',allReuse.message);
+    assert.equal(allReuse.estimatedMicros,0);
+    const exportDir=mkdtempSync(path.join(tmpdir(),'foley-frames-'));
+    t.after(()=>rmSync(exportDir,{recursive:true,force:true}));
+    await service.exportMix({workId,episodeId,operationId:crypto.randomUUID(),mixRev:1,format:'wav',loudnessLufs:null,withLrc:true,destinationDir:exportDir,baseName:'frames'});
+    const wav=readFileSync(path.join(exportDir,'frames.wav'));
+    assert.equal((wav.length-44)/4,43662527);
+    assert.equal(sha(wav.subarray(44)),'ecbe211753949364382b82d0863cb778cd14cb3d170903e81d21c8d5e07e46fd');
+    // 已完成剧集返录时，未采用或放弃均应保留原选段。采用后仅需本地重建。
+    await manager.cancelProductionJob({workId, episodeId,jobId:allReuse.jobId});
+    for(const action of ['discard','adopt']){
+      const trialAgain=await manager.planProductionJob({...trialArgs,forceRerecord:true});
+      assert.ok(trialAgain.ok,trialAgain.message);
+      agent.get('https://ark.cn-beijing.volces.com').intercept({method:'POST',path:'/api/v3/contents/generations'})
+        .reply(200,{id:'retake-'+action,usage:{duration_ms:64000},content:{audios:[{url:'https://audio.volces.com/new-'+action}]}});
+      agent.get('https://audio.volces.com').intercept({method:'GET',path:'/new-'+action})
+        .reply(200,()=>readFileSync(path.join(presetRoot,'part-01','ark.wav')));
+      assert.ok((await confirm(trialAgain.jobId)).ok);
+      const outcome=await settle(trialAgain.jobId);
+      assert.equal(outcome.state,'succeeded',outcome.message);
+      const pending=await service.get(workId,episodeId);
+      assert.equal(pending.episode.status,'ready');
+      assert.equal(pending.segments[0].recording.requestId,receipt.id);
+      const requestId=pending.segments[0].candidate.requestId;
+      const reviewed=await manager.recover({...base,action,requestId});
+      assert.equal(reviewed.segments[0].recording.requestId,action==='adopt'?requestId:receipt.id);
+      assert.equal(reviewed.episode.status,action==='adopt'?'changed':'ready');
+      assert.equal(reviewed.canRemixOnly,action==='adopt');
+      assert.equal(reviewed.work.episodes[0].status,reviewed.episode.status);
+    }
+    const actual = detail.scenes.map((s) => detail.context.performance[s.id]);
+    assert.deepEqual(
+      actual.map((s) => s.voices.length),
+      [4, 3, 3, 3, 2, 1, 1, 2, 3, 3, 4, 3, 3, 4, 4]
+    );
+    const expected = [...start.scenes, ...tail.scenes];
+    assert.deepEqual(
+      detail.scenes.map((s) => s.direction),
+      expected.map((s) => s.opening)
+    );
+    assert.deepEqual(
+      actual.map((s) => s.ending),
+      expected.map((s) => s.ending)
+    );
+    assert.deepEqual(
+      actual.flatMap((s) => s.beats.flatMap((b) => b.lineIds)),
+      detail.lines.map((l) => l.id)
+    );
+    assert.deepEqual(
+      actual.map((s) => s.beats.map((b) => b.sourceIds)),
+      expected.map((s) => s.beats.map(([id]) => [id].flat()))
+    );
+    assert.deepEqual(
+      detail.lines.map((l) => [cast.get(l.characterId), l.direction]),
+      expected.flatMap((s) => s.beats.flatMap(([id, name, d]) => [id].flat().map(() => [name, d])))
+    );
+  }
+);
+
+it('P2 署名和舞台说明正确分流，手调随段声音、复制切换引擎、撤销均保留声源与接话', async (t) => {
+  const text = '音效：屋外响雷。\n甲（低声）：你听见了吗？\n（脚步停住）\n乙：我（轻声）听见了。\n配乐：慢慢退下。';
+  const reply = {
+    voices: { 甲: '年长，沙哑', 乙: '年轻，气息短' },
+    scenes: [
+      {
+        opening: '两人在门后屏息，雨声由远及近',
+        sound: '闷雷在开口前响起，脚步停下后撤掉垫乐',
+        beats: [
+          [1, '甲', '隔着门低声问，尾字抬起'],
+          [2, '乙', '听完压低声音，凑近耳边答', { replyTo: 1 }],
+        ],
+        ending: '留脚步声的尾响',
+      },
+    ],
+  };
+  const { service, workId, episodeId, requests, prepare, db } = await setupPerformance(t, text, () => reply, 'script');
+  const result = await prepare();
+  assert.equal(result.state, 'succeeded', JSON.stringify(result));
+  assert.equal(requests.length, 1);
+  assert.deepEqual(
+    requests[0].stageNotes.map((n) => n.after),
+    [0, 1, 2]
+  );
+  const detail = await service.get(workId, episodeId);
+  assert.deepEqual(
+    detail.lines.map((l) => l.body),
+    ['你听见了吗？', '我听见了。']
+  );
+  assert.equal(detail.lines[1].triggers[0].targetLineId, detail.lines[0].id);
+  assert.equal(detail.segments[0].sceneSound, reply.scenes[0].sound);
+  const edited = await service.updateSegmentSound({
+    workId,
+    episodeId,
+    baseScriptRev: detail.episode.scriptRev,
+    segmentId: detail.segments[0].id,
+    sceneSound: '雷声再远一点',
+  });
+  assert.deepEqual(edited.detail.context.performance, detail.context.performance);
+  const copy = await createWorksService(db).configureEngine({ workId, action: 'copy', engine: 'qwen' });
+  const copied = await service.get(copy.id, episodeId);
+  assert.deepEqual(copied.context.performance, detail.context.performance);
+  assert.equal(copied.segments[0].sceneSound, '雷声再远一点');
+  const undone = await service.directorUndo({
+    workId,
+    episodeId,
+    currentScriptRev: edited.detail.episode.scriptRev,
+    targetScriptRev: edited.previousScriptRev,
+  });
+  assert.deepEqual(undone.context.performance, detail.context.performance);
+  assert.equal(undone.segments[0].sceneSound, reply.scenes[0].sound);
+  assert.equal(copied.soundCues.length, 0);
+});
+
+it('P2 余稿中断只重发余稿，衔接已验收的开场，重复台词按独立偏移定位', async (t) => {
+  const text = Array(12).fill('她推开窗，远处小巷里的脚步声越来越近，直到路灯下才停下来。').join('\n');
+  const { service, workId, episodeId, requests, prepare } = await setupPerformance(t, text, (ctx, n) =>
+    n === 2
+      ? { status: 429 }
+      : {
+          voices: { 旁白: '温和低声' },
+          scenes: [
+            {
+              opening: '从窗边切入',
+              beats: ctx.lines.map(([id]) => [id, '旁白', '在停下时收住气息，稍等半拍']),
+              ending: '脚步停住',
+            },
+          ],
+        }
+  );
+  const first = await prepare();
+  assert.equal(first.reason, 'LIMIT', JSON.stringify(first));
+  const done = await prepare(first.attempt);
+  assert.equal(done.state, 'succeeded', JSON.stringify(done));
+  assert.deepEqual(
+    requests.map((x) => x.phase),
+    ['opening', 'continuation', 'continuation']
+  );
+  assert.deepEqual(requests[1], requests[2]);
+  const d = await service.get(workId, episodeId);
+  assert.equal(new Set(d.lines.map((l) => l.sources[0].startOffset)).size, 12);
+  for (const l of d.lines) assert.equal(text.slice(l.sources[0].startOffset, l.sources[0].endOffset), l.body);
+});
+
+it('P2 DeepSeek 均衡规划按预算预分段，开场高续段低，旧断点续做只处理未验收的尾稿', async (t) => {
+  const db = setupDb(t).open();
+  const sent = [];
+  const baseUrl = await setupMockLlmServer(t, (body) => {
+    const ctx = JSON.parse(body.messages.at(-1).content);
+    sent.push({ body, ctx });
+    if (sent.length === 3) return '{"voices":{"旁白":"沉稳"},"scenes":[';
+    const plan = {
+      voices: { 旁白: '沉稳近讲' },
+      scenes: [{
+        opening: '窗边远处传来脚步声',
+        beats: ctx.lines.map(([id]) => [id, '旁白', '在脚步停下时收住气息']),
+        ending: '朝门口看去',
+      }],
+    };
+    return JSON.stringify(plan).replace(/}$/, ',}');
+  });
+  const connection = { id: 'ds', configured: true, provider: 'deepseek', model: 'deepseek-flash',
+    effort: 'high', apiKey: 'fake-key', proxyUrl: null, baseUrl };
+  const service = createEpisodesService(db, {chatConnection: async () => connection},
+    { launchWorker: createInProcessWorkerLauncher() });
+  const rows = Array.from({length: 95}, (_, i) => '第' + i + '天，她推开窗，远处小巷里的脚步声越来越近，直到路灯下才停下来。');
+  const manuscriptText = rows.join('\n');
+  const {workId,episodeId} = await service.createSingle({
+    work:{speechEngine:'ark',title:'静夜',defaultMode:'faithful'},mode:'faithful',manuscriptText,
+  });
+  const input = {workId,episodeId,operationId:randomUUID()};
+  const paused = await service.prepare(input, () => {});
+  assert.equal(paused.reason,'INVALID_OUTPUT',JSON.stringify(paused));
+  assert.equal(paused.completedChunks,2);
+  assert.ok(paused.totalChunks >= 4);
+  assert.equal(sent.length,3);
+  const draft = JSON.parse(db.prepare('SELECT pending_json FROM episode_drafts WHERE episode_id=?').get(episodeId).pending_json);
+  const start = draft.ranges[2][0];
+  draft.ranges.splice(2, draft.ranges.length - 2, [start, manuscriptText.length - 35], [manuscriptText.length - 35, manuscriptText.length]);
+  draft.totalChunks = draft.ranges.length;
+  db.prepare('UPDATE episode_drafts SET pending_json=? WHERE episode_id=?').run(JSON.stringify(draft), episodeId);
+  const done = await service.prepare({...input,resumeAttempt:paused.attempt}, () => {});
+  assert.equal(done.state,'succeeded',JSON.stringify(done));
+  for (const { body, ctx } of sent) {
+    assert.deepEqual(body.response_format,{type:'json_object'});
+    assert.equal(body.reasoning_effort, ctx.phase === 'opening' ? 'high' : 'low');
+    assert.equal(connection.effort, 'high');
+    assert.ok(ctx.lines.length <= 35);
+    assert.ok(ctx.lines.reduce((n,line)=>n+line[1],0) <= 1100);
+  }
+  assert.equal(sent.filter(s=>s.ctx.phase==='opening').length,1);
+  const steps = db.prepare("SELECT context_meta_json FROM ai_steps WHERE kind='model' ORDER BY step_no").all();
+  assert.deepEqual(steps.map(s=>JSON.parse(s.context_meta_json).effort),sent.map(s=>s.body.reasoning_effort));
+  assert.deepEqual(sent.filter((_,i)=>i!==2).flatMap(s=>s.ctx.lines.map(l=>l[2])),rows);
+  assert.deepEqual((await service.get(workId,episodeId)).lines.map(l=>l.body),rows);
+  assert.ok(db.prepare("SELECT json_extract(context_meta_json,'$.usage.firstTextMs') AS ms FROM ai_steps WHERE kind='model'").all()
+    .every(row=>typeof row.ms==='number'));
+});
+
+it('P2 修复尾逗号不改字符串内标点，不拼接截断回复', () => {
+  const { extractJsonObject } = require('../../dist/agent/prompts/index.js');
+  const text = '{"x":["保留,]与,}及\\"引号",],}';
+  assert.throws(() => extractJsonObject(text));
+  assert.deepEqual(extractJsonObject(text,true), {x:['保留,]与,}及"引号']});
+  const malformed = '{"beats"：[[1，"甲","停一拍，压低：\n再开口"] [2,"乙","轻声接话"，]，]}';
+  assert.deepEqual(extractJsonObject(malformed, true), {
+    beats: [[1, '甲', '停一拍，压低：\n再开口'], [2, '乙', '轻声接话']],
+  });
+  assert.throws(() => extractJsonObject(malformed));
+  assert.throws(() => extractJsonObject('{"x":[{"id":1},',true));
+  assert.throws(() => extractJsonObject('{"beats":[[1,"甲","未闭合]]}', true));
+});
+
+it('P2 剧本模式续做混合原稿，保留动作和引语的独立出处，只锁定真实署名', async (t) => {
+  const first = Array(14).fill('雨里的脚步声停在门外，屋里的人谁也没有说话。').join('\r\n');
+  const action = '穿灰衣的老人皱了皱眉：';
+  const quote = '“你认得我？”';
+  const text = [first, action + quote, '林夏（小声）：认得。', '老人问：「那我是谁？」'].join('\r\n');
+  const { service, workId, episodeId, requests, prepare } = await setupPerformance(
+    t,
+    text,
+    (ctx, n) => {
+      if (n === 2) return { status: 429 };
+      return {
+        voices: { 旁白: '低声克制', 老人: '沙哑迟缓', 林夏: '年轻女声' },
+        scenes: [
+          {
+            opening: '门外的雨声渐轻',
+            beats: ctx.lines.map(([id, , source, signed]) => [
+              id,
+              signed ?? (/^[“「]/u.test(source) ? '老人' : '旁白'),
+              '压低声音，停半拍后缓缓收尾',
+            ]),
+            ending: '只留下雨声',
+          },
+        ],
+      };
+    },
+    'script'
+  );
+  const paused = await prepare();
+  assert.equal(paused.reason, 'LIMIT', JSON.stringify(paused));
+  const done = await prepare(paused.attempt);
+  assert.equal(done.state, 'succeeded', JSON.stringify(done));
+  assert.deepEqual(
+    requests.map((r) => r.phase),
+    ['opening', 'continuation', 'continuation']
+  );
+  assert.deepEqual(requests[1], requests[2]);
+  assert.deepEqual(
+    requests[2].lines.slice(-5).map((r) => r.slice(2)),
+    [[action], [quote], ['林夏（小声）：认得。', '林夏'], ['老人问：'], ['「那我是谁？」']]
+  );
+  const { lines } = await service.get(workId, episodeId);
+  assert.deepEqual(
+    lines.slice(-5).map((l) => l.body),
+    [action, '你认得我？', '认得。', '老人问：', '那我是谁？']
+  );
+  for (const [i, l] of lines.slice(-5).entries()) {
+    const { startOffset, endOffset } = l.sources[0];
+    assert.equal(text.slice(startOffset, endOffset), requests[2].lines.at(i - 5)[2]);
+  }
+});
+
+it('P2 动作引语不走署名短协议，已知角色和明确的剧本署名仍校验', () => {
+  const { scriptIndex, detectManuscriptKind } = require('../../dist/modules/director/prepare-helpers.js');
+  const text = '他皱眉："等等。"\n老船长低声道：『别出声。』';
+  assert.equal(scriptIndex(text), null);
+  assert.equal(detectManuscriptKind(text), 'prose');
+  const plan = createPerformancePlan(performanceChunks(text, 12)[0], 'script', 6);
+  assert.deepEqual(
+    plan.rows.map((r) => r.text),
+    ['他皱眉：', '"等等。"', '老船长低声道：', '『别出声。』']
+  );
+  assert.equal(plan.rows[1].body, '等等。');
+  const cast = new Set(['北方守夜人']);
+  const signed = '北方守夜人：“等我。”\n林夏：好。';
+  assert.equal(scriptIndex(signed, cast).size, 2);
+  const p = createPerformancePlan(performanceChunks(signed, 0)[0], 'script', 6, cast);
+  assert.deepEqual(
+    p.rows.map((r) => r.speaker),
+    ['北方守夜人', '林夏']
+  );
+  assert.throws(
+    () =>
+      p.parse({
+        voices: { 林夏: '年轻女声' },
+        scenes: [{ opening: '风声里', beats: [[1, '林夏', '压低声音等对方回应']], ending: '静下来' }],
+      }),
+    /原句1的说话人与剧本署名不符/
+  );
+});
+
+it('P2 插入旁白后的同人续说和跨场引用不阻断发布，真正的接话保留，不猜对象也不重发', async (t) => {
+  const text = '她按住门把手。\n“别走。”\n她顿了一下，\n“你听见了吗？”\n“听见了。”\n“快走。”';
+  const direction = '接住前一句的气息，尾音压低';
+  const beats = [
+    [1, '旁白', '靠近门边，放慢半拍'],
+    [2, '林夏', '轻声喊住对方'],
+    [3, '旁白', '短促插入，不打断节奏'],
+    [4, '林夏', direction, { replyTo: 2 }],
+    [5, '阿远', '听到问话，贴近耳边回答', { replyTo: 4 }],
+  ];
+  const { service, workId, episodeId, requests, prepare } = await setupPerformance(t, text, () => ({
+    voices: { 旁白: '低声近讲', 林夏: '气息微颤', 阿远: '沙哑轻声' },
+    scenes: [
+      { opening: '门外传来脚步', beats, ending: '脚步忽然停了' },
+      { opening: '门锁转动', beats: [[6, '林夏', '突然加快语速', { replyTo: 5 }]], ending: '脚步远去' },
+    ],
+  }), 'script');
+  const done = await prepare();
+  assert.equal(done.state, 'succeeded', JSON.stringify(done));
+  assert.equal(requests.length, 1);
+  const { lines } = await service.get(workId, episodeId);
+  assert.deepEqual(lines.map((l) => l.body), ['她按住门把手。', '别走。', '她顿了一下，', '你听见了吗？', '听见了。', '快走。']);
+  assert.equal(lines[3].direction, direction);
+  assert.equal(lines[3].characterId, lines[1].characterId);
+  assert.deepEqual(lines.map((l) => l.triggers.map((tr) => tr.targetLineId)), [[], [], [], [], [lines[3].id], []]);
+  assert.match(await service.readDirectorReport({ workId, episodeId }), /已忽略 2 条无效接话标注/u);
+});
+
+it('P2 逐项验证原句、设备、改编、接话与两家声源容量，未闭合的流式组不显示', () => {
+  const [chunk] = performanceChunks('车里的导航提示：“已经偏航。”\n“知道了。”\n他按下静音键。', 10);
+  const p = createPerformancePlan(chunk, 'faithful', 6);
+  const d = '收住尾音，给下句留半拍';
+  const beats = [
+    [1, '旁白', d],
+    [2, '导航', d],
+    [3, '甲', d],
+    [4, '乙', d],
+  ];
+  const reply = (b) => ({
+    voices: { 旁白: '男声', 导航: '电子女声', 甲: '沉稳', 乙: '轻柔' },
+    scenes: [{ opening: '从驾驶位切入', beats: b, ending: '静音' }],
+  });
+  assert.equal(p.parse(reply(beats)).complete, true);
+  assert.equal(p.parse(reply(beats.slice(0, -1))).complete, false);
+  for (const bad of [
+    [1, '导航', d],
+    [3, '导航', d],
+    [2, '旁白', d],
+    [2, '未知', d],
+    [2, '导航', d, { body: '新增' }],
+  ])
+    assert.throws(() => p.parse(reply([beats[0], bad, ...beats.slice(2)])));
+  for (const replyTo of [1, 3, 4, 99, 0, 'L2', '未知']) {
+    const result = p.parse(reply([beats[0], beats[1], [3, '旁白', d, { replyTo }], beats[3]]));
+    assert.equal(result.complete, true);
+    assert.equal(result.ignoredReplies, 1);
+    assert.equal(result.parsed.lines[2].trigger, null);
+  }
+  assert.throws(() => createPerformancePlan(chunk, 'faithful', 3).parse(reply(beats)), /上限/);
+  assert.throws(
+    () => createPerformancePlan(performanceChunks('甲：这是我的话。', 0)[0], 'script', 6).parse(reply([beats[0]])),
+    /署名/
+  );
+  const preview = performancePreview(p.rows);
+  assert.equal(preview('{"beats":[[1,"旁白","慢一点"'), undefined);
+  assert.equal(preview('], [2,"导航","轻轻落下"]]}').count, 2);
+});
+
+it('P2 消除相邻的相同表演项，拒绝冲突、乱序或缺句，重复原文仍逐一保留', () => {
+  const text = '屋里很静。\n屋里很静。\n门外有人。';
+  const plan = createPerformancePlan(performanceChunks(text, 0)[0], 'script', 6);
+  const act = (id) => [id, '旁白', '放轻声音，停半拍'];
+  const parse = (beats) => plan.parse({
+    voices: { 旁白: '低沉近讲', 林夏: '带气声' },
+    scenes: [{ opening: '听见门响', beats, ending: '收住尾音' }],
+  });
+  const regular = parse([act(1), act([2, 3])]);
+  assert.deepEqual(parse([act(1), act(1), act([2, 2, 3])]), regular);
+  assert.equal(regular.anchors.length, 3);
+  assert.notEqual(regular.anchors[0].startOffset, regular.anchors[1].startOffset);
+  assert.equal(parse([act(1), act(1), act(2)]).complete, false);
+  assert.throws(() => parse([act([1, 2, 1, 3])]), /编号不连续/);
+  assert.throws(() => parse([act(1), [1, '林夏', '放轻声音，停半拍'], act([2, 3])]), /编号不连续/);
+  assert.throws(() => parse([act(1), [1, '旁白', '提高声音追问'], act([2, 3])]), /编号不连续/);
+});
+
+it('P2 只兼容无歧义格式差异，保留正文和演法并继续拒绝厂商标记和非法编号', () => {
+  const text = '导航提示：“到站了。”\n“在哪儿？”';
+  const p = createPerformancePlan(performanceChunks(text, 0)[0], 'adapt', 6);
+  const reply = {
+    voices: { 旁白: '贴耳', 导航: '清冷女声', 乘客: '年轻女声' },
+    scenes: [{ opening: '车内', sound: null, ending: '停一拍', beats: [
+      ['1', '旁白', '压低声，向导航让出位置', null],
+      [['2'], '导航', '保持平直，“到站”略重', { replyTo: null, body: null }],
+      [3, '乘客', '轻声反问', { replyTo: '2', body: '“在哪儿？”' }],
+    ] }],
+    directorIntro: null,
+  };
+  const { parsed, complete } = p.parse(reply);
+  assert.equal(complete, true);
+  assert.equal(parsed.lines[1].direction, '保持平直，‘到站’略重');
+  assert.equal(parsed.lines[2].body, '“在哪儿？”');
+  assert.equal(parsed.lines[2].trigger.targetLineId, 'L2');
+  for (const bad of [['1-2','旁白','平稳压低'], [1,'旁白','@音频1 代读'], [1,'旁白','轻声说：“现在马上走！”']]) {
+    const changed = structuredClone(reply);
+    changed.scenes[0].beats[0] = bad;
+    assert.throws(() => p.parse(changed));
+  }
+});
+
+it('P2 结构失败显示具体场次和原句，恢复时保留诊断，只有主动重试才重新规划', async (t) => {
+  const { service, workId, episodeId, prepare, requests, db } = await setupPerformance(t, '灯灭了。\n窗外传来脚步。', (_, i) => ({
+    voices: { 旁白: '轻声' },
+    scenes: [{ opening: '室内', beats: [[1, '旁白', '停半拍再开口'], [2, i === 1 ? '不应出现在诊断里的名字' : '旁白', '稍稍放慢，听外面的声音']], ending: '留白' }],
+  }));
+  const failed = await prepare();
+  assert.equal(failed.state, 'paused');
+  assert.equal(failed.reason, 'INVALID_OUTPUT');
+  assert.match(failed.message, /第1段.*第1场原句2.*声源表/);
+  const detail = await service.get(workId, episodeId);
+  assert.equal(detail.pendingPrepareRun.message, failed.message);
+  assert.equal(detail.pendingPrepareRun.completedChunks, 0);
+  assert.equal(requests.length, 1);
+  const meta = db.prepare("SELECT context_meta_json FROM ai_steps WHERE error_code='INVALID_OUTPUT'").get();
+  assert.doesNotMatch(meta.context_meta_json, /不应出现在诊断里的名字|灯灭了|停半拍再开口/);
+  assert.equal((await prepare(failed.attempt)).state, 'succeeded');
+  assert.equal(requests.length, 2);
+});
+
+it('P2 规划中禁止更换引擎，档案变更后旧断点失效且不重发', async (t) => {
+  const text = Array(10).fill('窗外有动静，走廊的灯闪烁起来，门后的人半天不作声，也没有离开。').join('\n');
+  let signal;
+  const gate = new Promise((resolve) => {
+    signal = resolve;
+  });
+  let release;
+  const ready = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { db, requests, prepare, workId } = await setupPerformance(t, text, async (ctx, i) => {
+    if (i === 2) return { status: 429 };
+    signal();
+    await ready;
+    return {
+      voices: { 旁白: '轻柔' },
+      scenes: [
+        {
+          opening: '贴在门后',
+          beats: ctx.lines.map(([n]) => [n, '旁白', '听着动静，后半句擦着气息放慢']),
+          ending: '静下来',
+        },
+      ],
+    };
+  });
+  const pending = prepare();
+  await gate;
+  try {
+    await assert.rejects(
+      createWorksService(db).configureEngine({ workId, action: 'change', engine: 'qwen', from: 'ark', bindings: [] }),
+      /请先完成/
+    );
+  } finally {
+    release();
+  }
+  const first = await pending;
+  assert.equal(first.reason, 'LIMIT');
+  db.prepare("UPDATE works SET book_rev=book_rev+1,outline_md='已确认的事实' WHERE id=?").run(workId);
+  const result = await prepare(first.attempt);
+  assert.equal(result.reason, 'STALE');
+  assert.equal(requests.length, 2);
+  assert.equal(db.prepare("SELECT state FROM ai_runs WHERE work_id=? AND kind='prepare'").get(workId).state, 'stale');
 });

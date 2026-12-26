@@ -115,65 +115,24 @@ if (!process.versions.electron) {
           const userText = [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? '';
           const ctx = JSON.parse(userText);
 
-          if (ctx.manuscriptChunk) {
+          if (ctx.phase === 'opening') {
+            assert.equal(ctx.lines.length,5);
+            assert.equal(ctx.maxVoices,3);
             await sendSseJson(
               res,
               {
                 openingOutline: '# 《停摆的钟》故事档案\n- 门外敲响后林夏与周远对峙。',
                 directorIntro: '重点压低音量，把周远的心虚和林夏的步步紧逼拉开反差。',
-                scenes: [{ id: 's1', direction: '屋里静得发慌，对白紧贴着压低' }],
-                lines: [
-                  {
-                    id: 'L01',
-                    sceneId: 's1',
-                    speakerType: 'narrator',
-                    speakerName: '旁白',
-                    body: '门外响了两下。屋里的人忽然都不说话了。',
-                    sourceQuote: '门外响了两下。屋里的人忽然都不说话了。',
-                    direction: '声音放轻，说完“忽然”顿半拍',
-                  },
-                  {
-                    id: 'L02',
-                    sceneId: 's1',
-                    speakerType: 'character',
-                    speakerName: '林夏',
-                    body: '你不是说，他今晚不回来吗？',
-                    sourceQuote: '你不是说，他今晚不回来吗？',
-                    direction: '压低嗓音，紧盯着对方反问',
-                  },
-                  {
-                    id: 'L03',
-                    sceneId: 's1',
-                    speakerType: 'character',
-                    speakerName: '周远',
-                    body: '我……我说的是明晚。',
-                    sourceQuote: '我……我说的是明晚。',
-                    direction: '稍微顿了一下，低声辩解',
-                  },
-                  {
-                    id: 'L04',
-                    sceneId: 's1',
-                    speakerType: 'character',
-                    speakerName: '林夏',
-                    body: '那你躲什么？',
-                    sourceQuote: '那你躲什么？',
-                    direction: '不给喘息机会，短促追问',
-                  },
-                  {
-                    id: 'L05',
-                    sceneId: 's1',
-                    speakerType: 'character',
-                    speakerName: '周远',
-                    body: '我没躲，我在找拖鞋。',
-                    sourceQuote: '我没躲，我在找拖鞋。',
-                    direction: '强装镇定，语速偏快想岔开话题',
-                  },
+                voices: { 旁白: '近讲沉稳', 林夏: '年轻女声，清亮', 周远: '男声略沙哑' },
+                scenes: [
+                  { opening: '屋里静得发慌', beats: [[1,'旁白','声音放轻，说完忽然顿半拍']], ending: '停半拍' },
+                  { opening: '对白紧贴着压低', beats: [
+                    [2,'林夏','压低嗓音，紧盯着对方反问'],
+                    [3,'周远','稍微顿了一下，低声辩解',{replyTo:2}],
+                    [4,'林夏','不给喘息机会，短促追问',{replyTo:3}],
+                    [5,'周远','强装镇定，语速偏快想岔开话题',{replyTo:4}],
+                  ], ending: '留呼吸声' },
                 ],
-                segments: [
-                  { id: 'seg1', lineIds: ['L01'], reason: '开篇点题' },
-                  { id: 'seg2', lineIds: ['L02', 'L03', 'L04', 'L05'], reason: '双人紧张对白连录' },
-                ],
-                soundCues: [],
               },
               10
             );
@@ -330,7 +289,7 @@ if (!process.versions.electron) {
         });
 
         const works = createWorksService(db);
-        const work = await works.create({ title: '停摆的钟' });
+        const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
         // 此用例只测导演对话，在临时数据库中构造可用的参考授权。
         db.prepare("INSERT INTO assets(id,kind,relative_path,sha256) VALUES ('director-ref','audio','test/director.wav',lower(hex(randomblob(32))))").run();
         for (const voiceId of ['xunanchuan_v3.1','longanlingxin_v3.1']) {

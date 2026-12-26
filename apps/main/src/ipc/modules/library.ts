@@ -31,14 +31,6 @@ export const registerLibraryHandlers = (library: LibraryAPI): void => {
       return library.updateVoice(patch);
     }, '保存音色资料失败，请检查名称和风格后重试。')
   );
-  handleRendererRequest(IPC_CHANNELS.LIBRARY_IMPORT_ASSET, (_win, input: Parameters<LibraryAPI['importAsset']>[0]) =>
-    write(() => library.importAsset(input), '导入失败，请检查素材资料与工作目录。')
-  );
-  handleRendererRequest(IPC_CHANNELS.LIBRARY_REMOVE_ASSETS, (_win, ...args: Parameters<LibraryAPI['removeAssets']>) =>
-    write(() => library.removeAssets(...args), '素材移除失败，请刷新列表后重试。')
-  );
-  handleRendererRequest(IPC_CHANNELS.LIBRARY_PACK_STATUS, () => read(library.packStatus));
-  handleRendererRequest(IPC_CHANNELS.LIBRARY_AUDIO, (_win, id: string) => read(() => library.audio(id)));
   handleRendererRequest(IPC_CHANNELS.LIBRARY_VOICES, () => read(library.voices));
   handleRendererRequest(IPC_CHANNELS.LIBRARY_DELETE_VOICES, async (_win, ids: string[]) => {
     try {
@@ -47,7 +39,6 @@ export const registerLibraryHandlers = (library: LibraryAPI): void => {
       throw new Error('音色删除失败，请刷新音色列表后重试。');
     }
   });
-  handleRendererRequest(IPC_CHANNELS.LIBRARY_ASSETS, () => read(library.assets));
   handleRendererRequest(IPC_CHANNELS.LIBRARY_STATS, () => read(library.stats));
   handleRendererRequest(IPC_CHANNELS.LIBRARY_WORKS, () => read(library.works));
   handleRendererRequest(IPC_CHANNELS.LIBRARY_ACTIVITY, () => read(library.activity));

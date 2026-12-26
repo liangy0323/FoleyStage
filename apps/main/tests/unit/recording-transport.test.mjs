@@ -35,7 +35,7 @@ it('A2 人声等待响应头由总期限控制，试听、音效、音色设计�
     const stalled = req.url === '/stall';
     if (stream || stalled) res.write(' ');
     const interval = stream ? setInterval(() => res.write(' '), long ? 32_000 : 8) : null;
-    const delay = req.url === '/vocal' || stream ? 96_000 : 105_000;
+    const delay = req.url === '/vocal' || stream ? 197_000 : 105_000;
     const timer = setTimeout(() => res.end('{"ok":true}'), long ? delay : 30);
     res.once('close', () => {
       clearTimeout(timer);
@@ -45,7 +45,7 @@ it('A2 人声等待响应头由总期限控制，试听、音效、音色设计�
   let headers = 0;
   const recording = { purpose: 'recording', onHeaders: () => headers++ };
   const send = (scenario, action = 'SpeechSynthesizer', options = recording) =>
-    qwenTransport.post(config, action, { scenario }, AbortSignal.timeout(180_000), options);
+    qwenTransport.post(config, action, { scenario }, AbortSignal.timeout(600_000), options);
   const [vocal, other, design, stream, stall] = await Promise.allSettled([
     send('vocal'),
     send('other', 'SpeechSynthesizer', null),

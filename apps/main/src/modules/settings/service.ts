@@ -4,19 +4,24 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { MODEL_PRESETS, getThinkingCapability } from '@foleystage/shared';
 import type {
+  ArkSpeechDraft,
   ChatModelSettings,
   ModelProvider,
   ServiceProxy,
   SettingsSnapshot,
   SettingsChange,
   SpeechDraft,
+  SpeechEngine,
   ThinkingEffort,
 } from '@foleystage/shared';
-import type { ChatConnection, SecretCodec, SpeechConnection } from '@/types';
+import type { ChatConnection, RecordingConnection, SecretCodec, SpeechConnection } from '@/types';
 import { transaction } from '@/infrastructure/database';
+import { fetchArkSpeakers } from '../voices/ark-speakers';
 import { verifyWorkspace } from './maintenance';
 import { SettingsError, parseChange, workspaceId, httpAddress, resolveProxy, normalizeWorkRoot } from './validation';
 
+// 固定标识只用于一个加密的 AK/SK 对，绝不借用方舟合成密钥。
+const speakerSecretId = 'volcengine.list-speakers';
 const presetIds = Object.keys(MODEL_PRESETS) as ModelProvider[];
 const proxyMode = (mode: unknown): ServiceProxy['proxyMode'] =>
   mode === 'independent' ? 'custom' : mode === 'global' ? 'global' : 'direct';
@@ -59,6 +64,8 @@ export class SettingsService {
       const widen = typeof ddl === 'string' && !ddl.includes("'xhigh'");
       if (widen) db.exec('ALTER TABLE model_efforts RENAME TO model_efforts_s2');
       db.exec(schema);
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('ark_speaker_samples') WHERE name='avatar_url'").get())
+        db.exec('ALTER TABLE ark_speaker_samples ADD COLUMN avatar_url TEXT');
       if (widen)
         db.exec(`INSERT INTO model_efforts(model_id,model,effort)
         SELECT model_id,model,effort FROM model_efforts_s2;
@@ -70,11 +77,18 @@ export class SettingsService {
     return this.db.prepare('SELECT * FROM preferences WHERE id=1').get()! as Record<string, unknown>;
   }
 
+  private arkRef(): string | null {
+    const row = this.db.prepare('SELECT secret_ref FROM ark_speech_settings WHERE id=1').get();
+    return row ? String(row.secret_ref) : null;
+  }
+
   /**
    * 未保存的模板仅在内存展示，读取设置不会触发首次启用。
    */
   read(): SettingsSnapshot {
     const row = this.preferences();
+    const counts = this.db.prepare('SELECT count(*) total, count(sample_url) samples FROM ark_speaker_samples').get()!;
+    const ark = this.db.prepare('SELECT proxy_mode,proxy_address FROM ark_speech_settings WHERE id=1').get();
     const saved = this.db
       .prepare(
         `SELECT c.id,c.label,c.provider,c.preset_key,c.model,c.endpoint,c.proxy_mode,c.proxy_address,
@@ -109,6 +123,14 @@ export class SettingsService {
       ],
       activeModelId: row.default_chat as string | null,
       globalProxyUrl: String(row.global_proxy ?? 'http://127.0.0.1:7897'),
+      ark: {
+        hasKey: !!ark,
+        hasAccessKeys: !!this.db.prepare('SELECT 1 FROM settings_secrets WHERE id=?').get(speakerSecretId),
+        catalogCount: Number(counts.total),
+        sampleCount: Number(counts.samples),
+        proxyMode: proxyMode(ark?.proxy_mode),
+        customProxyUrl: String(ark?.proxy_address ?? ''),
+      },
       speech: {
         workspaceId: String(row.workspace_id ?? ''),
         hasKey: row.speech_secret_ref !== null,
@@ -129,16 +151,25 @@ export class SettingsService {
   apply(raw: unknown): Promise<SettingsSnapshot> {
     const task = this.pending.then(async () => {
       const change = parseChange(raw);
+      if (change.type === 'syncArkSpeakers') return this.syncArkSpeakers();
       if (change.type === 'preferences' && change.patch.workRoot !== undefined) {
         const nextRoot = normalizeWorkRoot(change.patch.workRoot);
         if (nextRoot !== this.preferences().work_root) await verifyWorkspace(nextRoot);
       }
       const key =
-        change.type === 'saveSpeech'
+        change.type === 'saveSpeech' || change.type === 'saveArk'
           ? change.draft.apiKey
           : change.type === 'addModel' || change.type === 'updateModel'
             ? change.fields.apiKey
             : undefined;
+      let accessKeys: Buffer | undefined;
+      if (change.type === 'saveArk' && change.draft.accessKeys) {
+        try {
+          accessKeys = await this.codec.encrypt(JSON.stringify(change.draft.accessKeys));
+        } catch {
+          throw new SettingsError('系统安全存储不可用，未保存火山访问密钥。');
+        }
+      }
       let encrypted: Buffer | null | undefined;
       if (key !== undefined) {
         try {
@@ -149,6 +180,12 @@ export class SettingsService {
       }
       return transaction(this.db, () => {
         this.write(change, encrypted);
+        if (accessKeys) {
+          this.db
+            .prepare('INSERT OR REPLACE INTO settings_secrets(id,ciphertext) VALUES(?,?)')
+            .run(speakerSecretId, accessKeys);
+          this.db.exec('DELETE FROM ark_speaker_samples');
+        }
         return this.read();
       });
     });
@@ -205,7 +242,7 @@ export class SettingsService {
       );
   }
 
-  private write(change: SettingsChange, key: Buffer | null | undefined): void {
+  private write(change: Exclude<SettingsChange, { type: 'syncArkSpeakers' }>, key: Buffer | null | undefined): void {
     const state = this.read();
     const db = this.db;
     switch (change.type) {
@@ -231,6 +268,25 @@ export class SettingsService {
           Number(p.withLrc),
           Number(p.skipStartupCheck)
         );
+        return;
+      }
+      case 'saveArk': {
+        const { draft } = change;
+        resolveProxy(draft, state.globalProxyUrl);
+        const ref = this.replaceKey(this.arkRef(), key);
+        if (!ref) throw new SettingsError('请填写火山方舟 API Key。');
+        db.prepare(
+          `INSERT INTO ark_speech_settings(id,secret_ref,proxy_mode,proxy_address) VALUES(1,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET secret_ref=excluded.secret_ref,
+             proxy_mode=excluded.proxy_mode,proxy_address=excluded.proxy_address`
+        ).run(ref, dbMode(draft), independentAddress(draft));
+        return;
+      }
+      case 'removeArk': {
+        const ref = this.arkRef();
+        db.exec('DELETE FROM ark_speech_settings WHERE id=1; DELETE FROM ark_speaker_samples');
+        db.prepare('DELETE FROM settings_secrets WHERE id=?').run(speakerSecretId);
+        this.replaceKey(ref, null);
         return;
       }
       case 'saveSpeech': {
@@ -341,5 +397,76 @@ export class SettingsService {
       apiKey,
       proxyUrl,
     };
+  }
+
+  /** 只读取所选配音服务。密钥引用仅在主进程标识配置版本，不作为云端账号 ID。 */
+  async recordingConnection(engine: SpeechEngine): Promise<RecordingConnection> {
+    if (engine === 'qwen') {
+      const config = await this.speechConnection();
+      return { ...config, engine, service: 'bailian', accountScope: config.workspaceId };
+    }
+    if (engine !== 'ark') throw new SettingsError('请选择有效的配音引擎。');
+    await this.pending;
+    const ref = this.arkRef();
+    if (!ref) throw new SettingsError('请先配置火山方舟北京地域的 API Key。');
+    const { ark, globalProxyUrl } = this.read();
+    const proxyUrl = resolveProxy(ark, globalProxyUrl);
+    const apiKey = await this.decrypt(ref);
+    if (!apiKey) throw new SettingsError('请重新填写火山方舟 API Key。');
+    return {
+      engine,
+      service: 'volcengine-ark',
+      accountScope: ref,
+      apiKey,
+      proxyUrl,
+      proxyMode: ark.proxyMode,
+      customProxyUrl: ark.customProxyUrl,
+    };
+  }
+
+  /** 解密后的凭据只用于主进程查询官方目录。 */
+  private async speakerKeys(): Promise<NonNullable<ArkSpeechDraft['accessKeys']>> {
+    if (!this.read().ark.hasAccessKeys)
+      throw new SettingsError('请先在火山设置填写 Access Key ID 和 Secret Access Key。');
+    const plain = await this.decrypt(speakerSecretId);
+    try {
+      const keys = JSON.parse(plain);
+      if (keys?.accessKeyId && keys.secretAccessKey) return keys;
+    } catch {
+      /* 统一提示，不泄露解密内容。 */
+    }
+    throw new SettingsError('请重新填写火山 AK/SK。');
+  }
+
+  /** 分页全部完成再替换，失败保留上次成功同步的目录。 */
+  private async syncArkSpeakers(): Promise<SettingsSnapshot> {
+    const { ark, globalProxyUrl } = this.read();
+    const rows = await fetchArkSpeakers(await this.speakerKeys(), resolveProxy(ark, globalProxyUrl));
+    return transaction(this.db, () => {
+      this.db.exec('DELETE FROM ark_speaker_samples');
+      const insert = this.db.prepare('INSERT INTO ark_speaker_samples(voice_id,sample_url,avatar_url) VALUES(?,?,?)');
+      for (const [id, row] of rows) insert.run(id, row.sampleUrl, row.avatarUrl);
+      return this.read();
+    });
+  }
+
+  async preflightSpeech(engine: unknown): Promise<{ ok: boolean; message: string }> {
+    if (engine !== 'ark' && engine !== 'qwen') throw new SettingsError('请选择有效的配音引擎。');
+    try {
+      await this.recordingConnection(engine);
+      if (engine === 'ark') {
+        await this.speakerKeys();
+        const { catalogCount, sampleCount } = this.read().ark;
+        if (!catalogCount || !sampleCount) throw new SettingsError('请先同步火山内置音色和官方试听。');
+        return {
+          ok: true,
+          message: '本地密钥可读取，已同步 ' + catalogCount + ' 个音色、' + sampleCount + ' 条试听。未调用合成。',
+        };
+      }
+      return { ok: true, message: '本地密钥可读取，代理配置有效。尚未验证云端权限。' };
+    } catch (error) {
+      if (error instanceof SettingsError) return { ok: false, message: error.message };
+      throw error;
+    }
   }
 }

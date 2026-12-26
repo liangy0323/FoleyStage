@@ -78,6 +78,9 @@ const desktopWorksService: WorksAPI = {
       throw new Error(extractWorkErrorMessage(error, '创建作品失败，请检查信息后重试。'), { cause: error });
     }
   },
+  async configureEngine(input) {
+    return desktopBridge().works.configureEngine(input);
+  },
   async update(input: UpdateWorkInput): Promise<WorkDetail> {
     try {
       return await desktopBridge().works.update(input);
@@ -134,6 +137,7 @@ const desktopWorksService: WorksAPI = {
                 title: String(input.work.title),
                 ...(input.work.author !== undefined ? { author: String(input.work.author) } : {}),
                 ...(input.work.synopsis !== undefined ? { synopsis: String(input.work.synopsis) } : {}),
+                speechEngine: input.work.speechEngine,
                 ...(input.work.defaultMode ? { defaultMode: input.work.defaultMode } : {}),
                 ...(input.work.cover !== undefined
                   ? { cover: input.work.cover ? new Uint8Array(input.work.cover) : null }
@@ -216,6 +220,7 @@ const desktopWorksService: WorksAPI = {
   async researchBook(input: ResearchBookInput): Promise<ResearchBookResult> {
     try {
       return await desktopBridge().works.researchBook({
+        ...(input.manuscript ? { manuscript: { ...input.manuscript } } : {}),
         operationId: String(input.operationId),
         title: String(input.title),
         author: String(input.author),
@@ -285,6 +290,8 @@ const toSummary = (detail: WorkDetail): WorkSummary => ({
   author: detail.author,
   synopsis: detail.synopsis,
   origin: detail.origin,
+  speechEngine: detail.speechEngine,
+  speechEngineLocked: detail.speechEngineLocked,
   defaultMode: detail.defaultMode,
   coverUrl: detail.coverUrl,
   hasCustomCover: detail.hasCustomCover,
@@ -353,6 +360,7 @@ export const createDemoWorksService = (options?: {
         if (existing) return cloneWorkDetail(existing);
       }
 
+      if (!input.speechEngine) throw new Error('请选择配音引擎。');
       const id = `work-test-${seq++}`;
       const now = Date.now() + seq;
       const hasCover = Boolean(input.cover && input.cover.byteLength > 0);
@@ -362,6 +370,8 @@ export const createDemoWorksService = (options?: {
         author: input.author?.trim() ?? '',
         synopsis: input.synopsis?.trim() ?? '',
         origin: 'imported',
+        speechEngine: input.speechEngine,
+        speechEngineLocked: false,
         defaultMode: input.defaultMode ?? 'adapt',
         coverUrl: hasCover ? `data:image/png;base64,demo-cover-${id}` : undefined,
         hasCustomCover: hasCover,
@@ -394,6 +404,23 @@ export const createDemoWorksService = (options?: {
       store.set(id, detail);
       if (input.operationId) operationIds.set(input.operationId, id);
       return cloneWorkDetail(detail);
+    },
+
+    async configureEngine(input) {
+      const work = store.get(input.workId);
+      if (!work) throw new Error('作品已不存在。');
+      if (input.action === 'change' && (work.speechEngineLocked || work.speechEngine !== input.from))
+        throw new Error('作品已锁定或变更。');
+      const updated: WorkDetail = {
+        ...cloneWorkDetail(work),
+        ...(input.action === 'copy' ? { id: 'work-test-' + seq++, title: work.title + ' · 副本' } : {}),
+        speechEngine: input.engine,
+        speechEngineLocked: false,
+        characters: work.characters.map((role) => ({ ...role, voiceId: null, voiceName: null, voiceSource: null })),
+        updatedAtMs: Date.now(),
+      };
+      store.set(updated.id, updated);
+      return cloneWorkDetail(updated);
     },
 
     async update(input: UpdateWorkInput): Promise<WorkDetail> {

@@ -8,7 +8,6 @@ import type {
   PlanSegmentTrialInput,
   PlanSegmentTrialResult,
   ReadSegmentAudioInput,
-  TrialReferenceDisclosure,
 } from '@foleystage/shared';
 import { sha, SpeechError } from '@/infrastructure/audio';
 import { transaction } from '@/infrastructure/database';
@@ -19,19 +18,17 @@ import { NEXT } from '@/modules/voices/qwen';
 import { rootOf, WorkError } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
 import { renderAudio } from './mix-commit';
-import { actingDirection, compileNextSegmentPrompt } from './prompt-compiler';
+import { planAuthorizedScope } from './vocal-planner';
 import { executeSendingRequest } from './recordings';
-import { resolveAuthorizedVoiceRef } from './references';
 import {
+  arkRecordingUnavailable,
   ADAPTER_VERSION,
   cancelQuoteSchema,
   confirmTrialSchema,
   hashJson,
-  PENDING_REQUEST_SQL,
   planTrialSchema,
   readAudioSchema,
 } from './schemas';
-import { MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
 
 export const createTrialActions = (
   db: DatabaseSync,
@@ -73,206 +70,27 @@ export const createTrialActions = (
       };
     }
 
-    const segIndex = detail.segments.findIndex((seg) => seg.id === input.segmentId);
-    if (segIndex < 0) {
-      return { ok: false, code: 'STALE', message: '未找到要试制的连录段。', issues: ['未找到要试制的连录段。'] };
-    }
-    const segment = detail.segments[segIndex];
-    const lineById = new Map(detail.lines.map((line) => [line.id, line]));
-    const segLines = segment.lineIds
-      .map((id) => lineById.get(id))
-      .filter((l): l is NonNullable<typeof l> => Boolean(l));
-    if (!segLines.length) {
-      return { ok: false, code: 'PRECHECK', message: '本段没有可录制的台词。', issues: ['本段没有可录制的台词。'] };
-    }
-
-    let speechConfig: SpeechConnection;
-    try {
-      speechConfig = await settings.speechConnection();
-    } catch (error) {
-      const msg = error instanceof SettingsError ? error.message : '尚未配置百炼千问语音服务，请前往设置完成配置。';
-      return { ok: false, code: 'CONFIG', message: msg, issues: [msg] };
-    }
-
-    const charById = new Map(detail.work.characters.map((c) => [c.id, c]));
-    const precheckIssues: string[] = [];
-    for (const line of segLines) {
-      const char = line.characterId ? charById.get(line.characterId) : undefined;
-      if (!char) {
-        precheckIssues.push(`第 ${line.position} 句尚未确认说话人。`);
-      } else if (!char.voiceId) {
-        precheckIssues.push(`第 ${line.position} 句的角色「${char.name}」尚未选择音色。`);
-      }
-      if (!line.direction?.trim()) {
-        precheckIssues.push(`第 ${line.position} 句缺少演播指导。`);
-      }
-    }
-    if (precheckIssues.length > 0) {
-      return { ok: false, code: 'PRECHECK', message: precheckIssues[0], issues: precheckIssues };
-    }
-
-    const estimatedMs =
-      segment.estimatedMs ?? segLines.reduce((sum, l) => sum + Math.max(1200, l.body.length * 240), 0);
-    if (estimatedMs > MAX_SEGMENT_ESTIMATED_MS) {
-      const msg = `本段预估时长约 ${Math.round(estimatedMs / 1000)} 秒，超过千问 Next 单次 120 秒上限，请先在合适位置拆段后再试制。`;
-      return { ok: false, code: 'LIMIT', message: msg, issues: [msg] };
-    }
-
-    const root = rootOf(db);
-    const voiceSlotMap = new Map<string, number>();
-    const roleSlots: Array<{ characterId: string; characterName: string; voiceId: string; slot: number }> = [];
-    const refIssues: string[] = [];
-    let rightsFailure = false;
-    const resolvedRefs: Array<{
-      slot: number;
-      characterId: string;
-      characterName: string;
-      refId: string;
-      voiceId: string;
-      voiceName: string;
-      voiceVersion: string;
-      assetId: string;
-      sha256: string;
-      durationMs: number;
-      bytes: number;
-      mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
-      source: 'design' | 'clone' | 'builtin' | 'derived';
-      rightsRef: string;
-    }> = [];
-
-    for (const line of segLines) {
-      const char = charById.get(line.characterId!)!;
-      const voiceId = char.voiceId!;
-      let slot = voiceSlotMap.get(voiceId);
-      if (slot === undefined) {
-        slot = voiceSlotMap.size + 1;
-        if (slot > MAX_NEXT_REFS) {
-          const msg = `本段共需 ${slot} 种不同参考音色，超过千问 Next 单次最多 ${MAX_NEXT_REFS} 条参考上限，请先拆段后再试制。`;
-          return { ok: false, code: 'LIMIT', message: msg, issues: [msg] };
-        }
-        voiceSlotMap.set(voiceId, slot);
-        const resolved = await resolveAuthorizedVoiceRef(db, root, speechConfig.workspaceId, char.name, voiceId);
-        if (!resolved.ok) {
-          if (resolved.code === 'RIGHTS') rightsFailure = true;
-          refIssues.push(resolved.message);
-        } else {
-          resolvedRefs.push({ slot, characterId: char.id, characterName: char.name, ...resolved });
-        }
-      }
-      if (!roleSlots.some((r) => r.characterId === char.id)) {
-        roleSlots.push({ characterId: char.id, characterName: char.name, voiceId, slot });
-      }
-    }
-
-    if (refIssues.length > 0) {
-      return { ok: false, code: rightsFailure ? 'RIGHTS' : 'REFERENCE', message: refIssues[0], issues: refIssues };
-    }
-
-    const firstScene = detail.scenes.find((s) => s.id === segLines[0].sceneId);
-    const textPrompt = compileNextSegmentPrompt({
-      sceneContext: [
-        firstScene?.listener && '听众位置：' + firstScene.listener,
-        firstScene?.context,
-        firstScene?.turningPoint && '表演转折：' + firstScene.turningPoint,
-      ]
-        .filter(Boolean)
-        .join('。'),
-      sceneDirection: firstScene?.direction ?? null,
-      carryIn: segment.carryIn,
-      sceneSound: segment.sceneSound,
-      roleSlots: roleSlots.map((item) => ({
-        characterId: item.characterId,
-        characterName: item.characterName,
-        slot: item.slot,
-      })),
-      lines: segLines.map((line) => ({
-        characterId: line.characterId!,
-        characterName: charById.get(line.characterId!)!.name,
-        manualDirection: line.manualFields.includes('direction'),
-        direction: actingDirection(detail, line, line === segLines.at(-1)),
-        body: line.body,
-      })),
+    const plan = await planAuthorizedScope(db, settings, detail, {
+      scope: 'trial',
+      segmentId: input.segmentId,
+      forceRerecord: input.forceRerecord,
     });
-
-    const compiledInput = {
-      schemaVersion: 1 as const,
-      adapterVersion: ADAPTER_VERSION,
-      model: NEXT,
-      workspaceId: speechConfig.workspaceId,
-      workId: input.workId,
-      episodeId: input.episodeId,
-      segmentId: segment.id,
-      sceneSound: segment.sceneSound,
-      format: 'wav' as const,
-      sampleRate: 48000,
-      channels: 2,
-      textPrompt,
-      lines: segLines.map((line, idx) => ({
-        ordinal: idx + 1,
-        lineId: line.id,
-        characterId: line.characterId!,
-        body: line.body,
-        direction: actingDirection(detail, line, line === segLines.at(-1)),
-        slot: voiceSlotMap.get(charById.get(line.characterId!)!.voiceId!)!,
-      })),
-      refs: resolvedRefs.map((r) => ({
-        slot: r.slot,
-        refId: r.refId,
-        voiceId: r.voiceId,
-        voiceVersion: r.voiceVersion,
-        assetId: r.assetId,
-        sha256: r.sha256,
-        mime: r.mime,
-      })),
-    };
-    const inputHash = hashJson(compiledInput);
-
-    const inFlight = db
-      .prepare(PENDING_REQUEST_SQL)
-      .get(inputHash, input.workId, input.episodeId, segment.id, ADAPTER_VERSION);
-    if (inFlight) {
-      const msg =
-        inFlight.state === 'unknown'
-          ? '本段存在结果待核账的合成请求，请先核对百炼账单后再决定是否重录。'
-          : '本段已有正在合成或待下载的请求，请勿重复提交。';
-      return { ok: false, code: 'IN_FLIGHT', message: msg, issues: [msg] };
-    }
-
-    const existingRecording = !input.forceRerecord ? segment.recording : null;
-    const disclosures: TrialReferenceDisclosure[] = resolvedRefs.map((r) => ({
-      slot: r.slot,
-      characterId: r.characterId,
-      characterName: r.characterName,
-      voiceId: r.voiceId,
-      voiceName: r.voiceName,
-      source: r.source,
-      durationMs: r.durationMs,
-      bytes: r.bytes,
-      rightsRef: r.rightsRef,
-    }));
-
-    if (existingRecording) {
+    if (!plan.ok) return plan;
+    const { workspaceId, references: disclosures } = plan;
+    const trial = plan.trial!;
+    if (trial.reusedRecording)
       return {
         ok: true,
         quoteId: '',
-        requestId: existingRecording.requestId,
-        reused: true,
-        reusedRecording: existingRecording,
-        segmentId: segment.id,
-        segmentNumber: segIndex + 1,
-        firstPosition: segment.firstPosition,
-        lastPosition: segment.lastPosition,
-        lineCount: segLines.length,
-        sceneSound: segment.sceneSound,
-        model: NEXT,
-        workspaceId: speechConfig.workspaceId,
+        requestId: trial.reusedRecording.requestId,
+        ...trial,
+        model: plan.model,
+        workspaceId,
         expiresAtMs: Date.now() + deps.quoteTtlMs,
         estimatedMicros: 0,
         references: disclosures,
-        compiledPreview: textPrompt,
       };
-    }
-
+    const { compiledInput, inputHash, segLines, refs: resolvedRefs } = plan.plannedJobs[0];
     const now = Date.now();
     const expiresAtMs = now + deps.quoteTtlMs;
     const quoteId = randomUUID();
@@ -283,7 +101,7 @@ export const createTrialActions = (
       workId: input.workId,
       episodeId: input.episodeId,
       scriptRev: detail.episode.scriptRev,
-      workspaceId: speechConfig.workspaceId,
+      workspaceId,
       quoteId,
       model: NEXT,
       priceVersion: 'qwen-next-v1',
@@ -292,10 +110,10 @@ export const createTrialActions = (
       reuse: [],
       record: [
         {
-          segmentId: segment.id,
+          segmentId: trial.segmentId,
           lineIds: segLines.map((l) => l.id),
           inputHash,
-          sceneSound: segment.sceneSound,
+          sceneSound: trial.sceneSound,
           refs: disclosures,
         },
       ],
@@ -311,7 +129,7 @@ export const createTrialActions = (
         input.workId,
         input.episodeId,
         detail.episode.scriptRev!,
-        speechConfig.workspaceId,
+        workspaceId,
         manifestHash,
         JSON.stringify(manifest),
         'qwen-next-v1',
@@ -321,7 +139,7 @@ export const createTrialActions = (
       db.prepare(
         `INSERT INTO requests(id, quote_id, ordinal, model, input_hash, segment_id, scene_direction, compiled_input_json, estimated_micros, state)
          VALUES (?, ?, 1, ?, ?, ?, ?, ?, NULL, 'planned')`
-      ).run(requestId, quoteId, NEXT, inputHash, segment.id, segment.sceneSound, JSON.stringify(compiledInput));
+      ).run(requestId, quoteId, NEXT, inputHash, trial.segmentId, trial.sceneSound, JSON.stringify(compiledInput));
 
       const insRef = db.prepare(
         `INSERT INTO request_refs(request_id, slot, ref_id, voice_id, voice_version, asset_id, sha256)
@@ -337,9 +155,7 @@ export const createTrialActions = (
       );
       for (let i = 0; i < segLines.length; i++) {
         const line = segLines[i];
-        const char = charById.get(line.characterId!)!;
-        const slot = voiceSlotMap.get(char.voiceId!)!;
-        insLine.run(requestId, line.id, i + 1, char.id, slot);
+        insLine.run(requestId, line.id, i + 1, line.characterId, line.slot);
       }
     });
 
@@ -349,18 +165,18 @@ export const createTrialActions = (
       requestId,
       reused: false,
       reusedRecording: null,
-      segmentId: segment.id,
-      segmentNumber: segIndex + 1,
-      firstPosition: segment.firstPosition,
-      lastPosition: segment.lastPosition,
+      segmentId: trial.segmentId,
+      segmentNumber: trial.segmentNumber,
+      firstPosition: trial.firstPosition,
+      lastPosition: trial.lastPosition,
       lineCount: segLines.length,
-      sceneSound: segment.sceneSound,
+      sceneSound: trial.sceneSound,
       model: NEXT,
-      workspaceId: speechConfig.workspaceId,
+      workspaceId,
       expiresAtMs,
       estimatedMicros: null,
       references: disclosures,
-      compiledPreview: textPrompt,
+      compiledPreview: trial.compiledPreview,
     };
   },
 
@@ -384,6 +200,9 @@ export const createTrialActions = (
       return { state: 'failed', code: 'INVALID_INPUT', message: '确认参数无效。', providerRequestId: null };
     }
     const { workId, episodeId, quoteId, approveCost, consentToUpload } = parsed.data;
+    if (db.prepare('SELECT speech_engine FROM works WHERE id=?').get(workId)?.speech_engine === 'ark') {
+      return { state: 'failed', code: 'STALE', message: arkRecordingUnavailable.message, providerRequestId: null };
+    }
     if (!approveCost || !consentToUpload) {
       return {
         state: 'failed',

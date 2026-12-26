@@ -7,7 +7,12 @@ import path from 'node:path';
 import { it } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { initializeDatabase, getDatabase, closeDatabase, transaction } = require('../../dist/infrastructure/database/index.js');
+const {
+  initializeDatabase,
+  getDatabase,
+  closeDatabase,
+  transaction,
+} = require('../../dist/infrastructure/database/index.js');
 const { createWorksService } = require('../../dist/modules/works/index.js');
 const { createEpisodesService } = require('../../dist/modules/episodes/index.js');
 const { compileNextSegmentPrompt } = require('../../dist/modules/production/index.js');
@@ -65,9 +70,11 @@ const registerVoiceInDb = async (db, root, { workspaceId, name, gender, ageBand,
     db.prepare(
       "UPDATE generation_jobs SET state = 'received', provider_request_id = ?, remote_id = ? WHERE id = ?"
     ).run(`req-${jobId}`, `remote-${jobId}`, jobId);
-    db.prepare(
-      `UPDATE generation_jobs SET state = 'ready', result_asset_id = ?, receipt_json = ? WHERE id = ?`
-    ).run(assetId, JSON.stringify({ durationMs: 2000 }), jobId);
+    db.prepare(`UPDATE generation_jobs SET state = 'ready', result_asset_id = ?, receipt_json = ? WHERE id = ?`).run(
+      assetId,
+      JSON.stringify({ durationMs: 2000 }),
+      jobId
+    );
     db.prepare(
       `INSERT INTO voices(id, kind, name, workspace_id, model, remote_id, version, gender, age_band, style, sample_asset_id, created_at, original_prompt, preview_text, job_id)
        VALUES (?, 'designed', ?, ?, ?, ?, '1', ?, ?, '', ?, ?, '自然沉稳声线', '这是一段超过十五字的测试用标准试镜台词。', ?)`
@@ -143,9 +150,11 @@ const seedPublishedEpisode = (db, { workId, episodeId, linId, zhouId, withAutoGe
       workId,
       episodeId
     );
-    db.prepare(
-      'UPDATE episodes SET script_rev = 1, studio_opened_at = ? WHERE work_id = ? AND id = ?'
-    ).run(now, workId, episodeId);
+    db.prepare('UPDATE episodes SET script_rev = 1, studio_opened_at = ? WHERE work_id = ? AND id = ?').run(
+      now,
+      workId,
+      episodeId
+    );
   });
 };
 
@@ -154,7 +163,7 @@ it('R1 基线锁定：数据库 v1 关键表/触发器完整，试制与整集�
 
   // 1. 锁定数据库 v3 标识、版本号与核心对象集合
   assert.equal(db.prepare('PRAGMA application_id').get().application_id, 0x464f4c59);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6);
   const tableNames = new Set(
     db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
@@ -230,7 +239,7 @@ it('R1 基线锁定：数据库 v1 关键表/触发器完整，试制与整集�
 
   // 3. 创建作品、角色绑定及已发布单集
   const works = createWorksService(db);
-  const work = await works.create({ title: '停摆的钟-R1基线' });
+  const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟-R1基线' });
   const detail1 = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
   const linId = detail1.characters.find((c) => c.name === '林夏').id;
   const detail2 = await works.saveCharacter({ workId: work.id, name: '周远', roleType: 'lead' });
@@ -253,7 +262,10 @@ it('R1 基线锁定：数据库 v1 关键表/触发器完整，试制与整集�
           request_id: `req-synth-${postCalls}`,
           output: {
             finish_reason: 'stop',
-            audio: { url: 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/mock.wav', expires_at: Math.floor(Date.now() / 1000) + 3600 },
+            audio: {
+              url: 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/mock.wav',
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            },
           },
           usage: { duration: 2 },
         },
@@ -397,11 +409,17 @@ it('R1 基线锁定：数据库 v1 关键表/触发器完整，试制与整集�
 
 it('R1 基础设施：JobRegistry 生命周期/单调序号/归属取消与诊断日志敏感字段脱敏', async () => {
   const { createJobRegistry } = require('../../dist/infrastructure/jobs/index.js');
-  const { clearDiagnostics, logDiagnostic, readRecentDiagnostics } = require('../../dist/infrastructure/logging/index.js');
+  const {
+    clearDiagnostics,
+    logDiagnostic,
+    readRecentDiagnostics,
+  } = require('../../dist/infrastructure/logging/index.js');
 
   const registry = createJobRegistry();
   const events = [];
-  const off = registry.subscribe({ ownerKey: 'work:w1' }, (ev) => events.push({ type: ev.type, seq: ev.seq, status: ev.job.status }));
+  const off = registry.subscribe({ ownerKey: 'work:w1' }, (ev) =>
+    events.push({ type: ev.type, seq: ev.seq, status: ev.job.status })
+  );
 
   let resolveJob;
   const started = registry.start({

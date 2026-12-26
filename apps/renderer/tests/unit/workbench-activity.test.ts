@@ -183,7 +183,7 @@ describe('工作台 Store 独立加载与失败重试', () => {
     setWorkbenchService(
       createDemoWorkbenchService({
         works: [],
-        stats: { dramaCount: 0, bgmCount: 4, sfxCount: 9, voiceCount: 2 },
+        stats: { dramaCount: 0, voiceCount: 2 },
         activity: { events: [], isDemoData: false },
         failOnceSections: ['works', 'activity'],
       })
@@ -196,7 +196,7 @@ describe('工作台 Store 独立加载与失败重试', () => {
     expect(store.activitySection.status).toBe('error');
     // 资产统计独立成功，覆盖“无作品仍有素材和音色”场景
     expect(store.statsSection.status).toBe('ready');
-    expect(store.stats).toEqual({ dramaCount: 0, bgmCount: 4, sfxCount: 9, voiceCount: 2 });
+    expect(store.stats).toEqual({ dramaCount: 0, voiceCount: 2 });
 
     await store.loadWorks();
     await store.loadActivity();

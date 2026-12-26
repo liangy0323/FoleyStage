@@ -61,6 +61,15 @@ export interface SpeechDraft extends ServiceProxy {
   apiKey?: string;
 }
 
+/** 作品使用的配音引擎，与导演使用的聊天模型独立。 */
+export type SpeechEngine = 'qwen' | 'ark';
+
+/** 方舟北京不需要百炼业务空间。省略密钥仅保留已保存值，删除须单独提交。 */
+export interface ArkSpeechDraft extends ServiceProxy {
+  apiKey?: string;
+  accessKeys?: { accessKeyId: string; secretAccessKey: string };
+}
+
 export type EpisodeExportFormat = 'wav' | 'mp3_320' | 'flac' | 'stems';
 export type EpisodeLoudnessLufs = -16 | -14 | null;
 
@@ -83,6 +92,7 @@ export interface SettingsSnapshot extends StudioPreferences {
   activeModelId: string | null;
   globalProxyUrl: string;
   speech: Omit<SpeechDraft, 'apiKey'> & { hasKey: boolean };
+  ark: ServiceProxy & { hasKey: boolean; hasAccessKeys: boolean; catalogCount: number; sampleCount: number };
 }
 
 /**
@@ -94,6 +104,9 @@ export type SettingsChange =
   | { type: 'activateModel' | 'removeModel'; id: string }
   | { type: 'setEffort'; id: string; model: string; effort: ThinkingEffort | null }
   | { type: 'saveSpeech'; draft: SpeechDraft }
+  | { type: 'saveArk'; draft: ArkSpeechDraft }
+  | { type: 'syncArkSpeakers' }
+  | { type: 'removeArk' }
   | { type: 'globalProxy'; url: string }
   | { type: 'preferences'; patch: Partial<StudioPreferences> };
 
@@ -120,6 +133,7 @@ export interface ReleaseCheck {
 }
 
 export interface SettingsAPI {
+  preflightSpeech: (engine: SpeechEngine) => Promise<{ ok: boolean; message: string }>;
   inspectLocal: () => Promise<LocalInspection>;
   clearCache: (revision: string) => Promise<number>;
   checkUpdates: () => Promise<ReleaseCheck>;

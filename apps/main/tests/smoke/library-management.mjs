@@ -9,6 +9,10 @@ export async function seedLibrary(db, bytes) {
   const { SpeechService } = require('../../dist/modules/voices/service.js');
   const { PLUS } = require('../../dist/modules/voices/qwen.js');
   const settings = new SettingsService(db, systemSecretCodec);
+  const {cachePreview}=require('../../dist/modules/settings/maintenance.js');
+  const {presets}=await createLibrary(db).voices();
+  await cachePreview(db.prepare('SELECT work_root FROM preferences WHERE id=1').get().work_root,
+    presets.find((p)=>p.name==='悬疑解说').id,bytes);
   const service = new SpeechService(db, settings, systemSecretCodec, {
     async post() {
       return {
@@ -35,18 +39,6 @@ export async function seedLibrary(db, bytes) {
       profile: { gender: 'female', age: 'young', style: '自然' },
     });
   }
-  const library = createLibrary(db);
-  for (let i = 1; i <= 40; i++)
-    await library.importAsset({
-      kind: 'sfx',
-      name: '隔离音效' + i,
-      fileName: '本地.wav',
-      audio: bytes,
-      groupName: '环境',
-      keywords: ['测试'],
-      sceneHint: '',
-      loop: true,
-    });
 }
 
 export async function checkLibrary(mode, { wait, click, find, input, playback }) {
@@ -75,16 +67,36 @@ export async function checkLibrary(mode, { wait, click, find, input, playback })
     await click('.base-confirm button', '确认删除');
     await wait(() => !find('.library-batch'), '退出批量');
   };
-  const assertCounts = async (v, s, b) => {
+  const assertCounts = async (v) => {
     const stats = await library.stats();
-    if (stats.voiceCount !== v || stats.sfxCount !== s || stats.bgmCount !== b) throw Error(JSON.stringify(stats));
+    if (stats.voiceCount !== v) throw Error(JSON.stringify(stats));
   };
-  if (restart) await assertCounts(20, 58, 13);
-  else await assertCounts(56, 108, 12);
+  if (restart) await assertCounts(20);
+  else await assertCounts(56);
   await click('.studio-overview__stat', '我的音色');
   await count('.voice-card', 18);
   const search = (value) => input('.library-hub__search input', value);
   if (!restart) {
+    await click('.voice-hub__engines button', '火山');
+    await wait(()=>find('.library-tabs__item','内置音色') && find('.voice-card','悬疑解说'), '火山内置入口');
+    if (find('.voice-actions') || find('.voice-hub__actions button','新建音色')) throw Error('预置音色不能删除或创建');
+    if (find('.voice-hub__actions button', '导入试听链接')) throw Error('不应要求用户导入试听链接');
+    search('四川');
+    await wait(()=>find('.voice-card','Vivi'), '方言检索');
+    search('悬疑解说');
+    await count('.voice-card',1);
+    await wait(() => {
+      const img = document.querySelector('.voice-card__cover img');
+      return img?.src.endsWith('/fixture.png') && img.naturalWidth === 2;
+    }, '官方头像显示');
+    const before = playback().played;
+    await click('.voice-card__play');
+    await wait(()=>playback().played > before, '预置样音');
+    await click('.library-tabs__item','音色克隆');
+    await wait(()=>find('.voice-hub__planned','规划中'), '火山克隆未开放');
+    await click('.voice-hub__engines button','千问');
+    await count('.voice-card',18);
+    if(document.querySelector('.library-hub__search input').value || find('.voice-card__play[aria-pressed=true]')) throw Error('筛选或试听跨平台泄漏');
     search('隔离音色1');
     await wait(() => find('.voice-card', '隔离音色1') && list('.voice-card').length === 11, '跨页搜索');
     search('');
@@ -97,7 +109,7 @@ export async function checkLibrary(mode, { wait, click, find, input, playback })
     await click('.library-batch__all input');
     await more('.voice-card', 54);
     await verifyBatch(36);
-    await assertCounts(20, 108, 12);
+    await assertCounts(20);
     await click('.voice-actions > button');
     await click('.voice-actions__menu button', '编辑资料');
     input('#voice-detail-name', '改名后');
@@ -117,39 +129,7 @@ export async function checkLibrary(mode, { wait, click, find, input, playback })
   const bytes = await speech.sample({ voiceId: voice.id });
   if (bytes.length !== 48044) throw Error('样音改变');
   await click('.app-sidebar__brand');
-  await click('.studio-overview__stat', '我的素材');
-  await count('.asset-row', 50);
-  if (!restart) {
-    await click('.library-hub__search button', '批量操作');
-    await click('.library-batch__all input');
-    await more('.asset-row', 100);
-    await more('.asset-row', 108);
-    await verifyBatch(50);
-    await assertCounts(20, 58, 12);
-    await click('.asset-row__play');
-    await wait(() => find('.asset-row--playing'), '播放内置音效');
-    await click('.asset-row__ops button');
-    await click('.base-confirm button', '确认删除');
-    await wait(() => !find('.asset-row--playing') && !find('.audio-player'), '移除停播');
-    await assertCounts(20, 57, 12);
-  }
-  for (const tab of ['音效', '背景音乐']) {
-    await click('.library-tabs__item', tab);
-    const actions = list('.asset-hub__actions button').map((button) => button.innerText.trim());
-    const expected = tab === '音效' ? ['千问生成音效', '外部导入'] : ['外部导入'];
-    if (actions.join() !== expected.join()) throw Error(tab + '操作入口异常 ' + actions.join());
-    const name = '实测导入' + tab;
-    if (!restart) {
-      await click('.asset-hub__actions button', '外部导入');
-      file('.asset-dropzone input', new Blob([bytes], { type: 'audio/wav' }), name + '.wav');
-      await wait(() => !find('.asset-import__actions button', '确认导入')?.disabled, '读取时长');
-      await click('.asset-import__actions button', '确认导入');
-    }
-    await wait(() => find('.asset-row__name')?.textContent === name, '本地素材置顶');
-    const before = playback().played;
-    await click('.asset-row__play');
-    await wait(() => playback().played > before && playback().duration === 1, '播放导入' + tab);
-  }
-  await assertCounts(20, 58, 13);
+  if(find('.studio-overview__stat','我的素材') || library.assets) throw Error('已移除的素材入口仍可用');
+  await assertCounts(20);
   return library.stats();
 }

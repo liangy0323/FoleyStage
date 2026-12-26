@@ -24,7 +24,7 @@
 
 - 原稿（`manuscripts` + `sources`）永久不可变；所有导演台改动均通过 `insertPublishedScriptInTx` 追加新 `scripts.rev` 并触发 SQLite `script_publish` 完整一致性校验。
 - `saveEpisodeSoundCue` 严格校验 BGM 区间不重叠，且当音效勾选「等音效结束再接」落于连录段中段时自动精准切开连录段，满足数据库触发器约束。
-- 手动合并连录段前调用 `planBoundaries` 校验 3 种音色与 120 秒上限，超限自动拦截并说明原因。
+- 手动合并连录段前调用 `planBoundaries` 按作品引擎校验音色数（千问 3 种、火山 6 种）与 120 秒上限，超限自动拦截并说明原因。
 - `precheckGenerate` 仅核查本集实际发声角色与有效音色，不因未出场角色报错，且恒为 0 次云端语音请求。
 
 ## 异常与恢复机制

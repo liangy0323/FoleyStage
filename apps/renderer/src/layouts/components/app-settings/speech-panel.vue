@@ -29,6 +29,21 @@
       </div>
     </header>
 
+    <details class="speech-panel__guide">
+      <summary>如何获取千问 API Key 和业务空间 ID？</summary>
+      <ol>
+        <li>进入阿里云百炼，选择中国内地（北京），在目标业务空间开通所需的语音模型。</li>
+        <li>
+          按<a :href="SPEECH_SETUP_LINKS.qwenKey" target="_blank" rel="noopener noreferrer">创建 API Key 指引</a
+          >获取密钥，确保它能访问该空间。
+        </li>
+        <li>
+          按<a :href="SPEECH_SETUP_LINKS.workspace" target="_blank" rel="noopener noreferrer">业务空间 ID 指引</a
+          >复制同一空间的 ID，填入下方并保存。点击「测试连通」检查配置。
+        </li>
+      </ol>
+    </details>
+
     <dl v-if="isReadOnly" class="speech-panel__summary">
       <dt>业务空间 ID</dt>
       <dd>{{ speech.workspaceId }}</dd>
@@ -139,13 +154,16 @@
       </base-button>
     </div>
   </section>
+  <ark-speech-panel :proxy-options="props.proxyOptions" />
 </template>
 
 <script setup lang="ts">
+import { SPEECH_SETUP_LINKS } from '@foleystage/shared';
 import { toast } from '@/composables';
 import type { ProxyMode, SegmentedOption } from '@/types';
 
 import { useSpeechDraft } from './composables/use-speech-draft';
+import ArkSpeechPanel from './ark-speech-panel.vue';
 
 /**
  * 父组件传入的展示与交互参数

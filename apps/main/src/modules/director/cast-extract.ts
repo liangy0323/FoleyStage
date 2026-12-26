@@ -22,7 +22,7 @@ const extractCastSchema = z
     mode: modeSchema,
     excerpt: z.string().optional(),
     excerpts: z.array(z.string()).max(10).optional(),
-    outlineMd: z.string().trim().max(10_000).optional(),
+    outlineMd: z.string().trim().max(200_000).optional(),
     providerId: idSchema.optional(),
     model: idSchema.optional(),
     effort: z.enum(['off', 'on', 'low', 'medium', 'high', 'xhigh', 'max']).nullish(),

@@ -1,6 +1,7 @@
 <template>
   <role-review
     v-if="reviewingCast"
+    :engine="existingWork?.speechEngine ?? speechEngine ?? undefined"
     :work-id="existingWork?.id"
     :title="existingWork?.title || title"
     :mode="mode"
@@ -16,6 +17,7 @@
 
   <book-review
     v-else-if="reviewingBook"
+    :engine="speechEngine ?? undefined"
     v-model="bookParts"
     :title="title"
     :file-name="fileName"
@@ -33,7 +35,11 @@
     <template #header>
       <base-page-header
         :title="existingWork ? '新增单集' : entry || '新建有声剧'"
-        :meta="existingWork?.title"
+        :meta="
+          existingWork
+            ? existingWork.title + ' · ' + (existingWork.speechEngine === 'ark' ? '火山 Seed-Audio 1.5' : '千问 Next')
+            : undefined
+        "
         :back-label="existingWork ? '返回作品' : '返回有声剧列表'"
         @back="handleCancel"
       />
@@ -135,7 +141,7 @@
                 <base-icon v-if="!isReadingFile" icon="Upload" :size="14" aria-hidden="true" />
                 {{ fileName ? '更换文件' : '选择文件' }}
               </base-button>
-              <small>{{ fileName || 'TXT / Markdown' }}</small>
+              <small>{{ fileName || 'TXT / MD' }}</small>
               <small v-if="hasText" class="u-tabular">{{ raw.length.toLocaleString() }} 字</small>
             </div>
           </div>
@@ -192,12 +198,23 @@
           <small v-if="hasText">{{ modeDescriptions[mode] }}</small>
         </section>
 
+        <story-review
+          v-model="storyDraft"
+          :synopsis="synopsis"
+          v-model:confirmed="storyConfirmed"
+          :title="title"
+          :author="author"
+          :raw="raw"
+          :busy="isSubmitting"
+        />
+        <speech-engine-picker v-if="storyConfirmed" v-model="speechEngine" :disabled="isSubmitting" />
+
         <details class="app-card work-create__more">
           <summary>
             <base-icon icon="ChevronRight" :size="16" aria-hidden="true" />
             更多作品信息
             <small>
-              {{ adoptedOutlineMd ? '已采用首版故事档案 · 作者、封面与简介' : '作者、封面、简介与联网搜索' }}
+              {{ storyConfirmed ? '已确认首版故事档案 · 作者、封面与简介' : '作者、封面、简介与联网搜索' }}
             </small>
           </summary>
           <div class="work-create__info">
@@ -246,21 +263,19 @@
         </details>
       </template>
 
-      <div v-if="single && mode !== 'script'" class="work-create__citation">
-        <base-switch v-model="compactPlan" :disabled="isSubmitting" aria-label="试用原句引用" />
-        试用原句引用
-        <small>仅本集生效。照读的句子从原稿取回，改编台词和演播指导仍由 AI 编写。</small>
-      </div>
-
       <p v-if="errorMessage" class="work-create__error" role="alert">{{ errorMessage }}</p>
 
       <footer>
         <span>{{
           existingWork
             ? '原稿将独立保留，单集提交不进入整本分集'
-            : hasText
-              ? '原稿将独立保留，清空原稿后可先创建空作品'
-              : '只填剧名也可以先创建，稍后逐集添加'
+            : !storyConfirmed
+              ? '请先确认故事档案，未定信息可以稍后补充'
+              : !speechEngine
+                ? '请选择整部有声剧使用的配音引擎'
+                : hasText
+                  ? '原稿将独立保留，清空原稿后可先创建空作品'
+                  : '填写剧名并选择引擎后可创建，稍后逐集添加'
         }}</span>
         <base-button variant="ghost" :disabled="isSubmitting" @click="handleCancel">取消</base-button>
 
@@ -310,12 +325,7 @@
             创建并制作第 1 集
             <base-icon icon="ArrowRight" :size="14" aria-hidden="true" />
           </base-button>
-          <base-button
-            v-else
-            variant="primary"
-            :disabled="!canOpenBookReview"
-            @click="handleOpenBookReview"
-          >
+          <base-button v-else variant="primary" :disabled="!canOpenBookReview" @click="handleOpenBookReview">
             下一步 · 确认分集
             <base-icon icon="ArrowRight" :size="14" aria-hidden="true" />
           </base-button>
@@ -370,7 +380,12 @@
           <small>{{ researchResult.sourceNote || '确认采用后将作为第一版故事档案，且不覆盖已手填简介。' }}</small>
         </template>
         <template v-else>
-          <p>{{ researchResult.sourceNote || '未找到可靠公开资料，不编造剧情。你可以继续建剧，导入原稿后自动建立故事档案。' }}</p>
+          <p>
+            {{
+              researchResult.sourceNote ||
+              '未找到可靠公开资料，不编造剧情。你可以继续建剧，导入原稿后自动建立故事档案。'
+            }}
+          </p>
         </template>
       </div>
       <template #footer>
@@ -383,20 +398,10 @@
         >
           开始搜索
         </base-button>
-        <base-button
-          v-else-if="researchErrorCode === 'CONFIG'"
-          variant="primary"
-          @click="handleOpenModelSettings"
-        >
+        <base-button v-else-if="researchErrorCode === 'CONFIG'" variant="primary" @click="handleOpenModelSettings">
           前往配置模型
         </base-button>
-        <base-button
-          v-else-if="researchError"
-          variant="primary"
-          @click="runResearch"
-        >
-          重试搜索
-        </base-button>
+        <base-button v-else-if="researchError" variant="primary" @click="runResearch"> 重试搜索 </base-button>
         <base-button
           v-else-if="researchResult && researchResult.found"
           variant="primary"
@@ -411,6 +416,8 @@
 
 <script setup lang="ts">
 import TaskTime from '@/components/business/task-time.vue';
+import StoryReview from './story-review.vue';
+import SpeechEnginePicker from '@/components/business/speech-engine-picker/index.vue';
 import BookReview from '@/components/business/book-review/index.vue';
 import CoverPicker from '@/components/business/cover-picker/index.vue';
 import RoleReview from '@/components/business/role-review/index.vue';
@@ -432,6 +439,8 @@ const {
   reviewingBook,
   bookParts,
   adoptedOutlineMd,
+  storyDraft,
+  storyConfirmed,
   entry,
   title,
   episodeTitle,
@@ -440,7 +449,7 @@ const {
   raw,
   fileName,
   mode,
-  compactPlan,
+  speechEngine,
   split,
   parsed,
   hasText,
@@ -475,7 +484,7 @@ const dragging = ref(false);
 const researchOpen = ref(false);
 const missingAuthor = ref(false);
 const researchAuthorDraft = ref('');
-const researchOp=ref('');
+const researchOp = ref('');
 const researching = ref(false);
 const researchError = ref('');
 const researchErrorCode = ref('');
@@ -534,15 +543,19 @@ const handleTitleEnter = (event: KeyboardEvent): void => {
 };
 
 let searchId = 0;
-watch([title, author, researchOpen], () => {
-  searchId++;
-  researching.value = false;
-  researchResult.value = null;
-}, {flush: 'sync'});
+watch(
+  [title, author, researchOpen],
+  () => {
+    searchId++;
+    researching.value = false;
+    researchResult.value = null;
+  },
+  { flush: 'sync' }
+);
 
 const runResearch = async (): Promise<void> => {
   const id = ++searchId;
-  researchOp.value=crypto.randomUUID();
+  researchOp.value = crypto.randomUUID();
   researching.value = true;
   researchError.value = '';
   researchErrorCode.value = '';
@@ -550,7 +563,7 @@ const runResearch = async (): Promise<void> => {
   try {
     const active = settingsStore.activeModel;
     const res = await getWorksService().researchBook({
-      operationId:researchOp.value,
+      operationId: researchOp.value,
       title: title.value.trim(),
       author: author.value.trim(),
       providerId: active?.id,
@@ -605,7 +618,7 @@ const handleConfirmAuthorAndSearch = (): void => {
 
 const handleConfirmAdoptResearch = (): void => {
   if (!researchResult.value || !researchResult.value.found) return;
-  const {summary, outlineMd, sourceNote} = researchResult.value;
+  const { summary, outlineMd, sourceNote } = researchResult.value;
   handleAdoptResearch(summary, [outlineMd || summary, sourceNote].join('\n\n'));
   researchOpen.value = false;
   toast.success('已采用作品资料，建剧时将带入第一版故事档案');

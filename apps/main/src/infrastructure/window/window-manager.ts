@@ -1,5 +1,5 @@
-import { BrowserWindow, dialog, nativeTheme, screen } from 'electron';
-import { IPC_CHANNELS, WINDOW_BACKGROUND_COLOR } from '@foleystage/shared';
+import { BrowserWindow, dialog, nativeTheme, screen, shell } from 'electron';
+import { IPC_CHANNELS, SPEECH_PRICE_LINKS, SPEECH_SETUP_LINKS, WINDOW_BACKGROUND_COLOR } from '@foleystage/shared';
 import type { WindowCloseGuardReason, WindowState } from '@foleystage/shared';
 
 import type { WindowCloseGuardState } from '@/types';
@@ -132,7 +132,15 @@ export const createMainWindow = (): BrowserWindow => {
   }
 
   configureWindowPermissions(win);
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (
+      isTrustedRendererUrl(win.webContents.getURL()) &&
+      [...Object.values(SPEECH_PRICE_LINKS), ...Object.values(SPEECH_SETUP_LINKS)].some((link) => link === url)
+    ) {
+      void shell.openExternal(url).catch(() => dialog.showErrorBox('无法打开官方页面', '请检查默认浏览器设置。'));
+    }
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', (event) => {
     if (!isTrustedRendererUrl(event.url)) event.preventDefault();
   });

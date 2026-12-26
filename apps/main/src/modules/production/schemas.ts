@@ -3,6 +3,15 @@ import { z } from 'zod';
 
 export const ADAPTER_VERSION = 3;
 
+/** 方舟尚未接入正式录音，任何制作入口都不得回退至千问。 */
+export const arkRecordingUnavailable = {
+  ok: false as const,
+  code: 'PRECHECK' as const,
+  message: '火山方舟录音尚未开放，本次未提交配音请求。',
+  issues: ['火山方舟录音尚未开放，本次未提交配音请求。'],
+  firstIssueLineId: null,
+};
+
 export const PENDING_REQUEST_SQL = `SELECT r.id, r.state FROM requests r JOIN quotes q ON q.id = r.quote_id
   WHERE r.state IN ('sending','received','unknown') AND
   (r.input_hash = ? OR (q.work_id = ? AND q.episode_id = ? AND r.segment_id = ?

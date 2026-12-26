@@ -1,11 +1,6 @@
 import type { SavedVoice, SpeechAPI, SpeechJob } from '@foleystage/shared';
 import { confirmDialog } from '@/composables';
-import type {
-  VoiceActorOption,
-  VoiceDesignTrialOptions,
-  VoiceLibraryService,
-  VoiceTrialResult,
-} from '@/types';
+import type { VoiceActorOption, VoiceDesignTrialOptions, VoiceLibraryService, VoiceTrialResult } from '@/types';
 import { desktopBridge } from './desktop';
 
 export class CancelledSpeech extends Error {}
@@ -29,7 +24,9 @@ export const speechError = (err: unknown, fallback: string): string => {
 };
 
 export const audioUrl = (bytes: Uint8Array): string =>
-  URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: 'audio/wav' }));
+  URL.createObjectURL(
+    new Blob([Uint8Array.from(bytes)], { type: bytes[0] === 0xff || bytes[0] === 0x49 ? 'audio/mpeg' : 'audio/wav' })
+  );
 
 export const savedVoice = (item: SavedVoice): VoiceActorOption => {
   const meta = {
@@ -230,9 +227,20 @@ export const createDesktopVoiceService = (): VoiceLibraryService => {
   return {
     readOnlyProfiles: false,
     async fetchCatalog() {
-      const { items, bindings: refs } = await desktopBridge().library.voices();
+      const { items, bindings: refs, presets = [] } = await desktopBridge().library.voices();
       count = items.length;
       const voices = items.map(savedVoice);
+      for (const item of presets)
+        voices.push({
+          id: item.id,
+          label: item.name,
+          provider: '火山方舟',
+          gender: item.gender,
+          style: item.scene + ' · ' + item.language,
+          source: 'preset',
+          avatarUrl: item.avatarUrl,
+          remoteVoiceId: item.speaker,
+        });
       const bindings: Awaited<ReturnType<VoiceLibraryService['fetchCatalog']>>['bindings'] = {};
       for (const { voiceId, ...ref } of refs) (bindings[voiceId] ??= []).push(ref);
       return { voices, bindings };

@@ -17,7 +17,7 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
       '空态或标题错位'
     );
     const counts = [...document.querySelectorAll('.studio-overview__materials strong')];
-    assert(counts.length === 2 && counts.every((n) => Number(n.textContent.replace(/,/g, '')) >= 1000), '素材数量丢失');
+    assert(counts.length === 0, '素材统计未移除');
     const heat = find('.creation-heatmap').getBoundingClientRect();
     const cells = [...document.querySelectorAll('.creation-heatmap__cell')];
     assert(
@@ -80,6 +80,31 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
     input(proxy, address);
     await click('#settings-panel button', '保存');
     await click('#settings-tab-speech');
+    assert(document.querySelectorAll('.speech-panel__guide summary').length === 2, '两个平台各自显示配置教程');
+    const arkButtons = 'section[aria-label="火山方舟"] button';
+    input('#ark-speech-key', 'ark-' + key);
+    input('#ark-access-key','ak-'+key);
+    input('#ark-secret-key','sk-'+key);
+    await click(arkButtons, '保存');
+    await click(arkButtons, '检查配置');
+    await wait(() => document.body.innerText.includes('请先同步火山内置音色'), '方舟本地配置检查');
+    await click(arkButtons, '同步内置音色');
+    await wait(() => document.body.innerText.includes('已同步 1 个内置音色'), '同步后显示试听数');
+    assert((await settings.preflightSpeech('ark')).ok, '同步成功后应通过火山检查');
+    await click(arkButtons, '编辑');
+    assert(['#ark-speech-key','#ark-access-key','#ark-secret-key'].every(s=>!document.querySelector(s).value), '方舟密钥回显');
+    input('#ark-speech-key', 'ark-new-' + key);
+    await click(arkButtons, '保存');
+    await click(arkButtons, '删除密钥');
+    await click(arkButtons, '确认删除');
+    await wait(() => find('#ark-speech-key'), '删除方舟密钥');
+    assert(!(await settings.read()).ark.hasAccessKeys, '访问密钥未删除');
+    assert(!(await settings.read()).ark.hasKey, '方舟密钥未删除');
+    input('#ark-speech-key', 'ark-' + key);
+    input('#ark-access-key','ak-'+key);
+    input('#ark-secret-key','sk-'+key);
+    await click(arkButtons, '保存');
+    await wait(() => !find('#ark-speech-key'), '再次保存方舟密钥');
     const ws = 'input[aria-label="业务空间 ID"]';
     input(ws, 'ws-local');
     input('#speech-key', key);
@@ -94,6 +119,7 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
   const state = await settings.read();
   assert(
     state.speech.workspaceId === 'ws-local' &&
+      state.ark.hasKey && state.ark.hasAccessKeys &&
       state.speech.hasKey &&
       state.globalProxyUrl === 'http://127.0.0.1:7899' &&
       state.exportFormat === 'flac' &&
@@ -163,7 +189,7 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
     await click('.app-settings__back');
     await wait(() => find('.prompt-assistant .chat-model-empty'), '空模型提示');
     const library = await window.electronAPI.library.stats();
-    assert(library.sfxCount > 0 && library.bgmCount > 0, '无聊天模型时本地资源不可用');
+    assert(library.dramaCount >= 0 && library.voiceCount >= 0, '无聊天模型时本地资源不可用');
   }
   return [innerWidth, innerHeight, saved.exportFormat, cleared.cacheBytes];
 };

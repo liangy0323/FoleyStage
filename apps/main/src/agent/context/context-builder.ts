@@ -377,6 +377,12 @@ export const buildPrepareChunkContext = (params: {
   mode: 'adapt' | 'faithful' | 'script';
   planFormat: EpisodePlanFormat;
   numberedManuscript?: string;
+  performance?: {
+    lines: unknown[];
+    stageNotes?: { after: number; text: string }[];
+    maxVoices: number;
+    previous?: unknown;
+  };
   chunkIndex: number;
   totalChunks: number;
   cast: ReadonlyArray<CharacterContextItem>;
@@ -412,6 +418,67 @@ export const buildPrepareChunkContext = (params: {
       guidance: m.guidance,
       evidence: m.evidence,
     }));
+
+  const finish = (doc: Record<string, unknown>, payload: string, rawBytes: number): BuiltAgentContext => {
+    const promptVersion = episodePlanPromptVersion(planFormat);
+    const meta: ContextMeta = {
+      taskKind: 'prepare',
+      promptVersion,
+      planFormat,
+      sources: {
+        workId: params.workId,
+        episodeId: params.episodeId,
+        bookRev: params.bookRev,
+        sourceRev: params.sourceRev,
+        chunkIndex: params.chunkIndex,
+        totalChunks: params.totalChunks,
+        hasFullBookOutline: Boolean(doc.storyOutline && doc.storyOutline === params.storyOutline),
+        actingMemoryCount: Array.isArray(doc.actingMemory) ? doc.actingMemory.length : 0,
+        assetCandidateCount: Array.isArray(doc.localSoundLibrary) ? doc.localSoundLibrary.length : 0,
+      },
+      rawBytes,
+      finalBytes: Buffer.byteLength(payload, 'utf8'),
+      budgetBytes,
+      trimmedSections: [...new Set(trimmedSections)],
+      sectionBytes: measureSections(doc),
+    };
+
+    return {
+      payload,
+      promptVersion,
+      planFormat,
+      meta,
+    };
+  };
+  if (params.performance) {
+    // 原文仅通过带编号的行输入，不重复发送原稿和素材。保留已确认的选角与档案，超预算先缩小当前块。
+    const doc = {
+      phase: params.chunkIndex === 0 ? 'opening' : 'continuation',
+      workTitle: params.workTitle,
+      episodeTitle: params.episodeTitle,
+      episodeNumber: params.episodeNumber,
+      mode: params.mode,
+      workSynopsis,
+      storyOutline: params.storyOutline,
+      needOpeningOutline: params.needOpeningOutline,
+      cast: params.cast.map(({ id, name, roleType, aliases, storyProfile, voiceId, gender, ageBand }) => ({
+        id,
+        name,
+        roleType,
+        aliases,
+        storyProfile,
+        gender,
+        ageBand,
+        locked: !!voiceId,
+      })),
+      actingMemory: relevantMemory,
+      ...params.performance,
+    };
+    trimmedSections.splice(0, trimmedSections.length, ...trimmedSections.filter((s) => s === 'workSynopsis'));
+    const payload = JSON.stringify(doc);
+
+    return finish(doc, payload, Buffer.byteLength(payload, 'utf8'));
+  }
 
   const fullRawDoc = {
     indexedLines: params.planFormat === 'indexed_script',
@@ -533,35 +600,7 @@ export const buildPrepareChunkContext = (params: {
       planFormat = 'full';
     }
   }
-  const promptVersion = episodePlanPromptVersion(planFormat);
-  const meta: ContextMeta = {
-    taskKind: 'prepare',
-    promptVersion,
-    planFormat,
-    sources: {
-      workId: params.workId,
-      episodeId: params.episodeId,
-      bookRev: params.bookRev,
-      sourceRev: params.sourceRev,
-      chunkIndex: params.chunkIndex,
-      totalChunks: params.totalChunks,
-      hasFullBookOutline: Boolean(doc.storyOutline && doc.storyOutline === params.storyOutline),
-      actingMemoryCount: Array.isArray(doc.actingMemory) ? doc.actingMemory.length : 0,
-      assetCandidateCount: Array.isArray(doc.localSoundLibrary) ? doc.localSoundLibrary.length : 0,
-    },
-    rawBytes,
-    finalBytes: Buffer.byteLength(payload, 'utf8'),
-    budgetBytes,
-    trimmedSections: [...new Set(trimmedSections)],
-    sectionBytes: measureSections(doc),
-  };
-
-  return {
-    payload,
-    promptVersion,
-    planFormat,
-    meta,
-  };
+  return finish(doc, payload, rawBytes);
 };
 
 /**

@@ -51,7 +51,15 @@ export const normalizeQwenWav = (bytes: Buffer, duration?: number): Buffer => {
 export const waveInfo = (
   bytes: Buffer,
   includeWave = false
-): { rate: number; channels: number; bits: number; seconds: number; wave?: number[] } => {
+): {
+  rate: number;
+  channels: number;
+  bits: number;
+  seconds: number;
+  dataStart: number;
+  size: number;
+  wave?: number[];
+} => {
   const invalid = new SpeechError('WAV 文件损坏或不完整。');
   if (
     bytes.length < 44 ||
@@ -96,7 +104,7 @@ export const waveInfo = (
     i = start + length + (length % 2);
   }
   if (!frame || !size || size % frame) throw invalid;
-  const info = { seconds: size / frame / rate, rate, channels, bits };
+  const info = { seconds: size / frame / rate, rate, channels, bits, dataStart, size };
   if (!includeWave) return info;
   // 入库列表只需 28 个峰值，逐个采样取绝对值，避免左右声道抵消。
   const wave = Array<number>(28).fill(0);

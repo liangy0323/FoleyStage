@@ -3,7 +3,7 @@
     v-model="dialogVisible"
     :body-padding="assisting"
     :class="{ 'voice-design-dialog--with-player': Boolean(currentTrack) }"
-    :title="assisting ? 'AI 整理提示词' : dialogTitle"
+    :title="assisting ? 'AI 整理提示词' : '千问 · ' + dialogTitle"
     :width="640"
     align-center
     destroy-on-close
@@ -32,8 +32,9 @@
       <div v-if="props.characterName" class="voice-design-form__link-banner">
         <base-icon icon="Users" :size="15" aria-hidden="true" />
         <span>
-          正在为<strong>《{{ props.novelTitle || '当前作品' }}》· {{ props.characterName }}</strong>
-          设计专属声线。{{ props.adviceSource ? props.adviceSource + '，可调整。' : '' }}保存后加入「我的音色」并绑定。
+          正在为<strong>《{{ props.novelTitle || '当前作品' }}》· {{ props.characterName }}</strong> 设计专属声线。{{
+            props.adviceSource ? props.adviceSource + '，可调整。' : ''
+          }}保存后加入「我的音色」并绑定。
         </span>
       </div>
 
@@ -147,9 +148,7 @@
             <template v-if="candidates.length === 1">
               当前样音已就绪（{{ formatDuration(activeCandidate?.previewDurationSec ?? 0) }}）
             </template>
-            <template v-else>
-              已生成 {{ candidates.length }} 个候选，点击切换对比，保存时仅采用当前选中项
-            </template>
+            <template v-else> 已生成 {{ candidates.length }} 个候选，点击切换对比，保存时仅采用当前选中项 </template>
           </span>
           <base-button
             v-if="unadoptedOtherCandidates.length > 0"
@@ -228,7 +227,10 @@
           </base-button>
         </div>
 
-        <div v-if="lastErrorJob && lastErrorJob.state === 'unknown' && showErrorDetails" class="voice-design-form__details">
+        <div
+          v-if="lastErrorJob && lastErrorJob.state === 'unknown' && showErrorDetails"
+          class="voice-design-form__details"
+        >
           <div>
             <span>任务编号：</span>
             <code class="u-tabular">{{ lastErrorJob.id }}</code>
@@ -261,7 +263,8 @@
       <div class="voice-design-form__notice">
         <base-icon icon="Info" :size="14" aria-hidden="true" />
         <span v-if="settings.isQwenReady">
-          所选性别与年龄会自然融入声音描述参与生成；首次生成或「换一个」均会创建云端音色并占用名额，仅保存当前选中的候选。
+          千问设计免费，首次生成或「换一个」均占用 1
+          个云端音色名额，余量待核对。性别与年龄参与生成，仅保存选中候选。额外合成试镜与正式配音按量计费。
         </span>
         <template v-else>
           <span>生成前请先配置百炼千问，返回后保留当前输入。</span>
@@ -491,7 +494,9 @@ const unadoptedOtherCandidates = computed<VoiceDesignCandidate[]>(() =>
   candidates.value.filter((item) => item.uid !== activeCandidate.value?.uid && Boolean(item.parentJobId || item.jobId))
 );
 
-const canSave = computed<boolean>(() => Boolean(activeCandidate.value) && !isBusy.value && !promptConflict.value.hasConflict);
+const canSave = computed<boolean>(
+  () => Boolean(activeCandidate.value) && !isBusy.value && !promptConflict.value.hasConflict
+);
 
 const saveButtonText = computed<string>(() => {
   if (saveFailed.value) return '重试保存';
@@ -758,7 +763,8 @@ const runCleanup = async (ids: string[], fromActiveList: boolean): Promise<void>
   const ok = await confirmDialog({
     type: 'danger',
     title: `清理 ${ids.length} 个未采用的云端候选？`,
-    message: '仅删除未保存、未绑定的临时云端候选以释放百炼音色名额，绝不影响已选中的候选或已入库音色，并保留原始核账记录。',
+    message:
+      '仅删除未保存、未绑定的临时云端候选以释放百炼音色名额，绝不影响已选中的候选或已入库音色，并保留原始核账记录。',
     confirmText: '确认清理',
   });
   if (!ok) return;

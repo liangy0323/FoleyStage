@@ -1,3 +1,4 @@
+import type { SpeechEngine } from '@foleystage/shared';
 import { speechError } from '@/services/modules/desktop-voice';
 import { confirmDialog, toast, useAudioPlayer, useLibraryPages } from '@/composables';
 import { useVoiceLibraryStore } from '@/stores';
@@ -5,7 +6,12 @@ import type { VoiceActorOption, VoiceDesignListController, VoiceSource, VoiceTab
 import { matchesVoice, projectAvatar, voiceAgeOptions, voiceGenderOptions } from '@/utils';
 
 const VOICE_SOURCES: readonly { value: VoiceSource; label: string }[] = [
-  { value: 'design', label: '我的音色' },
+  { value: 'design', label: '音色设计' },
+  { value: 'clone', label: '音色克隆' },
+];
+
+const ARK_SOURCES: typeof VOICE_SOURCES = [
+  { value: 'preset', label: '内置音色' },
   { value: 'clone', label: '音色克隆' },
 ];
 
@@ -24,6 +30,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
   const voiceStore = useVoiceLibraryStore();
   const player = useAudioPlayer();
 
+  const engine = ref<SpeechEngine>('qwen');
   const activeTab = ref<VoiceSource>(resolveInitialTab(route.query.action, route.query.tab));
   const isDesignDialogOpen = ref(false);
   const editingVoice = ref<VoiceActorOption | undefined>(undefined);
@@ -38,16 +45,17 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
   const isReady = computed<boolean>(() => voiceStore.ready);
   const loadFailed = computed<boolean>(() => voiceStore.loadFailed);
 
+  const catalog = computed(() =>
+    voiceStore.voices.filter((item) => (engine.value === 'ark' ? item.source === 'preset' : item.source !== 'preset'))
+  );
   const tabs = computed<readonly VoiceTabItem[]>(() =>
-    VOICE_SOURCES.map((tab) => ({
+    (engine.value === 'ark' ? ARK_SOURCES : VOICE_SOURCES).map((tab) => ({
       ...tab,
-      count: voiceStore.voices.filter((item) => item.source === tab.value).length,
+      count: catalog.value.filter((item) => item.source === tab.value).length,
     }))
   );
 
-  const voices = computed<VoiceActorOption[]>(() =>
-    voiceStore.voices.filter((item) => item.source === activeTab.value)
-  );
+  const voices = computed<VoiceActorOption[]>(() => catalog.value.filter((item) => item.source === activeTab.value));
 
   const filtered = computed<VoiceActorOption[]>(() =>
     voices.value.filter(
@@ -83,7 +91,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
   };
 
   const beginBatch = (): void => {
-    batching.value = true;
+    if (engine.value === 'qwen') batching.value = true;
   };
 
   const toggleCardSelection = (voice: VoiceActorOption): void => {
@@ -96,6 +104,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
    */
   const consumeDesignAction = (): void => {
     if (route.query.action !== 'design') return;
+    engine.value = 'qwen';
     activeTab.value = 'design';
     isDesignDialogOpen.value = true;
     const nextQuery = { ...route.query };
@@ -116,7 +125,8 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
     () => route.query.tab,
     (nextTab) => {
       const matched = VOICE_SOURCES.find((item) => item.value === nextTab)?.value;
-      if (matched && matched !== activeTab.value) {
+      if (matched) {
+        engine.value = 'qwen';
         activeTab.value = matched;
       }
     }
@@ -127,6 +137,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
   };
 
   const remove = async (single?: VoiceActorOption): Promise<void> => {
+    if (engine.value === 'ark') return;
     const targets = single ? [single] : [...selected.value];
     if (!targets.length) return;
 
@@ -209,10 +220,15 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
   onScopeDispose(exitBatch);
 
   const openClone = (): void => {
+    if (engine.value !== 'qwen') return;
     void router.push({ name: 'voice-design-clone' });
   };
 
   const openDetail = (voice: VoiceActorOption): void => {
+    if (voice.source === 'preset') {
+      void preview(voice);
+      return;
+    }
     editingVoice.value = voice;
     isDetailOpen.value = true;
   };
@@ -225,6 +241,20 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
   };
   onScopeDispose(cancelPending);
   watch([activeTab, isDesignDialogOpen], cancelPending);
+  watch(
+    engine,
+    (value) => {
+      cancelPending();
+      player.closePlayer();
+      isDetailOpen.value = false;
+      editingVoice.value = undefined;
+      exitBatch();
+      reset();
+      activeTab.value = value === 'ark' ? 'preset' : 'design';
+      resetPage();
+    },
+    { flush: 'sync' }
+  );
   const preview = async (voice: VoiceActorOption): Promise<void> => {
     const seq = ++request;
     loadingVoice.value = '';
@@ -247,8 +277,8 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
         id: voice.id,
         title: voice.label,
         subtitle: meta?.previewText || voice.style,
-        badge: VOICE_SOURCES.find((tab) => tab.value === voice.source)?.label,
-        coverUrl: meta?.coverUrl || projectAvatar(voice.id),
+        badge: tabs.value.find((tab) => tab.value === voice.source)?.label,
+        coverUrl: voice.avatarUrl || meta?.coverUrl || projectAvatar(voice.id),
         duration: meta?.previewDurationSec ?? 0,
         audioUrl,
         releaseOnClose: voiceUrlOwned,
@@ -262,6 +292,7 @@ export const useVoiceDesignList = (): VoiceDesignListController => {
 
   return {
     player,
+    engine,
     loadingVoice,
     isReady,
     loadFailed,

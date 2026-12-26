@@ -9,7 +9,8 @@
 - `service.ts`：`createEpisodeProductionService(db, settings, deps)` — 统一后台制作流水线与试制、整集配音、混音、恢复门面。
 - `run-manager.ts`：`createProductionRunManager`、`readProductionRunSnapshotFromDb`、`readLatestResumableProductionRun` — 统一承载单段试制、整集制作、局部返录与纯混音的预检、单次确认、音效生成与挂接、范围复核（`verifying_scope`）、人声合成、本地混音、主动停止、切页重连（单调 `seq`）与重启恢复。
 - `effect-planner.ts`：`buildEffectSpeechInput`、`planScopedEffects` — 主进程统一待生成音效去重与回执预检。
-- `vocal-planner.ts`：`planVocalScope` — 零写库、零计费的纯人声范围预检与 `verifying_scope` 复用引擎。
+- `vocal-planner.ts` 的 `planVocalScope` 统一试制、整集与返录的只读预检，检查作品引擎、角色引用和本地录音复用条件。正式任务统一使用 `planRunScope`。`planAuthorizedScope` 仅用于旧版千问接口。
+- `prompt-compiler.ts` 按场编译导演稿，`audio-request.ts` 构造两家请求。`ark.ts` 负责方舟提交与独立下载，`ark-recording.ts` 在下载前保存回执，`usage.ts` 记录用量折算。新场景试制录音在明确采用前不替换现有选段。
 - `scope-hash.ts`：`computeVocalScopeHash`、`computeApprovedScopeHash` — 将授权音效引起的预期 `script_rev` 递增与外部角色换绑/台词修改/拆段变化严格解耦。
 - `trial.ts`：`createTrialActions` — `planSegmentTrial`、`cancelTrialQuote`、`confirmSegmentTrial`、`readSegmentAudio`（兼容既有单段直调契约）。
 - `episode-produce.ts`：`createProduceActions` — `planEpisodeProduce`、`cancelProduceQuote`、`confirmEpisodeProduce`、`readMixAudio`（兼容既有整集直调契约）。
@@ -39,6 +40,7 @@
 - 单段试制、整集制作、局部返录与纯混音共享统一 `productionJobId` 流水线：单次用户确认覆盖授权音效与人声范围；授权音效挂接引起的 `script_rev` 预期递增自动通过 `verifying_scope`，而制作期间外部换绑角色、改词或拆段立即暂停在 `scope_changed` 且绝不发起人声计费。
 - 单段最多 3 种参考音色、预估不超过 120 秒；编译提示词严格按稳定 `characterId` 映射至 `@voice1..3`，禁止将内部 ID、文件路径或独立音效塞入朗读文本。
 - 严格遵循「规划报价 → 用户双项确认（计费 + 参考上传）→ 发送 `sending`」机制，所有在途/兼容判断均受 SQLite 触发器与视图（`compatible_takes`、`guard_send`、`requests_billing`）保护。
+- 报价期限约束本次确认。已确认的任务按原清单逐笔校验并执行，跨期不重签。人声请求的响应总期限为 600 秒，响应体空闲上限 95 秒，另给下载 120 秒。超时待核账，禁止自动重发。
 - 已有兼容且音色一致的段落录音自动复用；全部复用时走 `remix_only` 纯本地多轨重混，新增云端语音请求恒为 0。
 - 导出仅允许当前最新剧本对应的完整成片；支持 WAV / MP3 320 / FLAC / 三轨分轨包 + 可选 LRC 字幕 + 统一响度增益，遵守同名自动顺延不覆盖原则。
 

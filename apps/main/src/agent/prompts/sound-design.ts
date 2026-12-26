@@ -2,13 +2,11 @@ import { z } from 'zod';
 import type { DirectorSoundChange } from '@foleystage/shared';
 import type { SoundCueOutput } from '@/types';
 
-export const SOUND_DESIGN_VERSION = 'sound-design@1.0.0';
+export const SOUND_DESIGN_VERSION = 'sound-design@2.0.0';
 
-/**
- * 声音安排核心提示词规则（区分随段场景声与独立音效/环境声/配乐）。
- */
+/** 人声、动作和环境共用一段表演，历史独立轨只保留读取和编辑能力。 */
 export const SOUND_DESIGN_RULES =
-  '区分随段合成的场景声音（segment.sceneSound）与独立音效/环境声/配乐（soundCues）。只在同一声音安排一次，缺依据保留安静，不默认铺满配乐。如提供的本地素材库中存在准确匹配才填 libraryItemId，否则留 null（待匹配），绝不张冠李戴。';
+  '只做随段声音指导。用可听见的动作写清空间、远近、声源、触发时机、进入和退出，音乐按需留白，不盖台词。电子提示、消息、来电、通话按原文区分，不能把消息改成来电。禁止独立音轨、素材匹配和音效任务。';
 
 export const soundCueOutputSchema = z.object({
   id: z.string().trim().min(1).max(64),

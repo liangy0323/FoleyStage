@@ -31,6 +31,7 @@ export type WorksChannel =
   | 'works:get'
   | 'works:create'
   | 'works:update'
+  | 'works:configure-engine'
   | 'works:delete'
   | 'works:save-character'
   | 'works:bind-character-voice'
@@ -66,8 +67,6 @@ export type EpisodesChannel =
   | 'episodes:director-progress'
   | 'episodes:director-accept'
   | 'episodes:director-undo'
-  | 'episodes:save-sound-cue'
-  | 'episodes:remove-sound-cue'
   | 'episodes:toggle-segment-break'
   | 'episodes:update-segment-sound'
   | 'episodes:plan-segment-trial'
@@ -87,6 +86,8 @@ export type EpisodesChannel =
   | 'episodes:get-active-production-job'
   | 'episodes:resume-production-job'
   | 'episodes:production-job-event'
+  | 'episodes:player-open'
+  | 'episodes:player-action'
   | 'episodes:mix-audio'
   | 'episodes:recover'
   | 'episodes:export-mix'
@@ -96,14 +97,9 @@ export type EpisodesChannel =
  * 主进程与安全桥接层约定的全部通道。
  */
 export type IpcChannel =
-  | 'library:audio'
   | 'library:voices'
   | 'library:update-voice'
-  | 'library:import-asset'
-  | 'library:remove-assets'
-  | 'library:pack-status'
   | 'library:delete-voices'
-  | 'library:assets'
   | 'library:stats'
   | 'library:works'
   | 'library:activity'
@@ -115,7 +111,6 @@ export type IpcChannel =
   | 'speech:history'
   | 'speech:recover'
   | 'speech:sample'
-  | 'speech:download-sfx'
   | 'speech:save'
   | 'speech:cleanup-candidates'
   | 'agent:start'
@@ -127,6 +122,7 @@ export type IpcChannel =
   | WindowChannel
   | FileChannel
   | 'settings:read'
+  | 'settings:preflight-speech'
   | 'settings:apply'
   | 'settings:inspect-local'
   | 'settings:clear-cache'
@@ -393,7 +389,7 @@ export interface FileAPI {
  * Preload 通过 contextBridge 暴露给渲染进程的完整桥接接口
  */
 export interface IpcBridge {
-  onTaskStatus: (listener:(id:string, message:string)=>void)=>()=>void;
+  onTaskStatus: (listener: (id: string, message: string) => void) => () => void;
   /**
    * 受限的模型任务与进度订阅。
    */
@@ -403,6 +399,7 @@ export interface IpcBridge {
   /** 作品列表、空作品创建、编辑与永久删除。 */
   works: import('./works').WorksAPI;
   /** 单集创建、五步准备与导演台剧本核对。 */
+  openPlayer: (workId: string, episodeId: string) => Promise<void>;
   episodes: import('./episodes').EpisodesAPI;
   speech: import('./speech').SpeechAPI;
   /**
@@ -424,4 +421,22 @@ export interface IpcBridge {
    * 文件路径获取等本地文件辅助能力
    */
   file: FileAPI;
+}
+
+/** 播放器只接收本作品的集数、可播放状态和当前集的母带与台词。 */
+export interface PlayerTrack {
+  workId: string;
+  title: string;
+  episode: string;
+  cover?: string;
+  audio: Uint8Array;
+  lines: Array<{ text: string; startMs: number }>;
+  episodeIndex: number;
+  episodes: Array<{ index: number; playable: boolean }>;
+}
+
+export interface PlayerBridge {
+  load: (episodeIndex?: number) => Promise<PlayerTrack>;
+  minimize: () => void;
+  close: () => void;
 }

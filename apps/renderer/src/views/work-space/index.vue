@@ -3,6 +3,7 @@
     v-if="work && extractingCast"
     :work-id="work.id"
     :title="work.title"
+    :engine="work.speechEngine"
     :mode="work.defaultMode"
     :excerpts="castSampleExcerpts"
     :outline-md="work.outlineMd || ''"
@@ -22,6 +23,7 @@
     :title="work.title"
     :file-name="resumingManuscript.fileName"
     :body="resumingManuscript.body"
+    :engine="work.speechEngine"
     :mode="work.defaultMode"
     :outline-md="work.outlineMd || ''"
     :existing="work.characters"
@@ -125,10 +127,13 @@
         </base-empty>
 
         <div v-else-if="filteredEpisodes.length > 0" class="work-space__episodes">
-          <button
+          <div
+            role="button"
+            tabindex="0"
+            @keydown.enter.self="handleOpenEpisode(ep.id)"
+            @keydown.space.self.prevent="handleOpenEpisode(ep.id)"
             v-for="ep in filteredEpisodes.slice(0, episodeLimit)"
             :key="ep.id"
-            type="button"
             class="app-card app-card--interactive work-space__episode"
             @click="handleOpenEpisode(ep.id)"
           >
@@ -144,11 +149,19 @@
             <small :class="{ 'is-ready': episodeState(ep) === 'ready' }">
               {{ statusLabels[episodeState(ep)] }}{{ ep.durationText ? ` · ${ep.durationText}` : '' }}
             </small>
+            <base-button
+              v-if="episodeState(ep) === 'ready' && ep.mixRev"
+              size="sm"
+              variant="ghost"
+              @click.stop="handleListen(ep.id)"
+            >
+              <base-icon icon="Play" :size="14" aria-hidden="true" />听成片
+            </base-button>
             <span class="work-space__action">
               {{ episodeState(ep) === 'planned' ? '开始制作' : '继续制作' }}
               <base-icon icon="ArrowRight" :size="14" aria-hidden="true" />
             </span>
-          </button>
+          </div>
 
           <p v-if="filteredEpisodes.length > 50" class="work-space__count u-tabular">
             已显示 {{ Math.min(episodeLimit, filteredEpisodes.length) }} / {{ filteredEpisodes.length }} 集
@@ -176,12 +189,7 @@
               aria-label="选择原稿"
               @update:model-value="selectedPlanIndex = 0"
             />
-            <base-button
-              size="sm"
-              variant="primary"
-              :loading="openingPlanEpisode"
-              @click="handleOpenOrCreatePlanPart"
-            >
+            <base-button size="sm" variant="primary" :loading="openingPlanEpisode" @click="handleOpenOrCreatePlanPart">
               {{ activePlanPart.episodeId ? '打开本集' : '制作这一集' }}
             </base-button>
           </div>
@@ -193,7 +201,11 @@
           />
         </template>
 
-        <base-empty v-else title="还没有导入的原稿" description="整本导入后可在这里管理分集，单集原文可在导演台对照。" />
+        <base-empty
+          v-else
+          title="还没有导入的原稿"
+          description="整本导入后可在这里管理分集，单集原文可在导演台对照。"
+        />
       </section>
     </section>
 
@@ -519,6 +531,14 @@ const handleOpenOrCreatePlanPart = async (): Promise<void> => {
 
 const handleBack = (): void => {
   void router.push({ name: 'dramas' });
+};
+
+const handleListen = async (episodeId: string): Promise<void> => {
+  try {
+    await window.electronAPI!.openPlayer(dramaId.value, episodeId);
+  } catch {
+    toast.error('成片暂时无法播放，请检查文件或刷新后重试。');
+  }
 };
 
 const handleOpenEpisode = (episodeId: string): void => {

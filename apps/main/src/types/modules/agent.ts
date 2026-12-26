@@ -30,12 +30,13 @@ export type PromptTaskKind =
   | 'prepare'
   | 'director'
   | 'research'
+  | 'story_profile'
   | 'story';
 
 /**
  * 单集剧本规划的显式协议模式（取代易受字段顺序影响的 JSON 字符串前缀判断）。
  */
-export type EpisodePlanFormat = 'full' | 'indexed_script' | 'compact';
+export type EpisodePlanFormat = 'full' | 'indexed_script' | 'compact' | 'performance';
 
 export type PromptValidationResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -103,6 +104,14 @@ export interface BookResearchPromptOutput {
   summary: string;
   outlineMd: string;
   sourceNote: string;
+}
+
+/** 仅提供作者提交的资料与前段整理结果，不引入外部检索。 */
+export interface StoryProfilePromptInput {
+  workTitle: string;
+  author: string;
+  currentOutlineMd: string;
+  source: { part: number; total: number; text: string };
 }
 
 export interface StoryOutlinePromptInput {
@@ -270,6 +279,8 @@ export interface PreviousTailItem {
 }
 
 export interface CharacterContextItem {
+  gender?: string;
+  ageBand?: string;
   id: string;
   name: string;
   roleType: string;

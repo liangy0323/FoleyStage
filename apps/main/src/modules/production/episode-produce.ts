@@ -8,9 +8,7 @@ import type {
   EpisodeStudioDetail,
   PlanEpisodeProduceInput,
   PlanEpisodeProduceResult,
-  ProduceSegmentPlanItem,
   ReadMixAudioInput,
-  TrialReferenceDisclosure,
 } from '@foleystage/shared';
 import { sha, SpeechError } from '@/infrastructure/audio';
 import { transaction } from '@/infrastructure/database';
@@ -21,19 +19,16 @@ import { NEXT } from '@/modules/voices/qwen';
 import { rootOf, WorkError } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
 import { renderAndCommitMix } from './mix-commit';
-import { actingDirection, compileNextSegmentPrompt } from './prompt-compiler';
+import { planAuthorizedScope } from './vocal-planner';
 import { executeSendingRequest } from './recordings';
-import { resolveAuthorizedVoiceRef } from './references';
 import {
   ADAPTER_VERSION,
   cancelQuoteSchema,
   confirmProduceSchema,
   hashJson,
-  PENDING_REQUEST_SQL,
   planProduceSchema,
   readMixAudioSchema,
 } from './schemas';
-import { MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
 
 export const createProduceActions = (
   db: DatabaseSync,
@@ -81,346 +76,25 @@ export const createProduceActions = (
         issues: ['本集剧本已更新，请刷新后重新核对范围。'],
       };
     }
-    if (!detail.segments.length || !detail.lines.length) {
-      return {
-        ok: false,
-        code: 'PRECHECK',
-        message: '当前剧本没有任何台词或连录段。',
-        firstIssueLineId: null,
-        issues: ['当前剧本没有任何台词或连录段。'],
-      };
-    }
-
-    const charById = new Map(detail.work.characters.map((c) => [c.id, c]));
-    const precheckIssues: string[] = [];
-    let firstIssueLineId: string | null = null;
-    for (const line of detail.lines) {
-      const char = line.characterId ? charById.get(line.characterId) : undefined;
-      let lineHasIssue = false;
-      if (!char) {
-        precheckIssues.push(`第 ${line.position} 句尚未确认说话人。`);
-        lineHasIssue = true;
-      } else if (!char.voiceId) {
-        precheckIssues.push(`第 ${line.position} 句的角色「${char.name}」尚未选择音色。`);
-        lineHasIssue = true;
-      }
-      if (!line.direction?.trim()) {
-        precheckIssues.push(`第 ${line.position} 句缺少演播指导。`);
-        lineHasIssue = true;
-      }
-      if (lineHasIssue && !firstIssueLineId) firstIssueLineId = line.id;
-    }
-    if (precheckIssues.length > 0) {
-      return { ok: false, code: 'PRECHECK', message: precheckIssues[0], firstIssueLineId, issues: precheckIssues };
-    }
-
-    const blocked = detail.segments.filter((s) => s.limit);
-    if (blocked.length) {
-      const issues = blocked.map(
-        (s) =>
-          `第 ${s.firstPosition}–${s.lastPosition} 句：${s.limit!.reason}${s.limit!.cuts.length ? '，请在段头按建议拆分。' : ''}`
-      );
-      return { ok: false, code: 'LIMIT', firstIssueLineId: blocked[0].firstLineId, issues, message: issues[0] };
-    }
-    const pendingCueLabels = detail.soundCues
-      .filter((c) => c.decision === 'pending' && !c.autoGenerate)
-      .map((c) => c.label);
-    const lineById = new Map(detail.lines.map((l) => [l.id, l]));
-
-    const allHaveCompatibleTake = detail.segments.every((seg) => Boolean(seg.recording));
-    if (allHaveCompatibleTake) {
-      const reuseSegments: ProduceSegmentPlanItem[] = detail.segments.map((seg, idx) => {
-        const segLines = seg.lineIds.map((id) => lineById.get(id)!).filter(Boolean);
-        const names = [...new Set(segLines.map((l) => charById.get(l.characterId!)?.name || '待确认'))];
-        return {
-          segmentId: seg.id,
-          segmentNumber: idx + 1,
-          firstPosition: seg.firstPosition,
-          lastPosition: seg.lastPosition,
-          lineCount: segLines.length,
-          sceneSound: seg.sceneSound,
-          characterNames: names,
-          reused: true,
-          legacyMultiVoice: seg.recording?.legacyMultiVoice,
-          reusedDurationMs: seg.recording?.durationMs ?? null,
-        };
-      });
-
-      let workspaceId = '';
-      try {
-        workspaceId = (await settings.speechConnection()).workspaceId;
-      } catch {
-        // 纯本地更新混音不强依赖百炼空间
-      }
-
+    const plan = await planAuthorizedScope(db, settings, detail, { scope: 'episode' });
+    if (!plan.ok) return plan;
+    const { recordSegments, reuseSegments, plannedJobs, references: disclosures, pendingCueLabels, workspaceId } = plan;
+    if (plan.mode === 'remix_only')
       return {
         ok: true,
         mode: 'remix_only',
         quoteId: '',
-        model: NEXT,
+        model: plan.model,
         workspaceId,
         expiresAtMs: Date.now() + deps.quoteTtlMs,
         estimatedMicros: 0,
-        recordSegments: [],
+        recordSegments,
         reuseSegments,
         newLineCount: 0,
-        reusedLineCount: detail.lines.length,
-        references: [],
+        reusedLineCount: plan.reusedLineCount,
+        references: disclosures,
         pendingCueLabels,
       };
-    }
-
-    let speechConfig: SpeechConnection;
-    try {
-      speechConfig = await settings.speechConnection();
-    } catch (error) {
-      const msg = error instanceof SettingsError ? error.message : '尚未配置百炼千问语音服务，请前往设置完成配置。';
-      return { ok: false, code: 'CONFIG', message: msg, firstIssueLineId: null, issues: [msg] };
-    }
-
-    const root = rootOf(db);
-    const resolvedRefCache = new Map<
-      string,
-      | {
-          ok: true;
-          refId: string;
-          voiceId: string;
-          voiceName: string;
-          voiceVersion: string;
-          assetId: string;
-          sha256: string;
-          durationMs: number;
-          bytes: number;
-          mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
-          source: 'design' | 'clone' | 'builtin' | 'derived';
-          rightsRef: string;
-        }
-      | { ok: false; code: 'RIGHTS' | 'REFERENCE'; message: string }
-    >();
-
-    const recordSegments: ProduceSegmentPlanItem[] = [];
-    const reuseSegments: ProduceSegmentPlanItem[] = [];
-    const plannedJobs: Array<{
-      segmentId: string;
-      sceneSound: string | null;
-      inputHash: string;
-      compiledInput: unknown;
-      segLines: Array<{ id: string; characterId: string; slot: number }>;
-      refs: Array<{
-        slot: number;
-        characterId: string;
-        characterName: string;
-        refId: string;
-        voiceId: string;
-        voiceName: string;
-        voiceVersion: string;
-        assetId: string;
-        sha256: string;
-        durationMs: number;
-        bytes: number;
-        mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
-        source: 'design' | 'clone' | 'builtin' | 'derived';
-        rightsRef: string;
-      }>;
-    }> = [];
-    const uniqueDisclosures = new Map<string, TrialReferenceDisclosure>();
-    const refIssues: string[] = [];
-    let rightsFailure = false;
-
-    for (let segIndex = 0; segIndex < detail.segments.length; segIndex++) {
-      const seg = detail.segments[segIndex];
-      const segLines = seg.lineIds.map((id) => lineById.get(id)!).filter(Boolean);
-      const names = [...new Set(segLines.map((l) => charById.get(l.characterId!)?.name || '待确认'))];
-
-      if (seg.recording) {
-        reuseSegments.push({
-          segmentId: seg.id,
-          segmentNumber: segIndex + 1,
-          firstPosition: seg.firstPosition,
-          lastPosition: seg.lastPosition,
-          lineCount: segLines.length,
-          sceneSound: seg.sceneSound,
-          characterNames: names,
-          reused: true,
-          legacyMultiVoice: seg.recording?.legacyMultiVoice,
-          reusedDurationMs: seg.recording.durationMs,
-        });
-        continue;
-      }
-
-      const estimatedMs = seg.estimatedMs ?? segLines.reduce((sum, l) => sum + Math.max(1200, l.body.length * 240), 0);
-      if (estimatedMs > MAX_SEGMENT_ESTIMATED_MS) {
-        const msg = `第 ${segIndex + 1} 段（第 ${seg.firstPosition}–${seg.lastPosition} 句）预估时长约 ${Math.round(estimatedMs / 1000)} 秒，超过千问 Next 单次 120 秒上限，请先拆段。`;
-        return { ok: false, code: 'LIMIT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
-      }
-
-      const voiceSlotMap = new Map<string, number>();
-      const roleSlots: Array<{ characterId: string; characterName: string; voiceId: string; slot: number }> = [];
-      const segResolvedRefs: Array<{
-        slot: number;
-        characterId: string;
-        characterName: string;
-        refId: string;
-        voiceId: string;
-        voiceName: string;
-        voiceVersion: string;
-        assetId: string;
-        sha256: string;
-        durationMs: number;
-        bytes: number;
-        mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
-        source: 'design' | 'clone' | 'builtin' | 'derived';
-        rightsRef: string;
-      }> = [];
-
-      for (const line of segLines) {
-        const char = charById.get(line.characterId!)!;
-        const voiceId = char.voiceId!;
-        let slot = voiceSlotMap.get(voiceId);
-        if (slot === undefined) {
-          slot = voiceSlotMap.size + 1;
-          if (slot > MAX_NEXT_REFS) {
-            const msg = `第 ${segIndex + 1} 段（第 ${seg.firstPosition}–${seg.lastPosition} 句）超过千问 Next 单次最多 ${MAX_NEXT_REFS} 条参考音色上限，请先拆段。`;
-            return { ok: false, code: 'LIMIT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
-          }
-          voiceSlotMap.set(voiceId, slot);
-
-          let resolved = resolvedRefCache.get(voiceId);
-          if (!resolved) {
-            resolved = await resolveAuthorizedVoiceRef(db, root, speechConfig.workspaceId, char.name, voiceId);
-            resolvedRefCache.set(voiceId, resolved);
-          }
-          if (!resolved.ok) {
-            if (resolved.code === 'RIGHTS') rightsFailure = true;
-            if (!refIssues.includes(resolved.message)) refIssues.push(resolved.message);
-          } else {
-            segResolvedRefs.push({ slot, characterId: char.id, characterName: char.name, ...resolved });
-            if (!uniqueDisclosures.has(voiceId)) {
-              uniqueDisclosures.set(voiceId, {
-                slot: uniqueDisclosures.size + 1,
-                characterId: char.id,
-                characterName: char.name,
-                voiceId: resolved.voiceId,
-                voiceName: resolved.voiceName,
-                source: resolved.source,
-                durationMs: resolved.durationMs,
-                bytes: resolved.bytes,
-                rightsRef: resolved.rightsRef,
-              });
-            }
-          }
-        }
-        if (!roleSlots.some((r) => r.characterId === char.id)) {
-          roleSlots.push({ characterId: char.id, characterName: char.name, voiceId, slot });
-        }
-      }
-
-      if (refIssues.length > 0) continue;
-
-      const firstScene = detail.scenes.find((s) => s.id === segLines[0].sceneId);
-      const textPrompt = compileNextSegmentPrompt({
-        sceneContext: [
-          firstScene?.listener && '听众位置：' + firstScene.listener,
-          firstScene?.context,
-          firstScene?.turningPoint && '表演转折：' + firstScene.turningPoint,
-        ]
-          .filter(Boolean)
-          .join('。'),
-        sceneDirection: firstScene?.direction ?? null,
-        carryIn: seg.carryIn,
-        sceneSound: seg.sceneSound,
-        roleSlots: roleSlots.map((item) => ({
-          characterId: item.characterId,
-          characterName: item.characterName,
-          slot: item.slot,
-        })),
-        lines: segLines.map((line) => ({
-          characterId: line.characterId!,
-          characterName: charById.get(line.characterId!)!.name,
-          manualDirection: line.manualFields.includes('direction'),
-          direction: actingDirection(detail, line, line === segLines.at(-1)),
-          body: line.body,
-        })),
-      });
-
-      const compiledInput = {
-        schemaVersion: 1 as const,
-        adapterVersion: ADAPTER_VERSION,
-        model: NEXT,
-        workspaceId: speechConfig.workspaceId,
-        workId,
-        episodeId,
-        segmentId: seg.id,
-        sceneSound: seg.sceneSound,
-        format: 'wav' as const,
-        sampleRate: 48000,
-        channels: 2,
-        textPrompt,
-        lines: segLines.map((line, idx) => ({
-          ordinal: idx + 1,
-          lineId: line.id,
-          characterId: line.characterId!,
-          body: line.body,
-          direction: actingDirection(detail, line, line === segLines.at(-1)),
-          slot: voiceSlotMap.get(charById.get(line.characterId!)!.voiceId!)!,
-        })),
-        refs: segResolvedRefs.map((r) => ({
-          slot: r.slot,
-          refId: r.refId,
-          voiceId: r.voiceId,
-          voiceVersion: r.voiceVersion,
-          assetId: r.assetId,
-          sha256: r.sha256,
-          mime: r.mime,
-        })),
-      };
-      const inputHash = hashJson(compiledInput);
-
-      const inFlight = db.prepare(PENDING_REQUEST_SQL).get(inputHash, workId, episodeId, seg.id, ADAPTER_VERSION);
-      if (inFlight) {
-        const msg =
-          inFlight.state === 'unknown'
-            ? `第 ${segIndex + 1} 段存在结果待核账的合成请求，请先核对百炼账单后再决定是否重录。`
-            : `第 ${segIndex + 1} 段已有正在合成或待下载的请求，请勿重复提交。`;
-        return { ok: false, code: 'IN_FLIGHT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
-      }
-
-      recordSegments.push({
-        segmentId: seg.id,
-        segmentNumber: segIndex + 1,
-        firstPosition: seg.firstPosition,
-        lastPosition: seg.lastPosition,
-        lineCount: segLines.length,
-        sceneSound: seg.sceneSound,
-        characterNames: names,
-        reused: false,
-        reusedDurationMs: null,
-      });
-      plannedJobs.push({
-        segmentId: seg.id,
-        sceneSound: seg.sceneSound,
-        inputHash,
-        compiledInput,
-        segLines: segLines.map((line) => ({
-          id: line.id,
-          characterId: line.characterId!,
-          slot: voiceSlotMap.get(charById.get(line.characterId!)!.voiceId!)!,
-        })),
-        refs: segResolvedRefs,
-      });
-    }
-
-    if (refIssues.length > 0) {
-      return {
-        ok: false,
-        code: rightsFailure ? 'RIGHTS' : 'REFERENCE',
-        message: refIssues[0],
-        firstIssueLineId: null,
-        issues: refIssues,
-      };
-    }
-
-    const disclosures = [...uniqueDisclosures.values()];
     const now = Date.now();
     const expiresAtMs = now + deps.quoteTtlMs;
     const quoteId = randomUUID();
@@ -430,7 +104,7 @@ export const createProduceActions = (
       workId,
       episodeId,
       scriptRev: detail.episode.scriptRev,
-      workspaceId: speechConfig.workspaceId,
+      workspaceId,
       quoteId,
       model: NEXT,
       priceVersion: 'qwen-next-v1',
@@ -455,7 +129,7 @@ export const createProduceActions = (
         workId,
         episodeId,
         detail.episode.scriptRev!,
-        speechConfig.workspaceId,
+        workspaceId,
         manifestHash,
         JSON.stringify(manifest),
         'qwen-next-v1',
@@ -506,7 +180,7 @@ export const createProduceActions = (
       mode: 'record_and_mix',
       quoteId,
       model: NEXT,
-      workspaceId: speechConfig.workspaceId,
+      workspaceId,
       expiresAtMs,
       estimatedMicros: null,
       recordSegments,
@@ -565,11 +239,11 @@ export const createProduceActions = (
     deps.activeProduceLocks.add(lockKey);
     try {
       const current = await deps.readDetail(workId, episodeId);
-      if (!current || current.episode.scriptRev !== baseScriptRev) {
+      if (!current || current.work.speechEngine !== 'qwen' || current.episode.scriptRev !== baseScriptRev) {
         return {
           state: 'expired',
           code: 'STALE',
-          message: '本集剧本已更新，请重新核对制作范围。',
+          message: '剧本或配音引擎已更新，请重新核对制作范围。',
           completedSegments: 0,
           totalSegments: 0,
           providerRequestId: null,
@@ -869,7 +543,6 @@ export const createProduceActions = (
 
         try {
           transaction(db, () => {
-            if (Date.now() >= Number(quoteRow.expires_at)) throw new WorkError('报价已过期，请重新确认剩余制作范围。');
             const updatedReq = db
               .prepare("UPDATE requests SET state = 'sending' WHERE id = ? AND state = 'planned'")
               .run(job.requestId);
@@ -882,7 +555,7 @@ export const createProduceActions = (
           const refreshed = await deps.readDetail(workId, episodeId);
           return {
             state: doneSegments > 0 ? 'partial' : 'expired',
-            code: Date.now() >= Number(quoteRow.expires_at) ? 'QUOTE_EXPIRED' : 'GUARD_REJECTED',
+            code: 'GUARD_REJECTED',
             message: error instanceof Error ? error.message : '本段触发安全拦截，已保留此前成功的录音。',
             completedSegments: doneSegments,
             totalSegments,

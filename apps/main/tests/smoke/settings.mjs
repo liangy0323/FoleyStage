@@ -49,10 +49,17 @@ if (!process.versions.electron) {
       const key = process.env.FOLEY_TEST_VALUE;
       if (process.argv.includes('store')) {
         await service.apply({
+          type: 'saveArk',
+          draft: { apiKey: 'ark-' + key, accessKeys: { accessKeyId: 'AK-test', secretAccessKey: 'secret-' + key }, proxyMode: 'direct', customProxyUrl: '' },
+        });
+        await service.apply({
           type: 'saveSpeech',
           draft: { workspaceId: 'llm-test', apiKey: key, proxyMode: 'direct', customProxyUrl: '' },
         });
       }
+      assert(service.read().ark.hasKey && service.read().ark.hasAccessKeys);
+      assert.match((await service.preflightSpeech('ark')).message, /请先同步/);
+      assert((await service.recordingConnection('ark')).apiKey === 'ark-' + key);
       assert(service.read().speech.hasKey);
       assert(!JSON.stringify(service.read()).includes(key));
       assert((await service.speechConnection()).apiKey === key);

@@ -128,7 +128,6 @@ const menu: readonly { kind: SidebarNavKey; label: string; icon: LucideIconName 
   { kind: 'home', label: '工作台', icon: 'LayoutGrid' },
   { kind: 'dramas', label: '有声剧', icon: 'Headphones' },
   { kind: 'voice-design', label: '音色设计', icon: 'AudioLines' },
-  { kind: 'assets', label: '素材', icon: 'Music' },
 ];
 
 const currentIndex = computed(() => menu.findIndex((item) => item.kind === (route.meta.sidebar ?? route.name)));

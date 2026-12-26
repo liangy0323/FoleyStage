@@ -1,11 +1,10 @@
 import { confirmDialog, toast } from '@/composables';
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
-import { useAssetLibraryStore, useWorkbenchStore } from '@/stores';
+import { useWorkbenchStore } from '@/stores';
 import type {
   DirectorProposal,
   EpisodeMixSummary,
   EpisodeSegment,
-  EpisodeSoundCue,
   EpisodeStudioDetail,
   PlanEpisodeProduceResult,
   PlanProductionJobResult,
@@ -43,6 +42,8 @@ const mapPlanToEpisodeResult = (plan: PlanProductionJobResult): PlanEpisodeProdu
     ok: true,
     mode: ep.mode,
     quoteId: plan.jobId,
+    engine: plan.engine,
+    priceVersion: plan.priceVersion,
     model: plan.model,
     workspaceId: plan.workspaceId,
     expiresAtMs: plan.expiresAtMs,
@@ -71,6 +72,8 @@ const mapPlanToTrialResult = (plan: PlanProductionJobResult): PlanSegmentTrialRe
     lastPosition: trial.lastPosition,
     lineCount: trial.lineCount,
     sceneSound: trial.sceneSound,
+    engine: plan.engine,
+    priceVersion: plan.priceVersion,
     model: plan.model,
     workspaceId: plan.workspaceId,
     expiresAtMs: plan.expiresAtMs,
@@ -92,7 +95,6 @@ export const useStudioProduction = (deps: {
   segments: ComputedRef<EpisodeSegment[]>;
   lineIndexById: ComputedRef<Map<string, number>>;
   issues: ComputedRef<number[]>;
-  scheduledEffects: ComputedRef<EpisodeSoundCue[]>;
   dialog: Ref<'' | 'source' | 'batch' | 'scene' | 'history' | 'export'>;
   isMutating: Ref<boolean>;
   undoTargetRev: Ref<number | null>;
@@ -100,8 +102,6 @@ export const useStudioProduction = (deps: {
   player: AudioPlayerController;
   onReload: () => Promise<void>;
   locate: (index: number, scrollIntoView?: boolean, quoteTarget?: boolean) => void;
-  showCue: (cue?: EpisodeSoundCue) => void;
-  focusSound: (step: number) => void;
 }): Pick<
   UseEpisodeStudioReturn,
   | 'mixes'
@@ -143,7 +143,6 @@ export const useStudioProduction = (deps: {
   reconnectOnMount: () => Promise<void>;
   cleanupProduction: () => void;
 } => {
-  const assetStore = useAssetLibraryStore();
   const workbenchStore = useWorkbenchStore();
 
   const isCheckingGenerate = ref(false);
@@ -270,11 +269,35 @@ export const useStudioProduction = (deps: {
     }
   };
 
-  const handleRecovery = async (action: 'restore' | 'download' | 'acknowledge', requestId?: string): Promise<void> => {
+  const handleRecovery = async (
+    action: 'adopt' | 'discard' | 'restore' | 'download' | 'acknowledge',
+    requestId?: string
+  ): Promise<void> => {
     const { id: episodeId, scriptRev, mixRev } = deps.episode.value;
     const workId = deps.work.value.id;
     const target = selectedMix.value;
     if (deps.isMutating.value || !scriptRev) return;
+    if (action === 'adopt' || action === 'discard') {
+      if (!requestId) return;
+      deps.isMutating.value = true;
+      try {
+        const updated = await getEpisodesService().recover({
+          action,
+          workId,
+          episodeId,
+          requestId,
+          baseScriptRev: scriptRev,
+        });
+        if (deps.work.value.id !== workId || deps.episode.value.id !== episodeId) return;
+        deps.detail.value = updated;
+        toast.success(action === 'adopt' ? '已采用试制录音，下次整集制作将复用此段。' : '已放弃试制，原录音不变。');
+      } catch (error) {
+        toast.error(extractWorkErrorMessage(error, '处理试制录音失败。'));
+      } finally {
+        deps.isMutating.value = false;
+      }
+      return;
+    }
     const version = planVersion;
     const trial = trialState.value;
     const receipt = [trial?.plan, produceState.value?.plan]
@@ -299,7 +322,7 @@ export const useStudioProduction = (deps: {
       receipt &&
       !(await confirmDialog({
         type: 'danger',
-        title: '第 ' + receipt.segmentNumber + ' 段已核对百炼账单？',
+        title: '第 ' + receipt.segmentNumber + ' 段已核对配音平台账单？',
         message:
           '请求 ' +
           (receipt.providerId || receipt.requestId) +
@@ -326,6 +349,12 @@ export const useStudioProduction = (deps: {
       }
       deps.detail.value = updated;
       await workbenchStore.syncAfterEpisodeChange(true, false);
+      if (action === 'download' && updated.segments.some((s) => s.candidate?.requestId === requestId)) {
+        if (trial) await handleCancelTrial();
+        if (produceState.value) await handleCancelProduce();
+        toast.success('已恢复试制录音，请在对应段回听后选择是否采用。');
+        return;
+      }
       if (action !== 'restore' && version === planVersion) {
         if (trial && trialState.value === trial) {
           const segment = updated.segments.find((item) => item.id === trial.segment.id);
@@ -433,7 +462,8 @@ export const useStudioProduction = (deps: {
     // 单段试制：更新试制弹框中的真实阶段反馈；若离开页面后重连进来且弹框已关闭，用进度条提示当前在途试制
     effectBatch.value = {
       ...effectBatch.value,
-      running: snapshot.state === 'running_sfx' || snapshot.state === 'verifying_scope' || snapshot.state === 'running_speech',
+      running:
+        snapshot.state === 'running_sfx' || snapshot.state === 'verifying_scope' || snapshot.state === 'running_speech',
       message: snapshot.message,
       task: snapshot.activeTaskId ?? '',
     };
@@ -447,7 +477,10 @@ export const useStudioProduction = (deps: {
     }
   };
 
-  const handleSettledSnapshot = async (snapshot: ProductionJobSnapshot, detail?: EpisodeStudioDetail | null): Promise<void> => {
+  const handleSettledSnapshot = async (
+    snapshot: ProductionJobSnapshot,
+    detail?: EpisodeStudioDetail | null
+  ): Promise<void> => {
     activeBackgroundJobId = '';
     effectBatch.value = { ...effectBatch.value, running: false, message: '', task: '' };
 
@@ -456,9 +489,7 @@ export const useStudioProduction = (deps: {
     } else {
       await deps.onReload();
     }
-    if (snapshot.doneEffects > 0) {
-      void assetStore.loadCatalog().catch(() => undefined);
-    }
+
     void workbenchStore.syncAfterEpisodeChange(true, false).catch(() => undefined);
 
     if (snapshot.scope === 'episode') {
@@ -473,11 +504,6 @@ export const useStudioProduction = (deps: {
         }
         toast.success(snapshot.message);
         return;
-      }
-
-      if (snapshot.failedCueId) {
-        const cue = deps.detail.value.soundCues.find((item) => item.id === snapshot.failedCueId);
-        if (cue) deps.showCue(cue);
       }
 
       resumableProductionJob.value = RESUMABLE_PRODUCTION_STATES.has(snapshot.state) ? snapshot : null;
@@ -503,13 +529,11 @@ export const useStudioProduction = (deps: {
         return;
       }
       const segNum = prevTrial?.segment.number;
-      toast.success(segNum ? `第 ${segNum} 段试制完成，现可直接回听` : '单段试制完成，现可直接回听');
+      toast.success((segNum ? `第 ${segNum} 段 · ` : '') + snapshot.message);
       return;
     }
 
     if (snapshot.failedCueId) {
-      const cue = deps.detail.value.soundCues.find((item) => item.id === snapshot.failedCueId);
-      if (cue) deps.showCue(cue);
       trialState.value = null;
       resumableProductionJob.value = RESUMABLE_PRODUCTION_STATES.has(snapshot.state) ? snapshot : null;
       toast.error(snapshot.errorMessage || snapshot.message);
@@ -715,7 +739,6 @@ export const useStudioProduction = (deps: {
 
   const goToSounds = async (): Promise<void> => {
     await handleCancelProduce();
-    deps.focusSound(0);
   };
 
   const handleConfirmProduce = async (approveCost: boolean, consentToUpload: boolean): Promise<void> => {

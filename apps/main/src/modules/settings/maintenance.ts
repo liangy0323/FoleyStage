@@ -1,3 +1,4 @@
+import { arkPresets } from '@/modules/voices/ark-presets';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -30,7 +31,7 @@ export const verifyWorkspace = async (root: string): Promise<void> => {
 };
 
 // 只管理可重新下载的内置试听。路径由主进程计算，不接受来自页面的文件名。
-const cacheDirectory = async (root: string, create = false): Promise<string> => {
+export const cacheDirectory = async (root: string, create = false): Promise<string> => {
   let dir = await realpath(root);
   for (const part of ['cache', 'foleystage']) {
     dir = path.join(dir, part);
@@ -71,8 +72,11 @@ const scan = async (
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (dir)
-    for (const name of names) {
+  if (dir) {
+    // 火山样例可在绑定前试听，缓存不以角色是否已使用为前提。
+    const allowed = new Set([...names, ...arkPresets.map((p) => previewName(p.id))]);
+    for (const name of await readdir(dir)) {
+      if (!allowed.has(name)) continue;
       const file = path.join(dir, name);
       const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return null;
@@ -80,6 +84,7 @@ const scan = async (
       });
       if (info?.isFile()) files.push({ file, size: info.size, mtime: info.mtimeMs, ino: info.ino });
     }
+  }
   return { files, revision: digest(JSON.stringify([root, files])) };
 };
 

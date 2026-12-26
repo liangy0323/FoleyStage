@@ -230,8 +230,10 @@ if (!process.versions.electron) {
           Number(find('.studio-overview__stat', '我的有声剧')?.querySelector('strong')?.textContent ?? '-1');
         const statVoiceCount = () =>
           Number(find('.studio-overview__stat', '我的音色')?.querySelector('strong')?.textContent ?? '-1');
-        const statMaterialCounts = () =>
-          list('.studio-overview__materials strong').map((el) => Number((el.textContent || '0').replace(/,/g, '')));
+        const confirmStory = async () => {
+          await click('.story-review__tools button', '暂未设定');
+          await wait(()=>find('.engine-picker'), '确认故事档案后选择引擎');
+        };
 
         if (window.__FOLEYSTAGE_DEV__) throw Error('正式端不应暴露演示开关');
 
@@ -242,7 +244,7 @@ if (!process.versions.electron) {
           await wait(() => find('.entry-card', '整本导入'), '工作台首页');
           await wait(() => statDramaCount() === 0, '空库作品总数为 0');
           assertOk(list('.home-section__title').length === 2, '空库不应展示最近创作区块');
-          assertOk(statMaterialCounts().join(',') === '12,68', '内置素材统计异常');
+          assertOk(!find('.studio-overview__materials'), '素材统计不应出现');
 
           await click('.app-sidebar__item', '有声剧');
           await wait(() => find('.drama-hub__empty', '还没有本地有声剧'), '有声剧空态');
@@ -261,10 +263,7 @@ if (!process.versions.electron) {
 
           await click('.work-create__more summary');
           await wait(() => document.querySelector('.work-create__more')?.hasAttribute('open'), '展开更多作品信息');
-          assertOk(
-            find('.work-fields button', '联网搜索')?.disabled === false,
-            '联网搜索按钮位置正确且已就绪'
-          );
+          assertOk(find('.work-fields button', '联网搜索')?.disabled === false, '联网搜索按钮位置正确且已就绪');
           await shot('07-create-more-open-1366x768.png');
 
           // 5. 工作台「整本导入」入口 + 8b. 上传多章原稿文件、非法文件失败保留输入、切换范围/方式不丢内容
@@ -288,6 +287,51 @@ if (!process.versions.electron) {
           assertOk(
             document.querySelector('.work-create__options input[aria-label="作品名称"]')?.value === '雨夜旧宅',
             '应按文件名自动填充作品名称'
+          );
+          assertOk(find('.work-create footer button', '下一步 · 确认分集')?.disabled, '未选引擎不能提交整本');
+          assertOk(!find('.engine-picker'), '确认档案前不能选引擎');
+          await confirmStory();
+          const help = document.querySelector('button[aria-label="查看引擎对比与费用"]');
+          help.focus();
+          await click('button[aria-label="查看引擎对比与费用"]');
+          await wait(() => find('.base-dialog', '¥138') && find('.base-dialog', '¥15.95'), '未配置也可查看对比');
+          await shot('04a-engine-comparison-1366x768.png');
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await wait(() => !find('.base-dialog', '¥138') && document.activeElement === help, '关闭对比并恢复问号焦点');
+          assertOk(!document.querySelector('.engine-picker input:checked'), '说明不代选引擎');
+          await click('.engine-picker input[value="ark"]');
+          const players = [];
+          const originalAudio = window.Audio;
+          window.Audio = function TrackedAudio(url) {
+            const audio = new originalAudio(url);
+            players.push(audio);
+            return audio;
+          };
+          try {
+            await click('.engine-picker__actions button', '试听同稿样例');
+            if (find('.engine-picker__actions', '暂未提供')) {
+              assertOk(players.length === 0, '没有同稿样例时不加载音频');
+            } else {
+              await wait(() => players[0]?.currentTime > 0, '播放千问本地样例');
+              await click('.engine-picker__actions button', '试听同稿样例');
+              await wait(() => players[1]?.currentTime > 0 && players[0].paused, '火山本地样例与千问互斥播放');
+            }
+          } finally {
+            window.Audio = originalAudio;
+          }
+          assertOk(document.querySelector('.engine-picker input:checked')?.value === 'ark', '试听不改选择');
+          await click('.engine-picker__actions button', '去配置');
+          await wait(() => find('.app-settings__back'), '从卡片进入设置');
+          assertOk(
+            players.every((player) => player.paused),
+            '离开时停止试听'
+          );
+          await click('.app-settings__back');
+          await wait(() => !find('.app-settings__back'), '从配置返回');
+          assertOk(
+            document.querySelector('.engine-picker input:checked')?.value === 'ark' &&
+              document.querySelector('.work-create__paper textarea').value === bookText,
+            '配置返回保留原稿和引擎'
           );
           assertOk(Boolean(find('.base-segmented__item', '确认分集 · 3')), '应识别出 3 章');
           assertOk(
@@ -348,6 +392,8 @@ if (!process.versions.electron) {
           );
           await shot('08a-create-pasted-single-1366x768.png');
 
+          assertOk(find('.work-create footer button', '创建并制作第 1 集')?.disabled, '未选引擎不能提交单集');
+
           // 清空原稿后恢复“创建空作品”，展开更多作品信息填写作者/简介并选预设封面创建第一部空作品
           await click('.work-create__source header button', '清空原稿');
           await wait(() => Boolean(find('.work-create footer button', '创建空作品')), '清空原稿后恢复创建空作品');
@@ -360,10 +406,20 @@ if (!process.versions.electron) {
           assertOk(presetBtns.length === 8, '应有 8 张预设封面');
           presetBtns[1].click();
           await delay(80);
+          await confirmStory();
+          await click('.engine-picker input[value="qwen"]');
           await click('.work-create footer button', '创建空作品');
 
           // 9. 验证创建空作品后的作品空间（含故事档案双栏面板，无原稿目录 Tab，无开发阶段文案）
           await wait(() => find('.drama-hero__title', '停摆的钟'), '进入第一部作品空间');
+          await click('button[aria-label="配音引擎设置"]');
+          await click('.engine-picker input[value="ark"]');
+          await click('.base-dialog__footer button', '取消');
+          assertOk(Boolean(find('.drama-hero__source', '千问 Next')), '取消改选保留原引擎');
+          await click('button[aria-label="配音引擎设置"]');
+          await click('.engine-picker input[value="ark"]');
+          await click('.base-dialog__footer button', '确认更换');
+          await wait(() => find('.drama-hero__source', '火山 Seed-Audio'), '改选保存');
           assertOk(Boolean(find('.drama-hero__source', '有声剧')), '空作品来源标签应为有声剧');
           assertOk(Boolean(find('.drama-hero__meta', '0 集')), '空作品应为 0 集');
           assertOk(Boolean(find('.drama-hero__meta', '1 位角色')), '空作品应自动建立 1 位独立旁白');
@@ -371,16 +427,24 @@ if (!process.versions.electron) {
           assertOk(!find('.base-segmented__item', '原稿目录'), '空作品不应显示原稿目录 Tab');
           assertNoDevJargon('空作品作品空间-剧集');
           await shot('09a-work-space-empty-1366x768.png');
+          await click('.base-page-header button', '角色管理');
+          await click('.role-card button', '选择音色');
+          await wait(() => find('.voice-picker__tab', '内置音色'), '火山角色选声');
+          assertOk(!find('.voice-picker', '全局保留音色') && !find('.voice-picker__tab', '音色克隆'), '跨平台音色隔离');
+          input('.voice-picker input', '悬疑解说');
+          await wait(() => list('.voice-item').length === 1, '搜索旁白');
+          await click('.voice-item__select');
+          await click('.voice-picker__actions button','确认选择');
+          await wait(() => find('.role-card','悬疑解说'), '确认后绑定');
+          await click('.base-dialog__close');
+          await wait(() => !find('.work-cast'), '退出选角');
 
           await click('.base-segmented__item', '故事档案');
           await wait(
             () => find('.story-partner', '故事与大纲') && find('.story-partner', 'AI 编剧'),
             '故事档案双栏布局'
           );
-          assertOk(
-            Boolean(find('.story-partner', '暂时没有故事资料。')),
-            '故事档案空态文案应与原型一致'
-          );
+          assertOk(Boolean(find('.story-partner', '故事背景与人物关系暂未设定')), '已确认的未定说明应保存在首版档案');
           assertNoDevJargon('空作品作品空间-故事档案');
           await shot('09b-work-space-outline-1366x768.png');
 
@@ -392,8 +456,8 @@ if (!process.versions.electron) {
               firstDetail.episodeCount === 0 &&
               firstDetail.characterCount === 1 &&
               firstDetail.manuscriptCount === 0 &&
-              firstDetail.bookRev === 0 &&
-              firstDetail.outlineMd === null &&
+              firstDetail.bookRev === 1 &&
+              firstDetail.outlineMd?.includes('故事背景与人物关系暂未设定') &&
               firstDetail.characters[0]?.id === 'narrator' &&
               firstDetail.characters[0]?.roleType === 'narrator' &&
               firstDetail.hasCustomCover === true,
@@ -407,11 +471,14 @@ if (!process.versions.electron) {
             await delay(40);
             await click('.base-page-header button', '新建有声剧');
             await wait(() => find('.work-create__source'), '打开新建页');
+
             input('.work-create__options input[aria-label="作品名称"]', title);
             await click('.work-create__more summary');
             await wait(() => document.querySelector('.work-create__more')?.hasAttribute('open'), '展开填资料');
             input('.work-fields input[aria-label="作者"]', author);
             input('.work-fields textarea[aria-label="作品简介"]', synopsis);
+            await confirmStory();
+            await click('.engine-picker input[value="qwen"]');
             await click('.work-create footer button', '创建空作品');
             await wait(() => find('.drama-hero__title', title), '进入新作品空间 ' + title);
           };
@@ -523,6 +590,10 @@ if (!process.versions.electron) {
           await wait(() => statDramaCount() === 3 && statVoiceCount() === 1, '重启后恢复 3 部作品与 1 个全局音色');
           await wait(() => list('.recent-card').length === 2, '重启后恢复最近创作 2 部');
           assertOk(
+            (await window.electronAPI.works.list()).some((work) => work.speechEngine === 'ark'),
+            '重启保留改选后的火山引擎'
+          );
+          assertOk(
             list('.recent-card .recent-card__title strong')[0]?.textContent?.trim() === '停摆的钟 · 修订版',
             '重启后最近首位作品未持久化'
           );
@@ -541,8 +612,12 @@ if (!process.versions.electron) {
           await wait(() => document.querySelector('.work-create__more')?.hasAttribute('open'), '宽屏展开更多作品信息');
           await shot('07-create-more-open-1920x1080.png');
 
+          assertOk(!document.querySelector('.engine-picker input:checked'), '仅配置千问也不预选');
+
           // 模拟创建写入失败 -> 回滚且零脏数据
           input('.work-create__options input[aria-label="作品名称"]', '触发创建失败');
+          await confirmStory();
+          await click('.engine-picker input[value="qwen"]');
           await click('.work-create footer button', '创建空作品');
           await wait(() => find('.work-create__error', '创建作品失败'), '展示创建写入失败提示');
           assertOk((await window.electronAPI.works.list()).length === 3, '创建失败后不应产生半成品作品');
@@ -587,7 +662,7 @@ if (!process.versions.electron) {
 
           await click('.app-sidebar__brand');
           await wait(() => statDramaCount() === 2 && statVoiceCount() === 1, '首页同步为 2 部且全局音色不变');
-          assertOk(statMaterialCounts().join(',') === '12,68', '全局素材不受影响');
+          assertOk(!find('.studio-overview__materials'), '素材统计不应出现');
 
           // 删除剩余两部（最后一部从作品空间删除）
           await click('.app-sidebar__item', '有声剧');
@@ -612,7 +687,7 @@ if (!process.versions.electron) {
             list('.recent-card').length === 0 && list('.home-section__title').length === 2,
             '删空后隐藏最近创作'
           );
-          assertOk(statMaterialCounts().join(',') === '12,68', '删空后全局素材保留');
+          assertOk(!find('.studio-overview__materials'), '素材统计不应出现');
 
           return { remaining: 0, stats: await window.electronAPI.library.stats() };
         }
@@ -623,7 +698,7 @@ if (!process.versions.electron) {
           list('.recent-card').length === 0 && list('.home-section__title').length === 2,
           '重启后保持无最近创作'
         );
-        assertOk(statMaterialCounts().join(',') === '12,68', '重启后全局素材保留');
+        assertOk(!find('.studio-overview__materials'), '素材统计不应出现');
         await click('.app-sidebar__item', '有声剧');
         await wait(() => find('.drama-hub__empty', '还没有本地有声剧'), '重启后列表仍为空态');
         return { restartedEmpty: true, stats: await window.electronAPI.library.stats() };

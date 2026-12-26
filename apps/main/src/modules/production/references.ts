@@ -53,7 +53,7 @@ export const resolveAuthorizedVoiceRef = async (
   const voiceRow = db
     .prepare(
       `SELECT id, kind, name, version, workspace_id, sample_asset_id, clone_source_id, job_id, rights_ref, archived_at
-       FROM voices WHERE id = ? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions)`
+       FROM voices WHERE id = ? AND speech_engine='qwen' AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions)`
     )
     .get(voiceId);
 

@@ -220,7 +220,9 @@ const rows = computed(() => {
         i < props.completedChunks
           ? '已核对并保存'
           : i === current.value
-            ? props.draft?.excerpt || props.message || prepareSteps[0].detail
+            ? !running.value && props.reason === 'INVALID_OUTPUT'
+              ? '回复未通过核对，等待重新准备'
+              : props.draft?.excerpt || props.message || prepareSteps[0].detail
             : '等待规划',
     }));
     return [...chunks, ...prepareSteps.slice(1)];

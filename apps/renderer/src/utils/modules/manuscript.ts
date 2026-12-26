@@ -1,4 +1,4 @@
-import { productionText } from '@foleystage/shared';
+import { isStageNote, matchScriptLine, productionText } from '@foleystage/shared';
 import type { BookPlanPart, WorkDefaultMode } from '@foleystage/shared';
 import type { ManuscriptPart, ParsedManuscript } from '@/types';
 
@@ -7,8 +7,6 @@ import type { ManuscriptPart, ParsedManuscript } from '@/types';
  */
 const CHAPTER_HEADING =
   /^[ \t\u3000]*(?:#{1,6}[ \t]+)?第[ \t]*[零〇一二三四五六七八九十百千万两\d]+[ \t]*([章节集回卷])(?:[ \t\u3000·:：、—-][^\r\n]*|(?<=章)[^。；\r\n]{1,36}。?)?[ \t]*\r?$/gmu;
-
-const SCRIPT_DIALOGUE_LINE = /^(?:旁白|[^\n。！？：:]{1,14})[：:]\s*\S/mu;
 
 /**
  * 在本地解析粘贴或导入的原稿，输出连续无重叠的建议分集区间（不调用模型，不改写原文）。
@@ -145,10 +143,23 @@ export const suggestedEpisodeTitle = (title: string): string =>
   title.replace(/^第[\s零〇一二三四五六七八九十百千万两\d]+[章节集回卷][\s·:：、—-]*/u, '').trim() || title;
 
 /**
- * 根据原稿格式建议默认制作方式：含明确“说话人：台词”署名时默认按剧本制作，否则默认有声剧改编。
+ * 明确的旁白或带演法的署名优先。其余原稿按正文署名行占比判断，避免零星冒号把小说切换成剧本。
  */
-export const detectWorkDefaultMode = (body: string): WorkDefaultMode =>
-  SCRIPT_DIALOGUE_LINE.test(productionText(body.slice(0, 12000))) ? 'script' : 'adapt';
+export const detectWorkDefaultMode = (body: string): WorkDefaultMode => {
+  const sample = productionText(body.slice(0, 12000)).replace(CHAPTER_HEADING, '');
+  let lines = 0;
+  let signed = 0;
+  for (const raw of sample.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || isStageNote(line)) continue;
+    lines++;
+    const match = matchScriptLine(line);
+    if (!match) continue;
+    if (match[1] === '旁白' || /^[（(]/u.test(line.slice(match[1].length).trimStart())) return 'script';
+    signed++;
+  }
+  return lines > 0 && signed / lines >= 0.6 ? 'script' : 'adapt';
+};
 
 /**
  * 在作品名称未手工填写时，优先取导入文件名（去除扩展名），其次取文首 Markdown 标题或书名号标题。

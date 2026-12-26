@@ -50,13 +50,6 @@ export const useWorkbench = (): WorkbenchController => {
           unit: '部',
         },
         {
-          name: 'assets',
-          art: studioAvatars.assets,
-          label: '我的素材',
-          bgm: stats.value.bgmCount,
-          sfx: stats.value.sfxCount,
-        },
-        {
           name: 'voice-design',
           art: studioAvatars.voice,
           label: '我的音色',

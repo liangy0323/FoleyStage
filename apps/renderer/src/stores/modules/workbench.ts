@@ -37,8 +37,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
 
   const stats = ref<StudioStatsSnapshot>({
     dramaCount: 0,
-    bgmCount: 0,
-    sfxCount: 0,
     voiceCount: 0,
   });
   const statsSection = reactive<WorkbenchSectionState>(createSectionState());
@@ -131,14 +129,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     };
   };
 
-  const syncAssetCounts = (counts: { bgmCount: number; sfxCount: number }): void => {
-    stats.value = {
-      ...stats.value,
-      bgmCount: Math.max(0, counts.bgmCount),
-      sfxCount: Math.max(0, counts.sfxCount),
-    };
-  };
-
   const syncVoiceBindingsIfLoaded = async (): Promise<void> => {
     const voiceStore = useVoiceLibraryStore();
     if (voiceStore.ready) {
@@ -211,7 +201,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     works.value = [];
     worksSection.status = 'idle';
     worksSection.errorMessage = '';
-    stats.value = { dramaCount: 0, bgmCount: 0, sfxCount: 0, voiceCount: 0 };
+    stats.value = { dramaCount: 0, voiceCount: 0 };
     statsSection.status = 'idle';
     statsSection.errorMessage = '';
     activityEvents.value = [];
@@ -248,7 +238,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     createSingleEpisode,
     syncAfterEpisodeChange,
     syncVoiceCount,
-    syncAssetCounts,
     resetWorkbench,
   };
 });

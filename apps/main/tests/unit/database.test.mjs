@@ -15,7 +15,6 @@ const {
   DatabaseVersionError,
 } = require('../../dist/infrastructure/database/index.js');
 const { readStudioCounts } = require('../../dist/modules/assets/studio-counts.js');
-const { createLibrary } = require('../../dist/modules/assets/index.js');
 
 /**
  * 每个用例独占本次新建的临时目录，不读取应用的 userData 或用户工作目录。
@@ -42,7 +41,7 @@ const settings = (db) => {
     recursive_triggers: 1,
     busy_timeout: 5000,
     journal_mode: 'wal',
-    user_version: 3,
+    user_version: 6,
     application_id: 0x464f4c59,
     integrity_check: 'ok',
   }))
@@ -55,11 +54,11 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   assert.throws(getDatabase, /尚未打开/);
   const db = open();
   settings(db);
-  for (const [type, count] of Object.entries({ table: 48, view: 4, trigger: 132 })) {
+  for (const [type, count] of Object.entries({ table: 48, view: 4, trigger: 141 })) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE type=?').get(type).n, count);
   }
-  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0, bgmCount: 12, sfxCount: 68 });
-  assert.equal(scalar(db, 'SELECT count(*) FROM assets'), 80);
+  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0 });
+  assert.equal(scalar(db, 'SELECT count(*) FROM assets'), 0);
   assert.equal(scalar(db, "SELECT count(*) FROM library_items WHERE source='builtin' AND asset_id IS NULL"), 0);
   db.exec(saveWork);
   db.exec(`
@@ -76,37 +75,20 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   settings(next);
   assert.equal(scalar(next, 'SELECT export_format FROM preferences'), 'flac');
   assert.equal(scalar(next, "SELECT count(*) FROM characters WHERE role_type='narrator'"), 1);
-  assert.deepEqual(readStudioCounts(next), { dramaCount: 1, voiceCount: 0, bgmCount: 12, sfxCount: 67 });
+  assert.deepEqual(readStudioCounts(next), { dramaCount: 1, voiceCount: 0 });
 });
 
-it('按备份清单补齐占位素材，保留作者音频和移除标记，内置试听独立于作品目录', async (t) => {
-  const { open } = workspace(t);
-  const db = open();
-  db.exec(`
-    DELETE FROM library_items WHERE kind='sfx' AND sort_order>=23;
-    UPDATE library_items SET asset_id=NULL,name='旧占位',duration_ms=1;
-    UPDATE library_items SET removed_at=123 WHERE id='sfx-004-01';
-    DELETE FROM assets;
-    INSERT INTO assets VALUES('mine','audio','imports/mine.wav',lower(hex(randomblob(32))));
-    INSERT INTO library_items(id,kind,source,name,group_name,keywords,loop,duration_ms,file_name,format,size_label,asset_id)
-    VALUES('custom','sfx','local','作者音效','环境','[]',0,1000,'mine.wav','wav','1 KB','mine');
-    UPDATE preferences SET work_root='unavailable';
-  `);
-  closeDatabase();
-  const next = open();
-  const library = createLibrary(next);
-  const items = await library.assets();
-  assert.equal(items.find((item) => item.id === 'custom').name, '作者音效');
-  assert.equal(scalar(next, "SELECT removed_at FROM library_items WHERE id='sfx-004-01'"), 123);
-  await assert.rejects(library.audio('sfx-004-01'), /缺少音频/);
-  const builtins = items.filter((item) => item.source === 'builtin');
-  assert.equal(builtins.length, 79);
-  assert.match(builtins.find((item) => item.id === 'bgm-calm-01').name, /First Sunlight/);
-  for (const item of builtins) {
-    assert.ok(item.hasAudio && item.wave.length === 28 && item.durationMs > 1);
-    assert.equal((await library.audio(item.id)).subarray(0, 4).toString(), 'OggS');
-  }
-  assert.deepEqual(next.prepare('PRAGMA foreign_key_check').all(), []);
+it('重开不登记素材包，不删除历史作者文件或元数据',t=>{
+const {open}=workspace(t);
+const db=open();
+db.exec(`INSERT INTO assets VALUES('mine','audio','imports/mine.wav',lower(hex(randomblob(32))));
+INSERT INTO library_items(id,kind,source,name,group_name,keywords,loop,duration_ms,file_name,format,size_label,asset_id)
+VALUES('custom','sfx','local','作者音效','环境','[]',0,1000,'mine.wav','wav','1 KB','mine');`);
+closeDatabase();
+const next=open();
+assert.equal(scalar(next,'SELECT count(*) FROM library_items'),1);
+assert.equal(scalar(next,"SELECT name FROM library_items WHERE id='custom'"),'作者音效');
+assert.deepEqual(next.prepare('PRAGMA foreign_key_check').all(),[]);
 });
 
 it('写入、提交和异步误用出错均回滚，连接可继续使用', (t) => {

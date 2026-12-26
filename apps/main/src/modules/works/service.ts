@@ -18,6 +18,7 @@ import {
 } from '@/modules/books';
 import { bindWorkCharacterVoice, deleteWorkCharacter, saveWorkCharacter } from '@/modules/characters';
 import type { ReclaimableManagedFile, WorksServiceOptions } from '@/types';
+import { configureWorkEngine } from './engine';
 import { getWorkDetail, listWorks } from './repository';
 import {
   checkRoot,
@@ -47,6 +48,7 @@ const createWorkSchema = z.strictObject({
   author: optionalText(120, '作者名称').optional(),
   synopsis: optionalText(2000, '作品简介').optional(),
   defaultMode: defaultModeSchema.optional(),
+  speechEngine: z.enum(['qwen', 'ark'], { error: '请选择整部有声剧使用的配音引擎。' }),
   cover: imageBytesSchema.nullish(),
   outlineMd: optionalText(200_000, '故事档案').optional(),
 });
@@ -116,6 +118,7 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
         author,
         synopsis,
         defaultMode,
+        speechEngine: input.speechEngine,
         coverAssetId,
         initialOutline,
       });
@@ -140,11 +143,12 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
           const workId = randomUUID();
           const now = Date.now();
           db.prepare(
-            `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
-             VALUES(?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"schemaVersion":1}')`
+            `INSERT INTO works(id, origin, default_mode, speech_engine, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
+             VALUES(?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"schemaVersion":1}')`
           ).run(
             workId,
             defaultMode,
+            input.speechEngine,
             input.title,
             author,
             coverAssetId,
@@ -199,6 +203,10 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
         throw new WorkError('作品创建后未能读取最新资料，请刷新列表核对。');
       }
       return detail;
+    },
+
+    async configureEngine(input) {
+      return requireWorkDetail(configureWorkEngine(db, input));
     },
 
     async update(rawInput): Promise<WorkDetail> {

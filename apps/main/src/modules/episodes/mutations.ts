@@ -1,3 +1,4 @@
+import { SPEECH_REFERENCE_LIMITS } from '@foleystage/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -65,6 +66,7 @@ const createSingleEpisodeSchema = z
         author: z.string().trim().max(120).optional().default(''),
         synopsis: z.string().trim().max(2000).optional().default(''),
         defaultMode: modeSchema.optional(),
+        speechEngine: z.enum(['qwen', 'ark'], { error: '请选择整部有声剧使用的配音引擎。' }),
         cover: imageBytesSchema.nullish(),
         outlineMd: z.string().trim().max(200_000).optional(),
       })
@@ -165,6 +167,7 @@ export const createSingleEpisode = async (
   const operationHash = digest({
     workId: input.workId ?? null,
     workTitle: input.work?.title ?? null,
+    speechEngine: input.work?.speechEngine,
     episodeTitle: input.episodeTitle,
     mode: input.mode,
     manuscriptHash: digest(input.manuscriptText),
@@ -219,11 +222,12 @@ export const createSingleEpisode = async (
         syncedOutlineMd = initialOutline;
         const initialBookRev = initialOutline ? 1 : 0;
         db.prepare(
-          `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
-           VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"schemaVersion":1}')`
+          `INSERT INTO works(id, origin, default_mode, speech_engine, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
+           VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"schemaVersion":1}')`
         ).run(
           workId,
           input.work.defaultMode ?? input.mode,
+          input.work.speechEngine,
           input.work.title,
           input.work.author ? input.work.author : null,
           coverAssetId,
@@ -718,11 +722,19 @@ export const toggleEpisodeSegmentBreak = async (
       throw new WorkError(`该句需等待音效「${blockingCue.label}」结束后再开口，请先调整该音效时机后再合并。`);
     }
     const prevSeg = current.segments[segIdx - 1];
+    const combinedSound = [...new Set([prevSeg.sceneSound, targetSeg.sceneSound].filter(Boolean))].join('\n') || null;
+    if (combinedSound && combinedSound.length > 500)
+      throw new WorkError('合并后场景声音超过 500 字，请先精简声音指导。');
     const mergedLines = current.lines.slice(prevSeg.firstPosition - 1, targetSeg.lastPosition);
-    const check = planBoundaries(mergedLines, new Map(current.work.characters.map((c) => [c.id, c.voiceId])));
+    const check = planBoundaries(
+      mergedLines,
+      new Map(current.work.characters.map((c) => [c.id, c.voiceId])),
+      SPEECH_REFERENCE_LIMITS[current.work.speechEngine]
+    );
     if (check.reason) throw new WorkError('合并后' + check.reason + '，请保留此分段。');
     const merged: EpisodeSegment = {
       ...prevSeg,
+      sceneSound: combinedSound,
       lastLineId: targetSeg.lastLineId,
       lastPosition: targetSeg.lastPosition,
       lineIds: mergedLines.map((l) => l.id),
@@ -843,15 +855,15 @@ export const skipEpisodePendingCues = async (
     throw new WorkError('剧本版本已更新，请刷新后重试。');
   }
   const generate = input.generateCueIds && new Set(input.generateCueIds);
-  const unresolved = current.soundCues.filter((c) => c.decision === 'pending' && !c.autoGenerate);
+  const unresolved = current.soundCues.filter((c) => c.decision === 'pending' && (!generate || !c.autoGenerate));
   if (generate && unresolved.filter((c) => c.kind !== 'bgm' && generate.has(c.id)).length !== generate.size) {
     throw new WorkError('音效已变更，请刷新后重新选择。');
   }
   if (!unresolved.length) return { detail: current, previousScriptRev: input.baseScriptRev };
   const nextCues = current.soundCues.map((cue) => {
-    if (cue.decision !== 'pending' || cue.autoGenerate) return cue;
+    if (cue.decision !== 'pending' || (generate && cue.autoGenerate)) return cue;
     if (generate) return generate.has(cue.id) ? { ...cue, autoGenerate: true } : cue;
-    return { ...cue, decision: 'skipped' as const, assetId: null };
+    return { ...cue, decision: 'skipped' as const, assetId: null, autoGenerate: false };
   });
 
   transaction(db, () => {

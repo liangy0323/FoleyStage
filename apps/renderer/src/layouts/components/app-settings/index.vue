@@ -285,6 +285,7 @@ const {
   loadError,
   activeModel,
   speech,
+  ark,
   globalProxyUrl,
   isGlobalProxyValid,
   exportConfig,
@@ -334,7 +335,7 @@ const tabs: ReadonlyArray<{
     id: 'speech',
     label: '语音服务',
     icon: 'AudioLines',
-    description: '配置配音、场景声音、独立音效生成、音色设计与音色克隆使用的百炼千问服务。',
+    description: '按需配置百炼千问或火山方舟。配音密钥与聊天模型分开保存。',
   },
   {
     id: 'proxy',
@@ -398,7 +399,8 @@ const currentTab = computed(() => tabs.find((item) => item.id === settingsTab.va
 const formattedCacheSize = computed(() => formatStorageSize(cacheBytes.value));
 
 const hasServiceUsingGlobalProxy = computed<boolean>(
-  () => activeModel.value?.proxyMode === 'global' || speech.value.proxyMode === 'global'
+  () =>
+    activeModel.value?.proxyMode === 'global' || speech.value.proxyMode === 'global' || ark.value.proxyMode === 'global'
 );
 
 const isGlobalProxyInvalidNotice = computed<boolean>(() => {
@@ -457,6 +459,14 @@ const connections = computed(() => {
       description:
         speech.value.proxyMode === 'custom' ? speech.value.customProxyUrl || '尚未填写独立代理地址' : undefined,
       hasMissingGlobalProxy: speech.value.proxyMode === 'global' && !isGlobalProxyValid.value,
+    },
+    {
+      id: 'ark',
+      tab: 'speech' as SettingsTabId,
+      label: '语音服务 · 火山方舟',
+      badge: proxyLabel(ark.value.proxyMode),
+      description: ark.value.proxyMode === 'custom' ? ark.value.customProxyUrl : undefined,
+      hasMissingGlobalProxy: ark.value.proxyMode === 'global' && !isGlobalProxyValid.value,
     },
   ];
 });

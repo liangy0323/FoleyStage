@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { formatStoryProfile } from '@foleystage/shared';
 import type {
   AgentUsage,
   ResearchBookInput,
@@ -13,7 +14,12 @@ import type {
   WorkStoryMessage,
 } from '@foleystage/shared';
 import { buildBookResearchContext, buildStoryOutlineContext } from '@/agent/context';
-import { bookResearchOutputSchema, extractJsonObject, storyOutlineOutputSchema } from '@/agent/prompts';
+import {
+  bookResearchOutputSchema,
+  extractJsonObject,
+  storyOutlineOutputSchema,
+  storyProfilePromptSpec,
+} from '@/agent/prompts';
 import { eventSchema } from '@/agent/runtime/protocol';
 import { transaction } from '@/infrastructure/database';
 import { taskStatus } from '@/infrastructure/jobs';
@@ -29,6 +35,14 @@ import { lookupPublishedBook } from './search';
 const idSchema = z.string().trim().min(1).max(160);
 
 const researchBookSchema = z.strictObject({
+  manuscript: z
+    .strictObject({
+      text: z.string().min(1).max(30000),
+      outline: z.string().max(36000),
+      part: z.int().positive(),
+      total: z.int().positive(),
+    })
+    .optional(),
   operationId: idSchema,
   title: z.string().trim().min(1, '请先填写作品名称。').max(120),
   author: z.string().trim().min(1, '请先补充作者姓名，避免搜到同名作品。').max(120),
@@ -64,7 +78,7 @@ const emptyUsage = (): AgentUsage => ({ knownTokens: 0, missing: 0, calls: 0, to
 const runSingleWorkerJson = (
   launchWorker: () => WorkerLike,
   connection: ChatConnection,
-  kind: 'research' | 'story',
+  kind: 'research' | 'story' | 'story_profile',
   context: string,
   signal: AbortSignal,
   timeoutMs: number,
@@ -177,7 +191,7 @@ const runSingleWorkerJson = (
       kind,
       ...(options?.promptVersion ? { promptVersion: options.promptVersion } : {}),
       context,
-      budget: { steps: 1, tools: 0, tokens: kind === 'story' ? 96000 : 32000, timeout: timeoutMs },
+      budget: { steps: 1, tools: 0, tokens: kind === 'research' ? 32000 : 96000, timeout: timeoutMs },
     };
     worker.postMessage(task);
   });
@@ -253,6 +267,55 @@ export const createStoryAndResearchService = (
         return { ok: false, code: 'CONFIG', message: '尚未配置聊天模型密钥，请前往设置配置后重试。' };
       }
 
+      if (input.manuscript) {
+        const { text, outline, part, total } = input.manuscript;
+        const context = storyProfilePromptSpec.formatUserInput({
+          workTitle: input.title,
+          author: input.author,
+          currentOutlineMd: outline,
+          source: { part, total, text },
+        });
+        if (part > total || context.length > 128000)
+          return { ok: false, code: 'VALIDATION', message: '单次资料过长，请精简大纲后重试。' };
+        const result = await runSingleWorkerJson(
+          deps.launchWorker,
+          config,
+          'story_profile',
+          context,
+          new AbortController().signal,
+          120000
+        );
+        if (!result.ok)
+          return {
+            ok: false,
+            code: result.code === 'BUDGET' ? 'NETWORK' : result.code,
+            message: errorMessage(result.code),
+          };
+        const parsed = storyProfilePromptSpec.validateOutput(result.text);
+        if (!parsed.ok) return { ok: false, code: 'INVALID_OUTPUT', message: parsed.error };
+        const { profile, review } = parsed.data;
+        const outlineMd = formatStoryProfile(profile);
+        if (!outlineMd || outlineMd.length > 36000)
+          return {
+            ok: false,
+            code: 'INVALID_OUTPUT',
+            message: '本次档案为空或过长，请缩短资料后再试。原有内容已保留。',
+          };
+        return {
+          ok: true,
+          found: true,
+          outlineMd,
+          profile,
+          summary: profile.summary,
+          sourceNote: review,
+          usage: {
+            knownTokens: result.receipt.total ?? 0,
+            missing: result.receipt.total === null ? 1 : 0,
+            calls: 1,
+            tools: 0,
+          },
+        };
+      }
       let evidence;
       try {
         evidence = await (deps.lookupBook ?? lookupPublishedBook)(input.title, input.author, config.proxyUrl);
@@ -271,10 +334,18 @@ export const createStoryAndResearchService = (
       taskStatus('已匹配书名与作者，等待模型整理');
       const built = buildBookResearchContext({ title: input.title, author: input.author, evidence });
       const ctrl = new AbortController();
-      const outcome = await runSingleWorkerJson(deps.launchWorker, config, 'research', built.payload, ctrl.signal, 90_000, {
-        promptVersion: built.promptVersion,
-        contextMeta: built.meta,
-      });
+      const outcome = await runSingleWorkerJson(
+        deps.launchWorker,
+        config,
+        'research',
+        built.payload,
+        ctrl.signal,
+        90_000,
+        {
+          promptVersion: built.promptVersion,
+          contextMeta: built.meta,
+        }
+      );
       if (!outcome.ok) {
         const code = outcome.code === 'BUDGET' ? 'NETWORK' : outcome.code;
         return { ok: false, code, message: errorMessage(outcome.code) };

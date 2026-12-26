@@ -1,3 +1,4 @@
+import { registerPlayer } from './player';
 import { BrowserWindow } from 'electron';
 import {
   IPC_CHANNELS,
@@ -23,9 +24,7 @@ import {
   type PrepareEpisodeInput,
   type ReadMixAudioInput,
   type ReadSegmentAudioInput,
-  type RemoveSoundCueInput,
   type ResumeProductionJobInput,
-  type SaveSoundCueInput,
   type SkipPendingCuesInput,
   type StopPrepareInput,
   type StopProductionJobInput,
@@ -52,6 +51,7 @@ const runSafe = async <T>(run: () => Promise<T>, fallbackMessage: string): Promi
  * 单集服务由 MainContainer 统一持有并在 before-quit 释放，窗口关闭不再销毁后台制作任务。
  */
 export const registerEpisodesHandlers = (service: EpisodesMainService): void => {
+  registerPlayer(service);
   handleRendererRequest(IPC_CHANNELS.EPISODES_CREATE_SINGLE, (_win, input: CreateSingleEpisodeInput) =>
     runSafe(() => service.createSingle(input), '创建单集失败，请检查原稿内容后重试。')
   );
@@ -109,14 +109,6 @@ export const registerEpisodesHandlers = (service: EpisodesMainService): void => 
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_DIRECTOR_UNDO, (_win, input: DirectorUndoInput) =>
     runSafe(() => service.directorUndo(input), '撤销演法调整失败，原剧本未变动。')
-  );
-
-  handleRendererRequest(IPC_CHANNELS.EPISODES_SAVE_SOUND_CUE, (_win, input: SaveSoundCueInput) =>
-    runSafe(() => service.saveSoundCue(input), '保存声音安排失败，原剧本未变动。')
-  );
-
-  handleRendererRequest(IPC_CHANNELS.EPISODES_REMOVE_SOUND_CUE, (_win, input: RemoveSoundCueInput) =>
-    runSafe(() => service.removeSoundCue(input), '移除声音安排失败，原剧本未变动。')
   );
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_TOGGLE_SEGMENT_BREAK, (_win, input: ToggleSegmentBreakInput) =>

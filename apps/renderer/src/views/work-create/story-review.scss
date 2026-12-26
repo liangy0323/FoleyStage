@@ -1,0 +1,129 @@
+.story-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  font-size: var(--font-size-md);
+
+  &__header,
+  &__row,
+  &__tools,
+  &__assistant {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+
+    > p,
+    > div {
+      flex: 1 1 240px;
+    }
+  }
+
+  h2 {
+    flex: 1;
+    font-size: 17px;
+  }
+
+  &__status {
+    color: var(--color-primary);
+  }
+
+  p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-sm);
+    line-height: 1.7;
+    color: var(--text-secondary);
+  }
+
+  &__assistant {
+    background: var(--color-primary-soft);
+    border: 1px solid var(--color-primary-border);
+    border-radius: var(--radius-md);
+    padding: 14px 16px;
+
+    p {
+      margin-top: 4px;
+    }
+  }
+
+  p.story-review__error {
+    color: var(--color-danger);
+  }
+
+  &__field,
+  &__people {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  &__person {
+    display: grid;
+    grid-template-columns: minmax(120px, 1.4fr) minmax(62px, 0.7fr) minmax(80px, 0.9fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding: 12px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+
+    > * {
+      min-width: 0;
+    }
+  }
+
+  &__relation,
+  &__evidence {
+    grid-column: 1 / -1;
+  }
+
+  textarea {
+    resize: vertical;
+    display: block;
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-field);
+    border: 1px solid var(--border-default);
+    color: var(--text-primary);
+    font: inherit;
+    line-height: 1.6;
+
+    &:focus {
+      outline: 1px solid var(--color-primary);
+    }
+  }
+
+  summary {
+    width: fit-content;
+    cursor: pointer;
+    color: var(--text-secondary);
+    font-size: var(--font-size-sm);
+
+    &:hover {
+      color: var(--text-primary);
+    }
+  }
+
+  details[open] > * + * {
+    margin-top: 10px;
+  }
+
+  &__tools {
+    padding-top: 16px;
+    border-top: 1px solid var(--border-default);
+  }
+
+  @container wizard (min-width: 680px) {
+    &__person {
+      grid-template-columns: minmax(100px, 1.3fr) minmax(65px, 0.7fr) minmax(76px, 0.8fr) minmax(210px, 3fr) auto;
+      grid-template-rows: auto;
+    }
+
+    &__relation {
+      grid-row: 1;
+      grid-column: 4;
+    }
+  }
+}

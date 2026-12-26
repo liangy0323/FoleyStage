@@ -42,7 +42,9 @@
     "linux": {
       "icon": "../../resources/brand/foleystage.png"
     },
-    "asarUnpack": ["**/@ffmpeg-installer/**/ffmpeg*"],
+    "asarUnpack": [
+      "**/@ffmpeg-installer/**/ffmpeg*"
+    ],
     "extraResources": [
       {
         "from": "../../packages/preload/dist",
@@ -51,10 +53,6 @@
       {
         "from": "../renderer/dist",
         "to": "renderer"
-      },
-      {
-        "from": "../../resources/assets",
-        "to": "assets"
       },
       {
         "from": "../../resources/brand/foleystage.png",

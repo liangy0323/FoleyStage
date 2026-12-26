@@ -40,7 +40,12 @@
 
   <base-page v-else v-show="!exporting" editor>
     <template #header>
-      <base-page-header :title="headerTitle" back-label="返回作品空间" @back="handleBackToWork">
+      <base-page-header
+        :title="headerTitle"
+        :meta="work.speechEngine === 'ark' ? '火山 Seed-Audio 1.5' : '千问 Next'"
+        back-label="返回作品空间"
+        @back="handleBackToWork"
+      >
         <template #actions>
           <base-button size="sm" :disabled="isMutating" @click="showCast = true">
             <base-icon icon="Users" :size="15" aria-hidden="true" />角色管理
@@ -74,10 +79,6 @@
           <strong>表演剧本</strong>
           <span class="episode-stage__summary u-tabular">
             <span>{{ segments.length }} 段 · {{ lines.length }} 句</span>
-            <span
-              ><base-icon icon="AudioWaveform" :size="14" aria-hidden="true" />音效 {{ soundSummary.effects }} 处</span
-            >
-            <span><base-icon icon="Music" :size="13" aria-hidden="true" />配乐 {{ soundSummary.segments }} 段</span>
           </span>
           <base-button
             size="xs"
@@ -142,28 +143,6 @@
           <base-button size="xs" variant="ghost" @click="jump(1)">
             下一处<base-icon icon="ChevronRight" :size="14" aria-hidden="true" />
           </base-button>
-        </div>
-
-        <div
-          v-if="pendingSounds.length || scheduledEffects.length"
-          class="episode-stage__notice episode-stage__cue-nav"
-        >
-          <button v-if="pendingSounds.length" type="button" class="episode-stage__pending" @click="focusSound(0)">
-            声音素材待匹配 {{ pendingSounds.length }} 处
-          </button>
-          <span v-if="scheduledEffects.length">随制作生成 {{ scheduledEffects.length }} 处</span>
-          <base-button
-            v-if="pendingEffects.length"
-            size="xs"
-            :disabled="isMutating"
-            @click="setSoundChoice(pendingEffects)"
-            >剩余音效全部选 AI 生成</base-button
-          >
-          <template v-if="pendingSounds.length">
-            <small class="u-tabular">{{ cuePosition || '–' }} / {{ pendingSounds.length }}</small>
-            <base-button size="xs" variant="ghost" @click="focusSound(-1)">上一处</base-button>
-            <base-button size="xs" variant="ghost" @click="focusSound(1)">下一处</base-button>
-          </template>
         </div>
 
         <div v-if="limitHeads.length" class="episode-stage__limit-list" aria-label="超限段及建议切点">
@@ -253,25 +232,37 @@
                     }}
                   </span>
                 </base-button>
+                <template v-if="segmentHeads.get(i)!.candidate">
+                  <base-button
+                    size="xs"
+                    variant="ghost"
+                    @click="
+                      handlePlaySegmentTrial({ ...segmentHeads.get(i)!, recording: segmentHeads.get(i)!.candidate! })
+                    "
+                    >回听试制</base-button
+                  >
+                  <base-button
+                    size="xs"
+                    :disabled="isMutating"
+                    @click="handleRecovery('adopt', segmentHeads.get(i)!.candidate!.requestId)"
+                    >采用</base-button
+                  >
+                  <base-button
+                    size="xs"
+                    variant="ghost"
+                    :disabled="isMutating"
+                    @click="handleRecovery('discard', segmentHeads.get(i)!.candidate!.requestId)"
+                    >放弃</base-button
+                  >
+                </template>
                 <base-button
-                  v-if="!segmentHeads.get(i)!.limit"
+                  v-else-if="!segmentHeads.get(i)!.limit"
                   class="episode-stage__try"
                   size="xs"
                   variant="ghost"
-                  @click="
-                    openSegmentTrial(
-                      segmentHeads.get(i)!,
-                      Boolean(segmentHeads.get(i)!.recording) && !needsEffects(segmentHeads.get(i)!)
-                    )
-                  "
+                  @click="openSegmentTrial(segmentHeads.get(i)!, Boolean(segmentHeads.get(i)!.recording))"
                 >
-                  {{
-                    segmentHeads.get(i)!.recording
-                      ? needsEffects(segmentHeads.get(i)!)
-                        ? '补齐音效'
-                        : '重新试制'
-                      : '试制本段'
-                  }}
+                  {{ segmentHeads.get(i)!.recording ? '重新试制' : '试制本段' }}
                 </base-button>
               </div>
               <base-button
@@ -343,25 +334,6 @@
               }"
               @mouseenter="extending && $event.buttons === 1 && quote(i, true)"
             >
-              <template v-for="cue in cuesByLineIndex.get(i) ?? []" :key="cue.id">
-                <button
-                  v-if="cue.kind === 'bgm'"
-                  :data-cue-id="cue.id"
-                  :class="{ 'episode-stage__cue-focus': focusedCueId === cue.id }"
-                  type="button"
-                  class="episode-stage__music"
-                  @click="openMixEditor('bgm', i, cue)"
-                >
-                  <base-icon icon="Music" :size="14" aria-hidden="true" />
-                  {{ cue.libraryItemName || cue.label }} · {{ cue.fadeInMs > 0 ? '淡入' : '开始' }} ·
-                  {{ formatCueLevel(cue) }}
-                  <span></span>
-                  第 {{ i + 1 }}–{{ cueEndIndex(cue) + 1 }} 句 · {{ cue.fadeOutMs > 0 ? '淡出' : '停止' }}
-                  {{ cue.decision === 'matched' ? '' : ' · 待匹配' }}
-                  <base-icon icon="ChevronRight" :size="13" aria-hidden="true" />
-                </button>
-              </template>
-
               <div class="episode-stage__read">
                 <span class="episode-stage__number u-tabular" :title="`第 ${i + 1} 句`">
                   {{ String(i + 1).padStart(2, '0') }}
@@ -436,7 +408,13 @@
                         <base-icon icon="Mic" :size="13" aria-hidden="true" />
                         {{ flags[i]?.includes('unavailable') ? '更换失效音色' : '选配音' }}
                       </button>
-                      <button type="button" aria-label="设计音色" title="设计音色" @click="pickVoice(i, 'design')">
+                      <button
+                        v-if="work.speechEngine !== 'ark'"
+                        type="button"
+                        aria-label="设计音色"
+                        title="设计音色"
+                        @click="pickVoice(i, 'design')"
+                      >
                         <base-icon icon="WandSparkles" :size="14" aria-hidden="true" />
                       </button>
                     </template>
@@ -463,55 +441,6 @@
                   </div>
                 </div>
               </div>
-
-              <div v-if="(cuesByLineIndex.get(i) ?? []).some((c) => c.kind !== 'bgm')" class="episode-stage__sounds">
-                <template v-for="cue in cuesByLineIndex.get(i) ?? []" :key="cue.id">
-                  <div
-                    v-if="cue.kind !== 'bgm'"
-                    class="episode-stage__sound"
-                    :data-cue-id="cue.id"
-                    :class="{ 'episode-stage__cue-focus': focusedCueId === cue.id }"
-                  >
-                    <template v-if="cue.decision === 'pending'">
-                      <base-icon icon="AudioWaveform" :size="13" />
-                      <span class="episode-stage__sound-name" :title="cue.label">{{ cue.label }}</span>
-                      <span v-if="cue.autoGenerate">随制作生成</span>
-                      <button v-else type="button" :disabled="isMutating" @click.stop="setSoundChoice([cue])">
-                        AI 生成
-                      </button>
-                      <button type="button" :disabled="isMutating" @click.stop="setSoundChoice([cue], true)">
-                        移除音效
-                      </button>
-                    </template>
-                    <template v-else>
-                      <button
-                        v-if="cue.libraryItemId"
-                        type="button"
-                        :aria-label="`试听${cue.libraryItemName || cue.label}`"
-                        @click="handlePreviewCue(cue)"
-                      >
-                        <base-icon
-                          :icon="player.isTrackPlaying(`asset-sfx-${cue.libraryItemId}`) ? 'Pause' : 'Play'"
-                          :size="12"
-                          aria-hidden="true"
-                        />
-                      </button>
-                      <button type="button" class="episode-stage__sound-edit" @click="openMixEditor('sfx', i, cue)">
-                        <base-icon v-if="!cue.libraryItemId" icon="AudioWaveform" :size="13" aria-hidden="true" />
-                        <span class="episode-stage__sound-name" :title="cue.libraryItemName || cue.label">{{
-                          cue.libraryItemName || cue.label
-                        }}</span>
-                        <span
-                          >{{ formatCueTiming(cue)
-                          }}{{ formatCueLevel(cue) !== '标准' ? ` · ${formatCueLevel(cue)}` : '' }}</span
-                        >
-                        <em v-if="cue.decision !== 'matched'">待匹配</em>
-                        <base-icon icon="ChevronDown" :size="12" aria-hidden="true" />
-                      </button>
-                    </template>
-                  </div>
-                </template>
-              </div>
             </article>
           </template>
         </div>
@@ -531,13 +460,6 @@
 
         <div v-if="quoted" class="episode-stage__tools" role="toolbar" aria-label="选中台词操作">
           <strong>{{ rangeLabel }}</strong>
-          <base-button size="xs" variant="ghost" :disabled="isMutating" @click="openMixEditor('sfx')">
-            <base-icon icon="AudioWaveform" :size="14" aria-hidden="true" />添加音效
-            <span v-if="range[0] !== range[1]"> · 第 {{ range[0] + 1 }} 句</span>
-          </base-button>
-          <base-button size="xs" variant="ghost" :disabled="isMutating" @click="openMixEditor('bgm')">
-            <base-icon icon="Music" :size="13" aria-hidden="true" />添加配乐
-          </base-button>
           <base-button
             v-if="canToggleBreak"
             size="xs"
@@ -735,20 +657,6 @@
       </aside>
     </div>
 
-    <mix-dialog
-      v-if="mixEditor"
-      :lines="lines"
-      :existing-cues="detailRef.soundCues"
-      :kind="mixEditor.kind"
-      :start-index="mixEditor.startIndex"
-      :end-index="mixEditor.endIndex"
-      :cue="mixEditor.cue"
-      :busy="isMutating"
-      @close="closeMixEditor"
-      @save="handleSaveMixCue"
-      @remove="handleRemoveMixCue"
-    />
-
     <base-dialog
       v-if="detailRef.recovery?.length"
       v-model="showRecovery"
@@ -814,7 +722,13 @@
       :input="{ workId: work.id, episodeId: episode.id, ...reportScope }"
       @close="reportScope = null"
     />
-    <voice-dialogs ref="voicesDialog" :work-id="work.id" :title="work.title" @bind="handleBindVoice" />
+    <voice-dialogs
+      ref="voicesDialog"
+      :engine="work.speechEngine"
+      :work-id="work.id"
+      :title="work.title"
+      @bind="handleBindVoice"
+    />
 
     <base-dialog
       :model-value="Boolean(dialog) && dialog !== 'export'"
@@ -931,6 +845,7 @@
     :episode-title="episode.title"
     :mix-rev="episode.mixRev"
     :duration-ms="selectedMix?.durationMs ?? 1000"
+    :scene-audio="!!detailRef.context?.performance"
     :history="detailRef.exports ?? []"
     @close="dialog = ''"
     @busy="exporting = $event"
@@ -943,14 +858,13 @@ import AiPromptBar from '@/components/business/ai-prompt-bar/index.vue';
 import VoiceDialogs from '@/components/business/role-card/voice-dialogs.vue';
 import WorkCast from '@/components/business/work-cast/index.vue';
 import { useAppStore } from '@/stores';
-import type { EpisodeSoundCue, EpisodeStudioDetail } from '@foleystage/shared';
+import type { EpisodeStudioDetail } from '@foleystage/shared';
 import { formatAudioDuration, formatEpisodeFullTitle, rolePortraits } from '@/utils';
 
 import { useEpisodeStudio } from './composables/use-episode-studio';
 import DirectorReportDialog from './director-report-dialog.vue';
 import ExportDialog from './export-dialog.vue';
 import LineEditors from './line-editors.vue';
-import MixDialog from './mix-dialog.vue';
 import ProduceDialog from './produce-dialog.vue';
 import RecordingRecovery from './recording-recovery.vue';
 import TaskTime from '@/components/business/task-time.vue';
@@ -990,19 +904,9 @@ const {
   mixAudioElapsedSec,
   mixAudioDurationSec,
   segmentHeads,
-  soundSummary,
-  pendingSounds,
-  pendingEffects,
-  scheduledEffects,
-  focusedCueId,
-  focusSound,
-  setSoundChoice,
-  cuePosition,
   goToSounds,
   effectBatch,
   stopEffects,
-  cuesByLineIndex,
-  cueEndIndex,
   currentSceneIndex,
   currentSceneNotes,
   formattedScriptText,
@@ -1028,7 +932,6 @@ const {
   proposalImpactLabel,
   proposalManualChanges,
   canUndoDirector,
-  mixEditor,
   sceneSegment,
   sceneSoundDraft,
   trialState,
@@ -1055,7 +958,6 @@ const {
   confirmDelivery,
   handleBindVoice,
   handleCastUpdated,
-  handlePreviewCue,
   handleGeneratePrecheck,
   handleRefreshProducePlan,
   handleSkipPendingCuesInProduce,
@@ -1078,10 +980,6 @@ const {
   handleDiscardProposal,
   handleAcceptProposal,
   handleUndoDirector,
-  openMixEditor,
-  closeMixEditor,
-  handleSaveMixCue,
-  handleRemoveMixCue,
   handleToggleSegmentBreak,
   openSceneSoundDialog,
   handleSaveSceneSound,
@@ -1152,31 +1050,11 @@ const pickVoice = (i: number, mode: 'choose' | 'design'): void => {
   if (role) voicesDialog.value?.open(role, mode);
 };
 
-const formatCueTiming = (cue: EpisodeSoundCue): string => {
-  if (cue.waitBeforeLineId) return '等音效结束再接';
-  if (cue.anchorKind === 'middle') return '句中';
-  if (cue.anchorKind === 'end') return '句尾';
-  return '句前';
-};
-
-const formatCueLevel = (cue: EpisodeSoundCue): string => {
-  if (cue.kind === 'bgm') {
-    if (cue.gainDb <= -11) return '轻衬';
-    if (cue.gainDb >= -7) return '突出';
-    return '标准';
-  }
-  if (cue.gainDb <= -4) return '轻衬';
-  if (cue.gainDb >= 2) return '突出';
-  return '标准';
-};
-
 const closeSegmentMenu = (event: MouseEvent): void => {
   const menu = event.currentTarget as HTMLElement | null;
   menu?.hidePopover?.();
 };
 
-const needsEffects = (seg: { lineIds: string[] }) =>
-  scheduledEffects.value.some((c) => seg.lineIds.includes(c.startLineId));
 const handlePlayReusedTrial = (): void => {
   const seg = trialState.value?.segment;
   void handleCancelTrial();

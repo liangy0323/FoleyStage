@@ -25,19 +25,32 @@
   }
 
   &__bar {
-    display: flex;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) 112px;
     align-items: center;
-    flex-wrap: wrap;
+    gap: 12px;
   }
 
-  &__search {
-    margin-left: auto;
-    width: min(220px, 28%);
+  &__bar &__search {
+    justify-self: end;
+    min-width: 0;
+    width: min(220px, 100%);
   }
 
-  &__filter {
-    width: 112px;
+  &__bar &__filter {
+    width: 100%;
+    min-width: 0;
+  }
+
+  @container (max-width: 470px) {
+    &__bar {
+      grid-template-columns: minmax(0, 1fr) 112px;
+    }
+
+    &__bar &__search {
+      grid-column: 1;
+      width: 100%;
+    }
   }
 
   &__panel {

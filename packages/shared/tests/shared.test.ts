@@ -9,7 +9,10 @@ import {
 
 it('桌面通道唯一且使用域名和短横线操作名', () => {
   const channels = Object.values(IPC_CHANNELS);
-  expect(channels).toHaveLength(105);
+  expect(channels).toHaveLength(101);
+  expect(channels).not.toContain('speech:import-ark-samples');
+  expect(IPC_CHANNELS.WORKS_CONFIGURE_ENGINE).toBe('works:configure-engine');
+  expect(IPC_CHANNELS.SETTINGS_PREFLIGHT_SPEECH).toBe('settings:preflight-speech');
   expect(IPC_CHANNELS.EPISODES_CANCEL_EXPORT).toBe('episodes:cancel-export');
   expect(channels).not.toContain('speech:builtins');
   expect(IPC_CHANNELS.TASK_STATUS).toBe('app:task-status');
@@ -18,7 +21,8 @@ it('桌面通道唯一且使用域名和短横线操作名', () => {
   expect(IPC_CHANNELS.EPISODES_PRODUCTION_JOB_EVENT).toBe('episodes:production-job-event');
   expect(IPC_CHANNELS.SPEECH_CLEANUP_CANDIDATES).toBe('speech:cleanup-candidates');
   expect(IPC_CHANNELS.LIBRARY_DELETE_VOICES).toBe('library:delete-voices');
-  expect(IPC_CHANNELS.SPEECH_DOWNLOAD_SFX).toBe('speech:download-sfx');
+  expect(channels).not.toContain('speech:download-sfx');
+  expect(channels).not.toContain('library:assets');
   expect(IPC_CHANNELS.WORKS_CREATE).toBe('works:create');
   expect(IPC_CHANNELS.WORKS_IMPORT_BOOK).toBe('works:import-book');
   expect(IPC_CHANNELS.WORKS_STORY_ACCEPT).toBe('works:story-accept');

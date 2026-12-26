@@ -60,6 +60,14 @@ export const createDefaultSettingsSnapshot = (): SettingsSnapshot => ({
   models: PRESET_IDS.map((provider) => createPresetModelTemplate(provider)),
   activeModelId: null,
   globalProxyUrl: 'http://127.0.0.1:7897',
+  ark: {
+    hasKey: false,
+    hasAccessKeys: false,
+    catalogCount: 0,
+    sampleCount: 0,
+    proxyMode: 'direct',
+    customProxyUrl: '',
+  },
   speech: {
     workspaceId: '',
     hasKey: false,
@@ -78,6 +86,7 @@ export const createDefaultSettingsSnapshot = (): SettingsSnapshot => ({
  */
 export const cloneSettingsSnapshot = (snapshot: SettingsSnapshot): SettingsSnapshot => ({
   ...snapshot,
+  ark: { ...snapshot.ark },
   speech: { ...snapshot.speech },
   models: snapshot.models.map((item) => ({
     ...item,
@@ -236,6 +245,10 @@ export const createElectronSettingsService = (): SettingsService => {
       }
     },
 
+    async preflightSpeech(engine) {
+      return requireSettingsBridge().preflightSpeech(engine);
+    },
+
     async testConnection(input: ConnectionCheck): Promise<ConnectionTestResult> {
       try {
         return await requireSettingsBridge().test(input);
@@ -368,6 +381,33 @@ export const createDemoSettingsService = (options?: {
         if (change.patch.loudnessTarget !== undefined) next.loudnessTarget = change.patch.loudnessTarget;
         if (change.patch.withLrc !== undefined) next.withLrc = change.patch.withLrc;
         if (change.patch.skipStartupCheck !== undefined) next.skipStartupCheck = change.patch.skipStartupCheck;
+        state = next;
+        return cloneSettingsSnapshot(state);
+      }
+
+      if (change.type === 'syncArkSpeakers') {
+        throw new Error('请在桌面端同步火山内置音色。');
+      }
+      if (change.type === 'removeArk') {
+        next.ark = createDefaultSettingsSnapshot().ark;
+        state = next;
+        return cloneSettingsSnapshot(state);
+      }
+
+      if (change.type === 'saveArk') {
+        const draft = change.draft;
+        const proxyErr = validateProxyConfig(draft.proxyMode, draft.customProxyUrl, next.globalProxyUrl);
+        if (proxyErr) throw new Error(proxyErr);
+        if (!(draft.apiKey === undefined ? next.ark.hasKey : draft.apiKey.trim())) {
+          throw new Error('请填写火山方舟 API Key。');
+        }
+        next.ark = {
+          ...next.ark,
+          hasKey: true,
+          ...(draft.accessKeys ? { hasAccessKeys: true, catalogCount: 0, sampleCount: 0 } : {}),
+          proxyMode: draft.proxyMode,
+          customProxyUrl: draft.proxyMode === 'custom' ? normalizeHttpAddress(draft.customProxyUrl, true) : '',
+        };
         state = next;
         return cloneSettingsSnapshot(state);
       }
@@ -533,6 +573,15 @@ export const createDemoSettingsService = (options?: {
       }
 
       return cloneSettingsSnapshot(state);
+    },
+
+    async preflightSpeech(engine) {
+      const current = engine === 'ark' ? state.ark : state.speech;
+      const ok =
+        current.hasKey &&
+        (engine !== 'ark' || (state.ark.hasAccessKeys && state.ark.sampleCount > 0)) &&
+        !validateProxyConfig(current.proxyMode, current.customProxyUrl, state.globalProxyUrl);
+      return { ok, message: ok ? '模拟配置已保存，未验证云端权限。' : '请检查密钥和代理配置。' };
     },
 
     async testConnection(input: ConnectionCheck): Promise<ConnectionTestResult> {

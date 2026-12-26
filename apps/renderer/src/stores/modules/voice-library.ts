@@ -32,7 +32,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
   const loadFailed = ref(false);
   let loadSeq = 0;
 
-  const personalVoiceCount = computed<number>(() => voices.value.length);
+  const personalVoiceCount = computed<number>(() => voices.value.filter((v) => v.source !== 'preset').length);
 
   const syncWorkbenchVoices = (): void => {
     workbenchStore.syncVoiceCount(personalVoiceCount.value);
@@ -121,7 +121,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
     patch: UpdateVoiceProfileInput
   ): Promise<VoiceActorOption | undefined> => {
     const index = voices.value.findIndex((item) => item.id === id);
-    if (index < 0) return undefined;
+    if (index < 0 || voices.value[index].source === 'preset') return undefined;
 
     const previous = voices.value[index];
     const previousCoverUrl = previous.designMeta?.coverUrl ?? previous.cloneMeta?.coverUrl;
@@ -141,9 +141,9 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
 
   const deletePersonalVoices = async (
     ids: readonly string[]
-  ): Promise<{ deletedIds: string[]; failures?:{id:string;message:string}[]; detachedBindingCount: number }> => {
+  ): Promise<{ deletedIds: string[]; failures?: { id: string; message: string }[]; detachedBindingCount: number }> => {
     const requested = new Set(ids);
-    const targets = voices.value.filter((item) => requested.has(item.id));
+    const targets = voices.value.filter((item) => item.source !== 'preset' && requested.has(item.id));
     if (!targets.length) {
       return { deletedIds: [], detachedBindingCount: 0 };
     }

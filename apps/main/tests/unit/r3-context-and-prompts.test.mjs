@@ -337,12 +337,12 @@ it('R3-3：ai_steps 真实持久化 prompt_version、first_response_ms 与脱敏
   const episodes = createEpisodesService(db, settings, { launchWorker: createInProcessAgentWorker() });
   const secretSentence = '林夏：这本手稿里有绝不能写入日志的私密句子。';
   const { workId, episodeId } = await episodes.createSingle({
-    work: { title: '观测测试', defaultMode: 'script' },
+    work: { speechEngine: 'qwen', title: '观测测试', defaultMode: 'script' },
     mode: 'script',
     manuscriptText: `旁白：雨夜推门。\n${secretSentence}`,
   });
 
-  const res = await episodes.prepare({ workId, episodeId, operationId: randomUUID() }, () => {});
+  const res = await episodes.prepare({ compactPlan: false, workId, episodeId, operationId: randomUUID() }, () => {});
   assert.equal(res.state, 'succeeded', JSON.stringify(res));
   assert.equal(res.usage.calls, 1);
   assert.equal(res.usage.missing, 1);

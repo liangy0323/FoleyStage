@@ -688,7 +688,13 @@ if (!process.versions.electron) {
       });
       require('../../dist/infrastructure/window/window-manager.js').configureWindowPermissions(win);
       require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
-      require('../../dist/ipc/index.js').registerIpcHandlers();
+      const { episodes } = require('../../dist/ipc/index.js').registerIpcHandlers();
+      // 这套兼容回放的两份旧稿刻意包含缺演法和待指派台词，沿用各自历史协议。
+      // 新协议的真实两轮输入与发布另由 episodes.test.mjs 的 P2 回放覆盖。
+      const replay = episodes.prepare.bind(episodes);
+      episodes.prepare = (input, progress) => replay({
+        ...input, compactPlan: db.prepare('SELECT number FROM episodes WHERE id=?').get(input.episodeId)?.number === 2,
+      }, progress);
 
       await win.loadURL(DEV_RENDERER_URL);
 
@@ -754,6 +760,9 @@ if (!process.versions.electron) {
           setField(await wait(() => find('input[aria-label="作品名称"]'), '作品名称输入框'), '停摆的钟');
           setField(await wait(() => find('input[aria-label="首集标题"]'), '首集标题输入框'), '午夜敲门');
           await delay(100);
+          setField(document.querySelector('.story-review textarea'), '# 《停摆的钟》故事档案\n雨夜，午夜敲门。');
+          await click('.story-review button','确认故事档案');
+          await click('.engine-picker input[value="qwen"]');
           await click('footer button', '先选角色与音色');
 
           // 未配模型应留在角色与音色页并给出缺模型引导（原稿未丢）
@@ -807,9 +816,9 @@ if (!process.versions.electron) {
             const card = find('.role-card', cardName);
             assertOk(Boolean(card), `找不到角色卡 ${cardName}`);
             card.querySelector(`button[aria-label="${cardName}选择音色"]`).click();
-            await wait(() => find('.voice-picker__tab', '我的音色'), `打开 ${cardName} 音色选择器`);
+            await wait(() => find('.voice-picker__tab', '音色设计'), `打开 ${cardName} 音色选择器`);
             assertOk(!find('.voice-picker__tab','内置声音'),'无授权样音不应进入选角');
-            await click('.voice-picker__tab', '我的音色');
+            await click('.voice-picker__tab', '音色设计');
             const licensed = await wait(() => find('.voice-item', voiceLabel), '个人音色可用');
             licensed.querySelector('.voice-item__select').click();
             await delay(60);
@@ -852,13 +861,10 @@ if (!process.versions.electron) {
           await wait(() => find('.episode-stage') && list('.episode-stage__line').length === 5, '第 1 集准备完成进入导演台');
           assertNoDevJargon('第1集导演台');
 
-          // 校验连录段、随段合成、本地已匹配音效、待匹配音效、待匹配配乐及问题条统计
+          // 校验连录段、随段合成与旧轨入口移除
           assertOk(list('.episode-stage__segment').length === 2, '第 1 集应有 2 个连录段（waitBeforeLine 强制分段）');
           assertOk(Boolean(find('.episode-stage__soundscape', '旧宅木地板细微回响')), '应展示随段合成提示');
-          assertOk(Boolean(find('.episode-stage__sound', '旧挂钟敲响')), '应展示已匹配本地音效');
-          assertOk(Boolean(find('.episode-stage__sound button[aria-label*="旧挂钟敲响"]')), '已匹配音效应可试听');
-          assertOk(Boolean(find('.episode-stage__sound', '木门轻响') && find('.episode-stage__sound', 'AI 生成') && find('.episode-stage__sound','移除音效')), '未匹配音效标注待匹配');
-          assertOk(Boolean(find('.episode-stage__music', '雨夜悬疑弦乐')), '应展示配乐条');
+          assertOk(!find('.episode-stage__sound') && !find('.episode-stage__music'),'不得显示独立音效和配乐入口');
 
           const noticeText = find('.episode-stage__notice')?.innerText || '';
           assertOk(noticeText.includes('待处理 3 句'), `预期“待处理 3 句”，实际：${noticeText}`);
@@ -962,6 +968,16 @@ if (!process.versions.electron) {
           // === 场景 4：返回作品空间 -> 无「原稿目录」Tab -> 故事档案已自动补齐 ===
           await click('button[aria-label="返回作品空间"]');
           await wait(() => find('.drama-hero__title', '停摆的钟'), '返回作品空间');
+          const checkToolbar=()=> {
+            const search=find('.work-space__search').getBoundingClientRect();
+            const filter=find('.work-space__filter').getBoundingClientRect();
+            assertOk(Math.abs(search.top-filter.top)<3 && search.right<=filter.left,'集数搜索和状态筛选保持同行');
+          };
+          checkToolbar();
+          await click('.work-space__bar .base-segmented__item','故事档案');
+          await click('.work-space__bar .base-segmented__item','剧集');
+          await wait(()=>find('.work-space__filter'),'切换后恢复筛选栏');
+          checkToolbar();
           const tabTexts = visible('.work-space__bar .base-segmented__item').map((el) => el.innerText.trim());
           assertOk(!tabTexts.some((t) => t.includes('原稿目录')), `单集作品绝不能出现原稿目录 Tab：${tabTexts.join(',')}`);
           assertOk(tabTexts.some((t) => t.includes('剧集 1')) && tabTexts.includes('故事档案'), '作品空间选项卡完整');
@@ -982,11 +998,7 @@ if (!process.versions.electron) {
           assertOk(Boolean(find('footer button', '开始制作')), '续集直接显示开始制作，不重走首集选角');
           assertOk(!find('footer button', '先选角色与音色'), '续集不展示先选角色与音色');
           await click('.work-create__options button', '有声剧改编');
-          const toggle = await wait(() => find('[aria-label="试用原句引用"]'), '出现本集原句引用选项');
-          assertOk(!toggle.checked, '默认沿用完整协议');
-          toggle.click();
-          await delay(100);
-          assertOk(toggle.checked, '本集启用原句引用');
+          assertOk(!find('[aria-label="试用原句引用"]'), '新建单集无需手动试用原句引用');
           await shot('07-episode-create-1366x768.png');
 
           // 故障 1：注入整场遗漏 -> 暂停且不发布残缺剧本、不重复建集

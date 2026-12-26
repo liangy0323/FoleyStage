@@ -3,9 +3,9 @@ import type { RouteLocationRaw } from 'vue-router';
 import type { WorkDefaultMode, WorkOrigin } from '@foleystage/shared';
 
 /**
- * 侧栏一级导航路由标识：home 工作台，dramas 有声剧，voice-design 音色设计，assets 素材
+ * 侧栏一级导航路由标识：home 工作台，dramas 有声剧，voice-design 音色设计
  */
-export type SidebarNavKey = 'home' | 'dramas' | 'voice-design' | 'assets';
+export type SidebarNavKey = 'home' | 'dramas' | 'voice-design';
 
 /**
  * 工作台区块加载状态：idle 初始，loading 读取中，ready 已就绪，error 读取失败
@@ -203,23 +203,13 @@ export interface WorkbenchDramaSummary {
 }
 
 /**
- * 工作室概况左侧三项资产统计快照
+ * 工作室概况中的作品和个人音色统计
  */
 export interface StudioStatsSnapshot {
   /**
    * 已保存的现有有声剧总数（含尚未添加单集的作品）
    */
   dramaCount: number;
-
-  /**
-   * BGM 首数（含内置基础包与已入库素材）
-   */
-  bgmCount: number;
-
-  /**
-   * 音效条数（含内置基础包与已入库素材）
-   */
-  sfxCount: number;
 
   /**
    * 已保存的个人音色总数（设计音色 + 克隆音色，排除内置声音）
@@ -528,59 +518,32 @@ export interface DevFixtureBridge {
 /**
  * 工作室概况左侧单条资产统计展示项
  */
-export type StudioStatCardItem =
-  | {
-      /**
-       * 目标路由名
-       */
-      name: 'dramas' | 'voice-design';
+export type StudioStatCardItem = {
+  /**
+   * 目标路由名
+   */
+  name: 'dramas' | 'voice-design';
 
-      /**
-       * 固定展示头像
-       */
-      art: string;
+  /**
+   * 固定展示头像
+   */
+  art: string;
 
-      /**
-       * 统计项名称
-       */
-      label: string;
+  /**
+   * 统计项名称
+   */
+  label: string;
 
-      /**
-       * 统计数量
-       */
-      value: number;
+  /**
+   * 统计数量
+   */
+  value: number;
 
-      /**
-       * 数量单位
-       */
-      unit: string;
-    }
-  | {
-      /**
-       * 目标路由名
-       */
-      name: 'assets';
-
-      /**
-       * 固定展示头像
-       */
-      art: string;
-
-      /**
-       * 统计项名称
-       */
-      label: string;
-
-      /**
-       * BGM 首数
-       */
-      bgm: number;
-
-      /**
-       * 音效条数
-       */
-      sfx: number;
-    };
+  /**
+   * 数量单位
+   */
+  unit: string;
+};
 
 /**
  * 工作台首页组合逻辑返回契约

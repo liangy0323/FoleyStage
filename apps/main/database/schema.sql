@@ -5,7 +5,7 @@ PRAGMA recursive_triggers = ON;
 BEGIN IMMEDIATE;
 -- 应用标识与初始结构版本和业务表同事务写入，失败时一并回滚。
 PRAGMA application_id = 0x464F4C59;
-PRAGMA user_version = 3;
+PRAGMA user_version = 6;
 
 -- 文件由主进程导入受管目录。替换内容产生新资产。引用路径永远相对该目录。
 CREATE TABLE assets (
@@ -74,7 +74,12 @@ CREATE TRIGGER job_result BEFORE UPDATE OF result_asset_id,remote_id ON generati
 WHEN OLD.state='ready'
 BEGIN SELECT RAISE(ABORT,'已完成任务不可替换结果'); END;
 CREATE TRIGGER job_send BEFORE UPDATE OF state ON generation_jobs
-WHEN NEW.state='sending' AND (NEW.approved_at IS NULL OR NEW.expires_at<=unixepoch('subsec')*1000
+WHEN NEW.state='sending' AND (NEW.approved_at IS NULL
+  OR (NEW.expires_at<=unixepoch('subsec')*1000 AND NOT EXISTS (
+    SELECT 1 FROM production_run_effects f JOIN production_runs r ON r.id=f.run_id
+    WHERE NEW.kind='sfx' AND f.generation_job_id=NEW.id AND f.state='sending'
+      AND r.state='running_sfx' AND r.approved_at=NEW.approved_at AND r.approved_at<r.expires_at
+      AND r.workspace_id=NEW.workspace_id))
   OR (NEW.kind='clone' AND NEW.consent_at IS NULL)
   OR NOT EXISTS(SELECT 1 FROM preferences WHERE id=1 AND workspace_id=NEW.workspace_id))
 BEGIN SELECT RAISE(ABORT,'请先确认费用和原声授权'); END;
@@ -743,13 +748,17 @@ CREATE TABLE quotes (
   work_id TEXT NOT NULL,
   episode_id TEXT NOT NULL,
   script_rev INTEGER NOT NULL,
-  workspace_id TEXT NOT NULL CHECK (length(trim(workspace_id)) > 0),
+  workspace_id TEXT NOT NULL,
+  engine TEXT GENERATED ALWAYS AS (coalesce(json_extract(manifest_json,'$.engine'),'qwen')) VIRTUAL,
+  account_scope TEXT GENERATED ALWAYS AS (coalesce(json_extract(manifest_json,'$.accountScope'),workspace_id)) VIRTUAL,
   manifest_hash TEXT NOT NULL,
   manifest_json TEXT NOT NULL CHECK(json_valid(manifest_json) AND json_extract(manifest_json,'$.schemaVersion') IS 1 AND length(manifest_json)<=4194304),
   price_version TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
   approved_at INTEGER CHECK (approved_at < expires_at),
   reference_consent_at INTEGER,
+  CHECK ((engine='ark' AND workspace_id='' AND length(trim(account_scope))>0)
+      OR (engine='qwen' AND length(trim(workspace_id))>0 AND account_scope=workspace_id)),
   CHECK (reference_consent_at IS NULL OR (approved_at IS NOT NULL AND reference_consent_at <= approved_at)),
   FOREIGN KEY (work_id,episode_id,script_rev) REFERENCES scripts(work_id,episode_id,rev) ON DELETE CASCADE
 ) STRICT;
@@ -768,6 +777,7 @@ CREATE TABLE requests (
   estimated_micros INTEGER CHECK (estimated_micros >= 0),
   state TEXT NOT NULL DEFAULT 'planned' CHECK (state IN ('planned','sending','received','ready','failed','unknown','cancelled')),
   remote_receipt TEXT,
+  trial_choice TEXT CHECK(trial_choice IN ('pending','adopted','discarded')),
   started_at INTEGER,
   finished_at INTEGER,
   failure_stage TEXT,
@@ -787,12 +797,14 @@ CREATE UNIQUE INDEX requests_in_flight ON requests(input_hash) WHERE state IN ('
 -- 引用的是本请求上传的文件版本，不依赖列表试听文件。
 CREATE TABLE request_refs (
   request_id TEXT NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
-  slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 3),
-  ref_id TEXT NOT NULL,
+  slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 6),
+  ref_id TEXT,
   voice_id TEXT NOT NULL,
   voice_version TEXT NOT NULL,
-  asset_id TEXT NOT NULL,
-  sha256 TEXT NOT NULL,
+  asset_id TEXT,
+  sha256 TEXT,
+  CHECK((ref_id IS NULL AND asset_id IS NULL AND sha256 IS NULL)
+     OR (ref_id IS NOT NULL AND asset_id IS NOT NULL AND sha256 IS NOT NULL AND slot<=3)),
   PRIMARY KEY(request_id,slot),
   UNIQUE(request_id,ref_id),
   FOREIGN KEY(ref_id,voice_id,asset_id) REFERENCES voice_refs(id,voice_id,asset_id)
@@ -815,7 +827,14 @@ CREATE TRIGGER check_request_ref BEFORE INSERT ON request_refs WHEN NOT EXISTS (
   JOIN voices v ON v.id=f.voice_id JOIN assets a ON a.id=f.asset_id
   WHERE q.request_id=NEW.request_id AND q.approved_at IS NULL AND q.state='planned'
     AND v.version=NEW.voice_version AND v.archived_at IS NULL AND f.revoked_at IS NULL
-    AND a.sha256=NEW.sha256 AND a.kind='audio' AND (v.workspace_id IS NULL OR v.workspace_id=q.workspace_id)
+    AND q.workspace_id<>'' AND a.sha256=NEW.sha256 AND a.kind='audio' AND (v.workspace_id IS NULL OR v.workspace_id=q.workspace_id)
+  UNION ALL
+  SELECT 1 FROM request_scope q JOIN voices v ON v.id=NEW.voice_id
+  JOIN requests r ON r.id=q.request_id
+  WHERE q.request_id=NEW.request_id AND q.approved_at IS NULL AND q.state='planned'
+    AND q.workspace_id='' AND NEW.ref_id IS NULL AND v.kind='builtin' AND v.model=r.model
+    AND v.version=NEW.voice_version AND v.archived_at IS NULL
+    AND json_extract(r.compiled_input_json,'$.request.content['||NEW.slot||'].audio_url.url')='speaker://'||v.remote_id
 ) BEGIN SELECT RAISE(ABORT,'参考干声、授权或空间无效'); END;
 CREATE TRIGGER check_request_line BEFORE INSERT ON request_lines WHEN NOT EXISTS (
   SELECT 1 FROM request_scope q JOIN segment_lines l USING(work_id,episode_id,script_rev,segment_id)
@@ -873,10 +892,19 @@ END;
 CREATE TRIGGER guard_send BEFORE UPDATE OF state ON requests WHEN NEW.state='sending' BEGIN
   SELECT RAISE(ABORT,'未授权或报价已失效') WHERE NOT EXISTS (
     SELECT 1 FROM quotes q JOIN episodes e ON e.work_id=q.work_id AND e.id=q.episode_id
-    JOIN preferences p ON p.id=1 AND p.workspace_id=q.workspace_id
+    JOIN preferences p ON p.id=1 AND (q.workspace_id='' OR p.workspace_id=q.workspace_id)
     WHERE q.id=NEW.quote_id AND q.approved_at IS NOT NULL AND q.reference_consent_at IS NOT NULL
       AND q.script_rev=e.script_rev AND e.studio_opened_at IS NOT NULL AND e.archived_at IS NULL
-      AND q.expires_at>unixepoch('subsec')*1000);
+      AND q.approved_at<q.expires_at AND q.reference_consent_at<q.expires_at
+      AND (json_extract(q.manifest_json,'$.productionRunId') IS NULL OR EXISTS (
+        SELECT 1 FROM production_runs r
+        WHERE r.id=json_extract(q.manifest_json,'$.productionRunId') AND r.quote_id=q.id
+          AND r.state='running_speech' AND r.work_id=q.work_id AND r.episode_id=q.episode_id
+          AND r.workspace_id=q.workspace_id
+          AND coalesce(json_extract(r.manifest_json,'$.accountScope'),r.workspace_id)=q.account_scope
+          AND r.current_script_rev=q.script_rev
+          AND r.approved_at=q.approved_at AND r.consent_at=q.reference_consent_at
+          AND r.expires_at=q.expires_at)));
   SELECT RAISE(ABORT,'参考槽须从 1 连续，且每个样音均被使用') WHERE NOT EXISTS (
     SELECT 1 FROM request_refs WHERE request_id=NEW.id GROUP BY request_id HAVING max(slot)=count(*))
     OR EXISTS (SELECT 1 FROM request_refs f WHERE f.request_id=NEW.id AND NOT EXISTS(
@@ -1012,7 +1040,14 @@ CREATE TRIGGER mix_same_episode BEFORE INSERT ON mix_items WHEN NOT EXISTS (
   JOIN recordings r ON r.request_id=q.request_id
   JOIN json_each(m.render_plan_json,'$.speech') p ON p.key=NEW.slot-1
   WHERE (m.work_id,m.episode_id,m.rev)=(NEW.work_id,NEW.episode_id,NEW.mix_rev)
-    AND s.id=NEW.segment_id AND r.duration_ms=NEW.end_ms-NEW.start_ms
+    AND s.id=NEW.segment_id AND (
+       (m.renderer_version<>'scene-pcm-v1' AND r.duration_ms=NEW.end_ms-NEW.start_ms)
+       OR (m.renderer_version='scene-pcm-v1'
+         AND r.duration_ms=round((json_extract(p.value,'$.endFrame')-json_extract(p.value,'$.startFrame'))/48.0)
+         AND NEW.start_ms=round(json_extract(p.value,'$.startFrame')/48.0)
+         AND NEW.end_ms=round(json_extract(p.value,'$.endFrame')/48.0)
+         AND json_extract(p.value,'$.startFrame')=CASE WHEN NEW.slot=1 THEN 0 ELSE
+           json_extract(m.render_plan_json,'$.speech['||(NEW.slot-2)||'].endFrame') END))
     AND NEW.end_ms<=m.duration_ms AND json_extract(p.value,'$.assetId')=r.asset_id
     AND json_array_length(p.value,'$.lineIds')=s.last_pos-s.first_pos+1
     AND NOT EXISTS (SELECT 1 FROM request_lines rl WHERE rl.request_id=q.request_id
@@ -1412,4 +1447,57 @@ CREATE TABLE job_cloud_deletions (
   request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
   deleted_at INTEGER NOT NULL
 ) STRICT;
+
+-- v5 speech engines
+-- 旧版内置音色也属于千问历史工程，不能按 builtin 推断成方舟。
+ALTER TABLE works ADD COLUMN speech_engine TEXT NOT NULL DEFAULT 'qwen' CHECK(speech_engine IN ('qwen','ark'));
+ALTER TABLE works ADD COLUMN speech_engine_locked INTEGER NOT NULL DEFAULT 0 CHECK(speech_engine_locked IN (0,1));
+ALTER TABLE voices ADD COLUMN speech_engine TEXT NOT NULL DEFAULT 'qwen'
+  CHECK(speech_engine='qwen' OR (speech_engine='ark' AND kind='builtin'));
+DROP INDEX voices_identity;
+CREATE UNIQUE INDEX voices_identity ON voices(speech_engine,coalesce(workspace_id,''),model,remote_id,version);
+CREATE TRIGGER voice_engine_fixed BEFORE UPDATE OF speech_engine ON voices
+BEGIN SELECT RAISE(ABORT,'音色平台不可变更'); END;
+CREATE TRIGGER character_engine_insert BEFORE INSERT ON characters WHEN NEW.voice_id IS NOT NULL
+  AND (SELECT speech_engine FROM voices WHERE id=NEW.voice_id)<>(SELECT speech_engine FROM works WHERE id=NEW.work_id)
+BEGIN SELECT RAISE(ABORT,'音色与作品配音引擎不匹配'); END;
+CREATE TRIGGER character_engine_update BEFORE UPDATE OF voice_id ON characters WHEN NEW.voice_id IS NOT NULL
+  AND (SELECT speech_engine FROM voices WHERE id=NEW.voice_id)<>(SELECT speech_engine FROM works WHERE id=NEW.work_id)
+BEGIN SELECT RAISE(ABORT,'音色与作品配音引擎不匹配'); END;
+
+UPDATE works SET speech_engine_locked=1 WHERE id IN (
+  SELECT q.work_id FROM recordings a JOIN requests r ON a.request_id=r.id JOIN quotes q ON r.quote_id=q.id
+);
+CREATE TRIGGER lock_recorded_engine AFTER UPDATE OF state ON requests WHEN NEW.state='ready'
+BEGIN
+  UPDATE works SET speech_engine_locked=1
+    WHERE id=(SELECT work_id FROM quotes WHERE id=NEW.quote_id) AND speech_engine_locked=0;
+END;
+CREATE TRIGGER keep_recorded_engine BEFORE UPDATE OF speech_engine_locked,speech_engine ON works
+WHEN OLD.speech_engine_locked=1 AND (NEW.speech_engine_locked=0 OR NEW.speech_engine<>OLD.speech_engine)
+BEGIN SELECT RAISE(ABORT,'首段录音完成后不可更换配音引擎'); END;
+CREATE TRIGGER check_engine_change BEFORE UPDATE OF speech_engine ON works
+WHEN NEW.speech_engine<>OLD.speech_engine AND (
+  EXISTS(SELECT 1 FROM characters WHERE work_id=OLD.id AND voice_id IS NOT NULL)
+  OR EXISTS(SELECT 1 FROM production_runs WHERE work_id=OLD.id
+    AND state IN ('running_sfx','verifying_scope','running_speech','mixing'))
+  OR EXISTS(SELECT 1 FROM requests r JOIN quotes q ON r.quote_id=q.id
+    WHERE q.work_id=OLD.id AND r.state IN ('sending','unknown','received')))
+BEGIN SELECT RAISE(ABORT,'请先处理在途录音并解除原引擎的音色绑定'); END;
+
+-- 现有报价、参考干声和制作单只支持百炼。方舟编译器接入前不可借用千问通道。
+CREATE TRIGGER qwen_quote_engine BEFORE INSERT ON quotes
+WHEN (SELECT speech_engine FROM works WHERE id=NEW.work_id)<>NEW.engine
+BEGIN SELECT RAISE(ABORT,'作品与千问报价不匹配'); END;
+CREATE TRIGGER qwen_run_engine BEFORE INSERT ON production_runs
+WHEN (SELECT speech_engine FROM works WHERE id=NEW.work_id)<>coalesce(json_extract(NEW.manifest_json,'$.engine'),'qwen')
+BEGIN SELECT RAISE(ABORT,'作品与千问制作单不匹配'); END;
+CREATE TRIGGER qwen_dispatch_engine BEFORE UPDATE OF state ON requests WHEN NEW.state='sending'
+  AND NOT EXISTS(SELECT 1 FROM works w JOIN quotes q ON w.id=q.work_id
+    WHERE q.id=NEW.quote_id AND w.speech_engine=q.engine
+      AND (q.engine='qwen' OR (NEW.model=json_extract(q.manifest_json,'$.model')
+        AND NEW.model=json_extract(NEW.compiled_input_json,'$.request.model')
+        AND q.account_scope=json_extract(NEW.compiled_input_json,'$.accountScope'))))
+BEGIN SELECT RAISE(ABORT,'配音引擎已变更，请重新预检'); END;
+-- end v5
 COMMIT;

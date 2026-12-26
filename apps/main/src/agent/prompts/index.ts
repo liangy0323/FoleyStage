@@ -1,9 +1,6 @@
 import type { EpisodePlanFormat, PromptTaskKind, ResolvedTaskPrompt } from '@/types';
-import {
-  bookResearchPromptSpec,
-  storyOutlinePromptSpec,
-  workDiscussionPromptSpec,
-} from './book-outline';
+import { bookResearchPromptSpec, storyOutlinePromptSpec, workDiscussionPromptSpec } from './book-outline';
+import { storyProfilePromptSpec } from './story-profile';
 import { characterExtractPromptSpec } from './character-extract';
 import { directorChatPromptSpec } from './director-chat';
 import { buildEpisodePlanSystemPrompt, episodePlanPromptSpec, episodePlanPromptVersion } from './episode-plan';
@@ -15,6 +12,7 @@ export * from './performance-guide';
 export * from './sound-design';
 export * from './manuscript-clean';
 export * from './book-outline';
+export * from './story-profile';
 export * from './character-extract';
 export * from './voice-design';
 export * from './episode-plan';
@@ -80,6 +78,13 @@ export const resolvePromptForTask = (
         version: bookResearchPromptSpec.version,
         systemPrompt: bookResearchPromptSpec.buildSystemPrompt(),
       };
+    case 'story_profile':
+      return {
+        id: storyProfilePromptSpec.id,
+        kind,
+        version: storyProfilePromptSpec.version,
+        systemPrompt: storyProfilePromptSpec.buildSystemPrompt(),
+      };
     case 'story':
       return {
         id: storyOutlinePromptSpec.id,
@@ -94,6 +99,7 @@ export const ALL_PROMPT_SPECS = [
   manuscriptCleanPromptSpec,
   bookResearchPromptSpec,
   storyOutlinePromptSpec,
+  storyProfilePromptSpec,
   workDiscussionPromptSpec,
   characterExtractPromptSpec,
   voiceDesignPromptSpec,

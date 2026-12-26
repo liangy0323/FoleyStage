@@ -54,7 +54,8 @@ const effortBody = ({ provider, effort }: AgentTask['connection']): Record<strin
  * 每次运行独享调度器。禁止重定向携带凭据；只保留可公开的服务商追踪编号。
  */
 export const openProvider = (
-  config: AgentTask['connection']
+  config: AgentTask['connection'],
+  jsonObject = false
 ): {
   model: LanguageModel;
   providerOptions?:
@@ -106,7 +107,11 @@ export const openProvider = (
         baseURL,
         fetch: send,
         includeUsage: true,
-        transformRequestBody: (body) => ({ ...body, ...effortBody(config) }),
+        transformRequestBody: (body) => ({
+          ...body,
+          ...effortBody(config),
+          ...(jsonObject && config.provider === 'deepseek' ? { response_format: { type: 'json_object' } } : {}),
+        }),
       }).chatModel(config.model);
   const budget = config.effort === 'high' ? 8192 : config.effort === 'medium' ? 4096 : 1024;
   const providerOptions =

@@ -16,26 +16,6 @@ export interface SavedVoice {
   prompt: string;
   clone: { fileName: string; relativePath: string; durationMs: number; size: number; normalized: boolean } | null;
 }
-export interface LibraryItem {
-  id: string;
-  kind: 'sfx' | 'bgm';
-  source: 'builtin' | 'local' | 'qwen';
-  name: string;
-  groupName: string;
-  keywords: string[];
-  sceneHint: string;
-  description: string;
-  objectName: string;
-  actionName: string;
-  loop: boolean;
-  durationMs: number;
-  fileName: string;
-  format: string;
-  sizeLabel: string;
-  addedAt: number;
-  hasAudio: boolean;
-  wave: number[];
-}
 export type VoiceProfileChange = {
   id: string;
   name?: string;
@@ -45,32 +25,29 @@ export type VoiceProfileChange = {
   /** 未传时保持头像，null 恢复默认。 */
   avatar?: Uint8Array | null;
 };
-export interface LocalAssetInput {
-  kind: LibraryItem['kind'];
+
+/** 火山平台公开目录，不包含凭据或可由页面指定的下载地址。 */
+export interface ArkPreset {
+  avatarUrl?: string;
+  id: string;
   name: string;
-  groupName: string;
-  keywords: string[];
-  sceneHint: string;
-  loop: boolean;
-  fileName: string;
-  audio: Uint8Array;
+  speaker: string;
+  gender: 'male' | 'female';
+  scene: string;
+  language: string;
 }
 
 export interface LibraryAPI {
   updateVoice: (patch: VoiceProfileChange) => Promise<void>;
-  importAsset: (input: LocalAssetInput) => Promise<LibraryItem>;
-  removeAssets: (kind: LibraryItem['kind'], ids: readonly string[]) => Promise<string[]>;
-  packStatus: () => Promise<boolean>;
   deletePersonalVoices: (
     ids: readonly string[]
   ) => Promise<{ deletedIds: string[]; failures?: { id: string; message: string }[]; detachedBindingCount: number }>;
-  audio: (id: string) => Promise<Uint8Array>;
   voices: () => Promise<{
     items: SavedVoice[];
+    presets: ArkPreset[];
     bindings: { voiceId: string; dramaId: string; dramaTitle: string; characterId: string; characterName: string }[];
   }>;
-  assets: () => Promise<LibraryItem[]>;
-  stats: () => Promise<{ dramaCount: number; voiceCount: number; sfxCount: number; bgmCount: number }>;
+  stats: () => Promise<{ dramaCount: number; voiceCount: number }>;
   works: () => Promise<import('./works').WorkSummary[]>;
   activity: () => Promise<{ dateKey: string; dramaId: string; episodeId: string; kind: 'writing' | 'producing' }[]>;
 }

@@ -18,7 +18,7 @@ export type CharacterAgeGroup = 'youth' | 'young' | 'middle' | 'elder';
 /**
  * 音色来源分类：design 我的音色（文生设计），clone 音色克隆
  */
-export type VoiceSource = 'design' | 'clone';
+export type VoiceSource = 'design' | 'clone' | 'preset';
 
 /**
  * 预留的角色戏份类型（供未来角色绑定入口复用，不实现有声剧角色业务）
@@ -124,6 +124,8 @@ export interface VoiceDesignProfile extends VoiceSampleProfile {
  * 音色库统一档案条目（覆盖我的音色与音色克隆）
  */
 export interface VoiceActorOption {
+  /** 火山内置音色的官方头像。 */
+  avatarUrl?: string;
   previewOnly?: boolean;
   workspaceId?: string;
   /**
@@ -429,9 +431,7 @@ export interface VoiceLibraryService {
   /**
    * 安全清理未保存/未绑定的云端设计候选音色
    */
-  cleanupDesignCandidates?: (
-    jobIds: readonly string[]
-  ) => Promise<SpeechCandidateCleanupResult>;
+  cleanupDesignCandidates?: (jobIds: readonly string[]) => Promise<SpeechCandidateCleanupResult>;
 
   /**
    * 生成或解析指定音色的本地可播放试听地址
@@ -458,7 +458,8 @@ export interface VoiceLibraryService {
    */
   deletePersonalVoices: (ids: readonly string[]) => Promise<{
     deletedIds: string[];
-    failures?:{id:string;message:string}[]; detachedBindingCount: number;
+    failures?: { id: string; message: string }[];
+    detachedBindingCount: number;
   }>;
 }
 
@@ -511,6 +512,7 @@ export interface VoiceDesignListController {
    * 当前激活页签
    */
   activeTab: Ref<VoiceSource>;
+  engine: Ref<import('@foleystage/shared').SpeechEngine>;
 
   /**
    * 三个来源页签配置与总数
@@ -700,7 +702,7 @@ export interface VoiceCloneCreateController {
   /**
    * 复刻过渡提示文案
    */
-  cloneJob:Ref<string>;
+  cloneJob: Ref<string>;
   cloningStepText: Ref<string>;
 
   /**

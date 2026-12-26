@@ -1,6 +1,6 @@
 import type { AgentUsage } from './agent';
 import type { DraftCastCharacter } from './episodes';
-import type { ThinkingEffort } from './settings';
+import type { SpeechEngine, ThinkingEffort } from './settings';
 export type WorkOrigin = 'imported';
 
 /**
@@ -17,6 +17,11 @@ export type WorkCharacterRoleType = 'narrator' | 'lead' | 'supporting' | 'unspec
  * 作品内角色绑定的音色来源分类
  */
 export type WorkCharacterVoiceSource = 'design' | 'preset' | 'clone';
+
+/** 旧版千问内置音色仍依赖参考干声，不能当作火山的 speaker ID。 */
+export type WorkVoiceReference =
+  | { engine: 'qwen'; service: 'bailian'; source: WorkCharacterVoiceSource; reference: 'audio' }
+  | { engine: 'ark'; service: 'volcengine-ark'; source: 'preset'; reference: 'speaker' };
 
 /**
  * 作品下属单集摘要（供作品列表、工作台最近创作、侧栏最近编辑与作品空间共用）
@@ -149,12 +154,17 @@ export interface WorkCharacterSummary {
    */
   voicePreviewOnly?: boolean;
   voiceSource: WorkCharacterVoiceSource | null;
+  voiceReference?: WorkVoiceReference;
 }
 
 /**
  * 作品列表与工作台共用的摘要视图模型
  */
 export interface WorkSummary {
+  /** 全部剧集共用。首次成功录音后永久锁定。 */
+  speechEngine: SpeechEngine;
+  speechEngineLocked: boolean;
+
   /**
    * 作品全局唯一标识
    */
@@ -289,6 +299,7 @@ export interface CreateWorkInput {
    * 默认制作方式（选填，默认 adapt）
    */
   defaultMode?: WorkDefaultMode;
+  speechEngine: SpeechEngine;
 
   /**
    * 可选的封面图片字节（PNG / JPEG / WebP，未传或 null 时使用默认封面）
@@ -453,6 +464,7 @@ export interface ImportBookInput {
     author?: string;
     synopsis?: string;
     defaultMode?: WorkDefaultMode;
+    speechEngine: SpeechEngine;
     cover?: Uint8Array | null;
     outlineMd?: string;
   };
@@ -553,6 +565,8 @@ export interface ApplyCastInput {
  * 联网查书入参（严格仅传书名与作者，绝不上传原稿正文）
  */
 export interface ResearchBookInput {
+  /** 提供原稿时只提交给用户选定的模型，不走公开书目检索。 */
+  manuscript?: { text: string; outline: string; part: number; total: number };
   operationId: string;
   title: string;
   author: string;
@@ -562,12 +576,30 @@ export interface ResearchBookInput {
 }
 
 /**
+ * 作者可逐项校对的作品资料。缺少依据的字段留空。
+ */
+export interface StoryProfile {
+  summary: string;
+  tone: string;
+  people: {
+    name: string;
+    gender: string;
+    age: string;
+    relation: string;
+    evidence: string;
+  }[];
+  notes: string;
+}
+
+/**
  * 联网查书结果（无可靠公开资料时 found=false 且不编造剧情）
  */
 export type ResearchBookResult =
   | {
       ok: true;
       found: boolean;
+      /** 仅从用户提供的稿件整理时返回，供创建页直接核对。 */
+      profile?: StoryProfile;
       summary: string;
       outlineMd: string;
       sourceNote: string;
@@ -642,7 +674,18 @@ export interface StoryAcceptInput {
 /**
  * 作品管理桥接接口（主进程与预加载统一契约）
  */
+export type ConfigureWorkEngineInput =
+  | {
+      action: 'change';
+      workId: string;
+      from: SpeechEngine;
+      engine: SpeechEngine;
+      bindings: { characterId: string; voiceId: string }[];
+    }
+  | { action: 'copy'; workId: string; engine: SpeechEngine };
+
 export interface WorksAPI {
+  configureEngine: (input: ConfigureWorkEngineInput) => Promise<WorkDetail>;
   list: () => Promise<WorkSummary[]>;
   get: (id: string) => Promise<WorkDetail | null>;
   create: (input: CreateWorkInput) => Promise<WorkDetail>;

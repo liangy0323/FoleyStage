@@ -10,13 +10,22 @@ import type {
 import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
 import { NEXT } from '@/modules/voices/qwen';
+import { readAudio } from '@/infrastructure/storage';
 import { rootOf } from '@/modules/works/shared';
-import type { PlannedVocalSegmentJob, ResolvedVoiceReference, SpeechConnection } from '@/types';
-import { actingDirection, compileNextSegmentPrompt } from './prompt-compiler';
+import { ARK_MODEL, buildArkRequest } from './audio-request';
+import { SPEECH_REFERENCE_LIMITS, VOICE_RATES } from '@foleystage/shared';
+import type {
+  PlannedVocalSegmentJob,
+  ResolvedVoiceReference,
+  ArkSegmentPlan,
+  VocalPlanFailure,
+  VocalRole,
+} from '@/types';
+import { actingDirection, compileNextSegmentPrompt, compileScenePrompt } from './prompt-compiler';
 import { resolveAuthorizedVoiceRef } from './references';
-import { ADAPTER_VERSION, hashJson, PENDING_REQUEST_SQL } from './schemas';
+import { arkRecordingUnavailable, ADAPTER_VERSION, hashJson, PENDING_REQUEST_SQL } from './schemas';
 import { computeVocalScopeHash } from './scope-hash';
-import { MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
+import { planBoundaries, MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
 
 /**
  * 纯只读人声范围规划（零数据库写入、零计费请求）：
@@ -24,7 +33,7 @@ import { MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
  */
 export const planVocalScope = async (
   db: DatabaseSync,
-  settings: Pick<SettingsService, 'speechConnection'>,
+  settings: Pick<SettingsService, 'speechConnection'> & Partial<Pick<SettingsService, 'recordingConnection'>>,
   detail: EpisodeStudioDetail,
   params: {
     scope: ProductionJobScope;
@@ -34,6 +43,7 @@ export const planVocalScope = async (
 ): Promise<
   | {
       ok: true;
+      engine: 'qwen';
       scope: ProductionJobScope;
       mode: ProductionJobMode;
       model: string;
@@ -58,18 +68,19 @@ export const planVocalScope = async (
         compiledPreview: string;
       };
     }
+  | VocalPlanFailure
   | {
-      ok: false;
-      code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
-      message: string;
-      firstIssueLineId: string | null;
-      issues: string[];
-      recovery?: EpisodeStudioDetail['recovery'];
+      ok: true;
+      engine: 'ark';
+      model: string;
+      accountScope: string;
+      plannedJobs: ArkSegmentPlan[];
+      estimatedMicros: number | null;
     }
 > => {
   const workId = detail.work.id;
   const episodeId = detail.episode.id;
-  const forceRerecord = Boolean(params.forceRerecord);
+  const forceRerecord = params.scope === 'trial' && Boolean(params.forceRerecord);
 
   if (!detail.segments.length || !detail.lines.length) {
     return {
@@ -100,7 +111,57 @@ export const planVocalScope = async (
   } else {
     targetSegments = detail.segments.map((seg, index) => ({ seg, index }));
   }
+  const pending = targetSegments.find(({ seg }) => seg.candidate);
+  if (pending) {
+    const message = '第 ' + (pending.index + 1) + ' 段有试制录音，请先回听并选择采用或放弃，避免重复计费。';
+    return { ok: false, code: 'PRECHECK', message, issues: [message], firstIssueLineId: pending.seg.lineIds[0] };
+  }
 
+  if (
+    params.scope === 'episode' &&
+    detail.soundCues?.some((c) => c.decision === 'matched' && c.assetId?.startsWith('builtin:'))
+  ) {
+    const message =
+      '《' +
+      detail.episode.title +
+      '》使用旧版内置音轨。请先回听或导出已有母带，需重新制作时请在副本中改为随段声音。原录音和成片仍保留。';
+    return { ok: false, code: 'PRECHECK', message, issues: [message], firstIssueLineId: null };
+  }
+
+  // 试制与整集都按作品引擎核对上限，只提示切点，不替作者切段。
+  const engine = detail.work.speechEngine;
+  const voices = new Map(detail.work.characters.map((c) => [c.id, c.voiceId]));
+  for (const { seg, index } of targetSegments) {
+    const check = planBoundaries(
+      detail.lines.slice(seg.firstPosition - 1, seg.lastPosition),
+      voices,
+      SPEECH_REFERENCE_LIMITS[engine]
+    );
+    if (check.reason) {
+      const message =
+        '第 ' +
+        (index + 1) +
+        ' 段（第 ' +
+        seg.firstPosition +
+        '–' +
+        seg.lastPosition +
+        ' 句）：' +
+        (engine === 'ark' ? '火山方舟' : '千问 Next') +
+        check.reason +
+        (check.cuts.length ? '，建议在第 ' + check.cuts.join('、') + ' 句前拆段，请先确认。' : '');
+      return { ok: false, code: 'LIMIT', message, issues: [message], firstIssueLineId: seg.firstLineId };
+    }
+  }
+  // 试制入口优先引导补齐语音配置，已有本地录音时不要求密钥。
+  let trialWorkspace: string | undefined;
+  if (engine === 'qwen' && params.scope === 'trial' && (forceRerecord || !targetSegments[0].seg.recording)) {
+    try {
+      trialWorkspace = (await settings.speechConnection()).workspaceId;
+    } catch (error) {
+      const message = error instanceof SettingsError ? error.message : '尚未配置百炼千问语音服务，请前往设置完成配置。';
+      return { ok: false, code: 'CONFIG', message, firstIssueLineId: null, issues: [message] };
+    }
+  }
   // 1. 逐句核验说话人、音色与演播指导
   const precheckIssues: string[] = [];
   let firstIssueLineId: string | null = null;
@@ -108,7 +169,7 @@ export const planVocalScope = async (
     const segLines = seg.lineIds
       .map((id) => lineById.get(id))
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
-    if (!segLines.length) {
+    if (!segLines.length || segLines.length !== seg.lineIds.length) {
       precheckIssues.push('连录段内没有可录制的台词。');
       continue;
     }
@@ -133,27 +194,57 @@ export const planVocalScope = async (
     return {
       ok: false,
       code: 'PRECHECK',
-      message: precheckIssues[0],
+      message: (engine === 'ark' ? '火山方舟：' : '') + precheckIssues[0],
       firstIssueLineId,
       issues: precheckIssues,
     };
   }
 
-  // 2. 整集模式先核验超限段
-  if (params.scope === 'episode') {
-    const blocked = detail.segments.filter((s) => s.limit);
-    if (blocked.length) {
-      const issues = blocked.map(
-        (s) =>
-          `第 ${s.firstPosition}–${s.lastPosition} 句：${s.limit!.reason}${s.limit!.cuts.length ? '，请在段头按建议拆分。' : ''}`
-      );
-      return {
-        ok: false,
-        code: 'LIMIT',
-        firstIssueLineId: blocked[0].firstLineId,
-        issues,
-        message: issues[0],
-      };
+  // 复用前验证文件及冻结的输入。历史稿保留原有兼容判断，不回写旧请求。
+  if (engine === 'qwen' && !forceRerecord && targetSegments.some(({ seg }) => seg.recording)) {
+    const workspace = db.prepare('SELECT workspace_id FROM preferences WHERE id=1').get()?.workspace_id;
+    const frozen = db.prepare(`SELECT r.compiled_input_json,r.model,q.workspace_id
+      FROM requests r JOIN quotes q ON q.id=r.quote_id WHERE r.id=? AND q.work_id=? AND q.episode_id=? AND r.state='ready'`);
+    const ref = db.prepare(`SELECT f.sha256,f.voice_version,f.voice_id,f.slot FROM request_refs f
+      JOIN voices v ON v.id=f.voice_id AND v.version=f.voice_version AND v.speech_engine='qwen'
+      JOIN voice_refs a ON a.id=f.ref_id AND a.revoked_at IS NULL AND a.asset_id=f.asset_id
+      JOIN assets audio ON audio.id=a.asset_id AND audio.sha256=f.sha256
+      WHERE f.request_id=? ORDER BY f.slot`);
+    for (const target of targetSegments) {
+      const { seg } = target;
+      if (!seg.recording) continue;
+      const row = frozen.get(seg.recording.requestId, workId, episodeId);
+      let valid = !!row && row.model === NEXT && (!workspace || row.workspace_id === workspace);
+      if (valid && detail.context?.performance && row) {
+        const input = JSON.parse(String(row.compiled_input_json)) as PlannedVocalSegmentJob['compiledInput'];
+        const refs = ref.all(seg.recording.requestId);
+        const active = new Set(seg.lineIds.map((id) => lineById.get(id)?.characterId));
+        const roles = detail.work.characters
+          .filter((c) => active.has(c.id))
+          .map((c) => ({
+            characterId: c.id,
+            characterName: c.name,
+            voiceId: c.voiceId!,
+            slot: Number(refs.find((r) => r.voice_id === c.voiceId)?.slot),
+          }));
+        valid =
+          input.model === NEXT &&
+          input.sampleRate === 48000 &&
+          input.format === 'wav' &&
+          input.channels === 2 &&
+          refs.length === input.refs?.length &&
+          refs.every((r, i) => input.refs[i].sha256 === r.sha256 && input.refs[i].voiceVersion === r.voice_version) &&
+          roles.every((r) => r.slot > 0) &&
+          compileScenePrompt(detail, seg, roles, 'qwen') === input.textPrompt;
+      }
+      if (valid) {
+        try {
+          await readAudio(db, rootOf(db), seg.recording.assetId);
+        } catch {
+          const message = '第 ' + (target.index + 1) + ' 段录音缺失或损坏，无法复用。请恢复文件或确认返录。';
+          return { ok: false, code: 'REFERENCE', message, issues: [message], firstIssueLineId: seg.firstLineId };
+        }
+      } else target.seg = { ...seg, recording: null };
     }
   }
 
@@ -178,137 +269,129 @@ export const planVocalScope = async (
     };
   }
 
+  if (detail.work.speechEngine === 'ark') {
+    const fail = (
+      code: VocalPlanFailure['code'],
+      message: string,
+      firstIssueLineId: string | null = null
+    ): VocalPlanFailure => ({ ok: false, code, message, issues: [message], firstIssueLineId });
+    let accountScope = '';
+    const canReuse = !forceRerecord && targetSegments.every(({ seg }) => !!seg.recording);
+    try {
+      const connection = await settings.recordingConnection?.('ark');
+      if (connection?.engine !== 'ark' || !connection.accountScope) throw new Error('CONFIG');
+      accountScope = connection.accountScope;
+    } catch (err) {
+      if (!canReuse)
+        return fail('CONFIG', err instanceof SettingsError ? err.message : '请先配置火山方舟北京地域的 API Key。');
+    }
+    const preset = db.prepare(
+      "SELECT remote_id,version FROM voices WHERE id=? AND speech_engine='ark' AND kind='builtin' AND archived_at IS NULL AND model=?"
+    );
+    const plannedJobs: ArkSegmentPlan[] = [];
+    for (const { seg, index } of targetSegments) {
+      const ids = new Set(seg.lineIds.map((id) => lineById.get(id)!.characterId));
+      const speakers: string[] = [];
+      const versions: string[] = [];
+      const roles: VocalRole[] = [];
+      for (const char of detail.work.characters) {
+        if (!ids.has(char.id)) continue;
+        const voice = preset.get(char.voiceId!, ARK_MODEL);
+        if (!voice)
+          return fail('REFERENCE', '火山方舟预置音色不可用，请为「' + char.name + '」重新选声。', seg.firstLineId);
+        let pos = speakers.indexOf(String(voice.remote_id));
+        if (pos === -1) {
+          pos = speakers.push(String(voice.remote_id)) - 1;
+          versions.push(String(voice.version));
+        }
+        roles.push({ characterId: char.id, characterName: char.name, voiceId: char.voiceId!, slot: pos + 1 });
+      }
+      try {
+        const request = buildArkRequest(compileScenePrompt(detail, seg, roles, 'ark'), speakers);
+        const frozen =
+          !forceRerecord && seg.recording
+            ? db
+                .prepare(
+                  `SELECT r.input_hash,q.account_scope FROM requests r JOIN quotes q ON q.id=r.quote_id
+           WHERE r.id=? AND q.work_id=? AND q.episode_id=? AND q.engine='ark' AND r.state='ready' AND r.model=?`
+                )
+                .get(seg.recording.requestId, workId, episodeId, ARK_MODEL)
+            : null;
+        const inputHash = hashJson({
+          engine: 'ark',
+          accountScope: accountScope || frozen?.account_scope,
+          request,
+          versions,
+        });
+        if (frozen?.input_hash === inputHash && seg.recording) {
+          try {
+            await readAudio(db, rootOf(db), seg.recording.assetId);
+          } catch {
+            return fail('REFERENCE', '录音文件损坏，请恢复后再试。', seg.firstLineId);
+          }
+          continue;
+        }
+        if (!accountScope) return fail('CONFIG', '需要新录，请配置火山方舟北京地域的 API Key。');
+        if (detail.recovery?.some((item) => item.segment === seg.id))
+          return { ...fail('IN_FLIGHT', '存在待处理的火山录音回执。', seg.firstLineId), recovery: detail.recovery };
+
+        const estimatedMicros =
+          seg.estimatedMs && seg.estimatedMs > 0
+            ? Math.round((seg.estimatedMs * VOICE_RATES.arkYuanPerMinute * 1000000) / 60000)
+            : null;
+        plannedJobs.push({
+          versions,
+          accountScope,
+          segmentId: seg.id,
+          segmentNumber: index + 1,
+          request,
+          inputHash,
+          roles,
+          estimatedMicros,
+        });
+      } catch (err) {
+        return fail(
+          'REFERENCE',
+          '第 ' + (index + 1) + ' 段：' + (err instanceof Error ? err.message : '火山声音脚本无效。'),
+          seg.firstLineId
+        );
+      }
+    }
+    return {
+      ok: true,
+      engine: 'ark',
+      model: ARK_MODEL,
+      accountScope,
+      plannedJobs,
+      estimatedMicros: plannedJobs.reduce<number | null>(
+        (sum, j) => (sum === null || j.estimatedMicros === null ? null : sum + j.estimatedMicros),
+        0
+      ),
+    };
+  }
+
   const pendingCueLabels =
     params.scope === 'episode'
       ? detail.soundCues.filter((c) => c.decision === 'pending' && !c.autoGenerate).map((c) => c.label)
       : [];
 
-  // 3. 整集全复用（remix_only）快速路径：无需强制连接百炼即可更新混音
-  const allReusableEpisode = params.scope === 'episode' && detail.segments.every((seg) => Boolean(seg.recording));
-  if (allReusableEpisode) {
-    let workspaceId = '';
+  // 全复用只读本地空间，不要求凭据，也不读取参考音。
+  let workspaceId: string;
+  if (needsRecording.size === 0)
+    workspaceId = String(db.prepare('SELECT workspace_id FROM preferences WHERE id=1').get()?.workspace_id ?? '');
+  else {
     try {
-      workspaceId = (await settings.speechConnection()).workspaceId;
-    } catch {
-      /* 纯本地混音不强依赖百炼空间 */
+      workspaceId = trialWorkspace ?? (await settings.speechConnection()).workspaceId;
+    } catch (error) {
+      const msg = error instanceof SettingsError ? error.message : '尚未配置百炼千问语音服务，请前往设置完成配置。';
+      return { ok: false, code: 'CONFIG', message: msg, firstIssueLineId: null, issues: [msg] };
     }
-    const reuseSegments: ProduceSegmentPlanItem[] = [];
-    const reuseHashItems: Array<{
-      segmentId: string;
-      firstPosition: number;
-      lastPosition: number;
-      sceneSound: string | null;
-      reusedRequestId: string | null;
-      lineSignature: Array<{
-        lineId: string;
-        characterId: string | null;
-        voiceId: string | null;
-        body: string;
-        direction: string | null;
-      }>;
-    }> = [];
-    for (const { seg, index } of targetSegments) {
-      const segLines = seg.lineIds.map((id) => lineById.get(id)!).filter(Boolean);
-      const names = [...new Set(segLines.map((l) => charById.get(l.characterId!)?.name || '待确认'))];
-      reuseSegments.push({
-        segmentId: seg.id,
-        segmentNumber: index + 1,
-        firstPosition: seg.firstPosition,
-        lastPosition: seg.lastPosition,
-        lineCount: segLines.length,
-        sceneSound: seg.sceneSound,
-        characterNames: names,
-        reused: true,
-        legacyMultiVoice: seg.recording?.legacyMultiVoice,
-        reusedDurationMs: seg.recording?.durationMs ?? null,
-      });
-      reuseHashItems.push({
-        segmentId: seg.id,
-        firstPosition: seg.firstPosition,
-        lastPosition: seg.lastPosition,
-        sceneSound: seg.sceneSound,
-        reusedRequestId: seg.recording?.requestId ?? null,
-        lineSignature: segLines.map((l) => ({
-          lineId: l.id,
-          characterId: l.characterId,
-          voiceId: l.characterId ? (charById.get(l.characterId)?.voiceId ?? null) : null,
-          body: l.body,
-          direction: l.direction,
-        })),
-      });
-    }
-    const vocalScopeHash = computeVocalScopeHash({
-      scope: 'episode',
-      segmentId: null,
-      forceRerecord: false,
-      mode: 'remix_only',
-      model: NEXT,
-      workspaceId,
-      reuseSegments: reuseHashItems,
-      recordJobs: [],
-    });
-    return {
-      ok: true,
-      scope: 'episode',
-      mode: 'remix_only',
-      model: NEXT,
-      workspaceId,
-      vocalScopeHash,
-      recordSegments: [],
-      reuseSegments,
-      plannedJobs: [],
-      newLineCount: 0,
-      reusedLineCount: detail.lines.length,
-      references: [],
-      pendingCueLabels,
-    };
   }
-
-  // 4. 需要试制校验或录制人声：读取百炼语音配置
-  let speechConfig: SpeechConnection;
-  try {
-    speechConfig = await settings.speechConnection();
-  } catch (error) {
-    const msg = error instanceof SettingsError ? error.message : '尚未配置百炼千问语音服务，请前往设置完成配置。';
-    return { ok: false, code: 'CONFIG', message: msg, firstIssueLineId: null, issues: [msg] };
-  }
-
   const root = rootOf(db);
-  const resolvedRefCache = new Map<
-    string,
-    | {
-        ok: true;
-        refId: string;
-        voiceId: string;
-        voiceName: string;
-        voiceVersion: string;
-        assetId: string;
-        sha256: string;
-        durationMs: number;
-        bytes: number;
-        mime: 'audio/wav' | 'audio/mpeg' | 'audio/ogg;codecs=opus';
-        source: 'design' | 'clone' | 'builtin' | 'derived';
-        rightsRef: string;
-      }
-    | { ok: false; code: 'RIGHTS' | 'REFERENCE'; message: string }
-  >();
-
+  const resolvedRefCache = new Map<string, Awaited<ReturnType<typeof resolveAuthorizedVoiceRef>>>();
   const recordSegments: ProduceSegmentPlanItem[] = [];
   const reuseSegments: ProduceSegmentPlanItem[] = [];
-  const reuseHashItems: Array<{
-    segmentId: string;
-    firstPosition: number;
-    lastPosition: number;
-    sceneSound: string | null;
-    reusedRequestId: string | null;
-    lineSignature: Array<{
-      lineId: string;
-      characterId: string | null;
-      voiceId: string | null;
-      body: string;
-      direction: string | null;
-    }>;
-  }> = [];
+  const reuseHashItems: Parameters<typeof computeVocalScopeHash>[0]['reuseSegments'] = [];
   const plannedJobs: PlannedVocalSegmentJob[] = [];
   const uniqueDisclosures = new Map<string, TrialReferenceDisclosure>();
   const refIssues: string[] = [];
@@ -331,8 +414,23 @@ export const planVocalScope = async (
     const segLines = seg.lineIds.map((id) => lineById.get(id)!).filter(Boolean);
     const names = [...new Set(segLines.map((l) => charById.get(l.characterId!)?.name || '待确认'))];
 
-    // 整集模式下已有兼容录音的段落直接复用，无需上传其参考音频
-    if (params.scope === 'episode' && seg.recording) {
+    if (!forceRerecord && seg.recording) {
+      if (params.scope === 'trial') {
+        const source = db
+          .prepare("SELECT json_extract(compiled_input_json,'$.textPrompt') AS prompt FROM requests WHERE id=?")
+          .get(seg.recording.requestId);
+        trialMeta = {
+          segmentId: seg.id,
+          segmentNumber: segIndex + 1,
+          firstPosition: seg.firstPosition,
+          lastPosition: seg.lastPosition,
+          lineCount: segLines.length,
+          sceneSound: seg.sceneSound,
+          reused: true,
+          reusedRecording: seg.recording,
+          compiledPreview: String(source?.prompt ?? ''),
+        };
+      }
       reuseSegments.push({
         segmentId: seg.id,
         segmentNumber: segIndex + 1,
@@ -392,7 +490,7 @@ export const planVocalScope = async (
 
         let resolved = resolvedRefCache.get(voiceId);
         if (!resolved) {
-          resolved = await resolveAuthorizedVoiceRef(db, root, speechConfig.workspaceId, char.name, voiceId);
+          resolved = await resolveAuthorizedVoiceRef(db, root, workspaceId, char.name, voiceId);
           resolvedRefCache.set(voiceId, resolved);
         }
         if (!resolved.ok) {
@@ -423,36 +521,38 @@ export const planVocalScope = async (
     if (refIssues.length > 0) continue;
 
     const firstScene = detail.scenes.find((s) => s.id === segLines[0].sceneId);
-    const textPrompt = compileNextSegmentPrompt({
-      sceneContext: [
-        firstScene?.listener && '听众位置：' + firstScene.listener,
-        firstScene?.context,
-        firstScene?.turningPoint && '表演转折：' + firstScene.turningPoint,
-      ]
-        .filter(Boolean)
-        .join('。'),
-      sceneDirection: firstScene?.direction ?? null,
-      carryIn: seg.carryIn,
-      sceneSound: seg.sceneSound,
-      roleSlots: roleSlots.map((item) => ({
-        characterId: item.characterId,
-        characterName: item.characterName,
-        slot: item.slot,
-      })),
-      lines: segLines.map((line) => ({
-        characterId: line.characterId!,
-        characterName: charById.get(line.characterId!)!.name,
-        manualDirection: line.manualFields.includes('direction'),
-        direction: actingDirection(detail, line, line === segLines.at(-1)),
-        body: line.body,
-      })),
-    });
+    const textPrompt = detail.context?.performance
+      ? compileScenePrompt(detail, seg, roleSlots, 'qwen')
+      : compileNextSegmentPrompt({
+          sceneContext: [
+            firstScene?.listener && '听众位置：' + firstScene.listener,
+            firstScene?.context,
+            firstScene?.turningPoint && '表演转折：' + firstScene.turningPoint,
+          ]
+            .filter(Boolean)
+            .join('。'),
+          sceneDirection: firstScene?.direction ?? null,
+          carryIn: seg.carryIn,
+          sceneSound: seg.sceneSound,
+          roleSlots: roleSlots.map((item) => ({
+            characterId: item.characterId,
+            characterName: item.characterName,
+            slot: item.slot,
+          })),
+          lines: segLines.map((line) => ({
+            characterId: line.characterId!,
+            characterName: charById.get(line.characterId!)!.name,
+            manualDirection: line.manualFields.includes('direction'),
+            direction: actingDirection(detail, line, line === segLines.at(-1)),
+            body: line.body,
+          })),
+        });
 
     const compiledInput = {
       schemaVersion: 1 as const,
       adapterVersion: ADAPTER_VERSION,
       model: NEXT,
-      workspaceId: speechConfig.workspaceId,
+      workspaceId,
       workId,
       episodeId,
       segmentId: seg.id,
@@ -491,7 +591,6 @@ export const planVocalScope = async (
     }
 
     if (params.scope === 'trial') {
-      const existingRecording = !forceRerecord ? seg.recording : null;
       trialMeta = {
         segmentId: seg.id,
         segmentNumber: segIndex + 1,
@@ -499,39 +598,10 @@ export const planVocalScope = async (
         lastPosition: seg.lastPosition,
         lineCount: segLines.length,
         sceneSound: seg.sceneSound,
-        reused: Boolean(existingRecording),
-        reusedRecording: existingRecording,
+        reused: false,
+        reusedRecording: null,
         compiledPreview: textPrompt,
       };
-      if (existingRecording) {
-        reuseSegments.push({
-          segmentId: seg.id,
-          segmentNumber: segIndex + 1,
-          firstPosition: seg.firstPosition,
-          lastPosition: seg.lastPosition,
-          lineCount: segLines.length,
-          sceneSound: seg.sceneSound,
-          characterNames: names,
-          reused: true,
-          legacyMultiVoice: existingRecording.legacyMultiVoice,
-          reusedDurationMs: existingRecording.durationMs,
-        });
-        reuseHashItems.push({
-          segmentId: seg.id,
-          firstPosition: seg.firstPosition,
-          lastPosition: seg.lastPosition,
-          sceneSound: seg.sceneSound,
-          reusedRequestId: existingRecording.requestId,
-          lineSignature: segLines.map((l) => ({
-            lineId: l.id,
-            characterId: l.characterId,
-            voiceId: l.characterId ? (charById.get(l.characterId)?.voiceId ?? null) : null,
-            body: l.body,
-            direction: l.direction,
-          })),
-        });
-        continue;
-      }
     }
 
     recordSegments.push({
@@ -588,7 +658,7 @@ export const planVocalScope = async (
     forceRerecord,
     mode,
     model: NEXT,
-    workspaceId: speechConfig.workspaceId,
+    workspaceId,
     reuseSegments: reuseHashItems,
     recordJobs: plannedJobs,
   });
@@ -598,10 +668,11 @@ export const planVocalScope = async (
 
   return {
     ok: true,
+    engine: 'qwen',
     scope: params.scope,
     mode,
     model: NEXT,
-    workspaceId: speechConfig.workspaceId,
+    workspaceId,
     vocalScopeHash,
     recordSegments,
     reuseSegments,
@@ -612,4 +683,133 @@ export const planVocalScope = async (
     pendingCueLabels,
     ...(trialMeta ? { trial: trialMeta } : {}),
   };
+};
+
+/** 统一制作入口只汇总展示与派发所需信息，原始请求原样保留。 */
+export async function planRunScope(...args: Parameters<typeof planVocalScope>): Promise<
+  | VocalPlanFailure
+  | (Omit<Extract<Awaited<ReturnType<typeof planVocalScope>>, { engine: 'qwen' }>, 'engine'> & {
+      engine: 'qwen' | 'ark';
+      accountScope: string;
+      estimatedMicros: number | null;
+    })
+> {
+  const plan = await planVocalScope(...args);
+  if (!plan.ok) return plan;
+  const [, , detail, params] = args;
+  if (plan.engine === 'qwen')
+    return { ...plan, accountScope: plan.workspaceId, estimatedMicros: plan.plannedJobs.length ? null : 0 };
+  const plannedJobs: PlannedVocalSegmentJob[] = [];
+  const recordSegments: ProduceSegmentPlanItem[] = [];
+  const reuseSegments: ProduceSegmentPlanItem[] = [];
+  const reused: string[] = [];
+  const byId = new Map(detail.lines.map((line) => [line.id, line]));
+  let trial: Extract<Awaited<ReturnType<typeof planVocalScope>>, { engine: 'qwen' }>['trial'];
+  for (const [index, seg] of detail.segments.entries()) {
+    if (params.scope === 'trial' && params.segmentId !== seg.id) continue;
+    const ark = plan.plannedJobs.find((j) => j.segmentId === seg.id);
+    const lines = seg.lineIds.map((id) => byId.get(id)!);
+    const characterNames = [
+      ...new Set(lines.map((line) => detail.work.characters.find((c) => c.id === line.characterId)!.name)),
+    ];
+    const base = {
+      segmentId: seg.id,
+      segmentNumber: index + 1,
+      firstPosition: seg.firstPosition,
+      lastPosition: seg.lastPosition,
+      sceneSound: seg.sceneSound,
+      characterNames,
+    };
+    const item = {
+      ...base,
+      lineCount: lines.length,
+      reused: !ark,
+      reusedDurationMs: ark ? null : seg.recording!.durationMs,
+    };
+    const prompt = ark?.request.content[0];
+    const textPrompt = prompt?.type === 'text' ? prompt.text : '';
+    if (params.scope === 'trial')
+      trial = { ...item, reusedRecording: ark ? null : seg.recording, compiledPreview: textPrompt };
+    if (!ark) {
+      reuseSegments.push(item);
+      reused.push(seg.recording!.requestId);
+      continue;
+    }
+    recordSegments.push(item);
+    const segLines = lines.map((l) => ({
+      id: l.id,
+      characterId: l.characterId!,
+      slot: ark.roles.find((r) => r.characterId === l.characterId)!.slot,
+    }));
+    plannedJobs.push({
+      ...base,
+      ark,
+      inputHash: ark.inputHash,
+      segLines,
+      refs: [],
+      compiledInput: {
+        schemaVersion: 1,
+        adapterVersion: ADAPTER_VERSION,
+        model: plan.model,
+        workspaceId: '',
+        workId: detail.work.id,
+        episodeId: detail.episode.id,
+        segmentId: seg.id,
+        sceneSound: seg.sceneSound,
+        format: 'wav',
+        sampleRate: 48000,
+        channels: 2,
+        textPrompt,
+        refs: [],
+        lines: lines.map((l, i) => ({
+          ordinal: i + 1,
+          lineId: l.id,
+          characterId: l.characterId!,
+          body: l.body,
+          direction: l.direction!,
+          slot: segLines[i].slot,
+        })),
+      },
+    });
+  }
+  const mode: ProductionJobMode =
+    params.scope === 'trial'
+      ? trial?.reused
+        ? 'trial_reuse'
+        : 'trial_record'
+      : plannedJobs.length
+        ? 'record_and_mix'
+        : 'remix_only';
+  const vocalScopeHash = hashJson({
+    engine: plan.engine,
+    accountScope: plan.accountScope,
+    model: plan.model,
+    mode,
+    params,
+    reused,
+    jobs: plannedJobs.map((j) => [j.segmentId, j.inputHash, j.ark!.estimatedMicros, j.segLines]),
+  });
+  return {
+    ...plan,
+    mode,
+    workspaceId: '',
+    scope: params.scope,
+    vocalScopeHash,
+    plannedJobs,
+    recordSegments,
+    reuseSegments,
+    newLineCount: recordSegments.reduce((sum, s) => sum + s.lineCount, 0),
+    reusedLineCount: reuseSegments.reduce((sum, s) => sum + s.lineCount, 0),
+    references: [],
+    pendingCueLabels: [],
+    trial,
+  };
+}
+
+/** 旧报价表只能表达百炼空间及本地参考音。方舟只读预检后止步，禁止借用千问授权。 */
+export const planAuthorizedScope = async (
+  ...args: Parameters<typeof planVocalScope>
+): Promise<Exclude<Awaited<ReturnType<typeof planVocalScope>>, { engine: 'ark' }>> => {
+  const plan = await planVocalScope(...args);
+  return plan.ok && plan.engine === 'ark' ? arkRecordingUnavailable : plan;
 };

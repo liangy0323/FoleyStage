@@ -1,7 +1,6 @@
-/** 构建四个包后用 Node 执行本文件。默认四次启动验证音色，--sfx 单独验证音效。--official-sample 只允许读取官方公开样音，生成始终隔离。 */
+/** 构建四个包后用 Node 执行本文件。默认四次启动验证音色。--official-sample 只允许读取官方公开样音，生成始终隔离。 */
 import { checkStudio } from './studio-settings.mjs';
 import { checkLibrary, seedLibrary } from './library-management.mjs';
-import { checkSoundEffects } from './sound-effects.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -21,9 +20,7 @@ if (!process.versions.electron) {
       ? ['studio', 'studio-narrow', 'studio-restart']
       : process.argv.includes('--library')
         ? ['library', 'library-restart']
-        : process.argv.includes('--sfx')
-          ? ['sfx-setup', 'sfx-create', 'sfx-restart']
-          : ['setup', 'create', 'clone', 'restart'];
+        : ['setup', 'create', 'clone', 'restart'];
     for (const phase of phases) {
       const env = {
         ...process.env,
@@ -43,12 +40,11 @@ if (!process.versions.electron) {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 } else {
-  const { app, BrowserWindow, dialog } = require('electron');
+  const { app, BrowserWindow } = require('electron');
   const root = process.env.FOLEY_DESIGN_ROOT;
   const phase = process.env.FOLEY_DESIGN_PHASE;
   const studio = phase.startsWith('studio');
   const managing = phase.startsWith('library');
-  const sfx = phase.startsWith('sfx-');
   const restart = phase === 'restart';
   assert(root);
   app.setPath('userData', root);
@@ -117,17 +113,6 @@ if (!process.versions.electron) {
       require('../../dist/infrastructure/window/window-manager.js').configureWindowPermissions(win);
       require('../../dist/infrastructure/window/window-manager.js').getMainWindow = () => win;
       const { qwenTransport, PLUS } = require('../../dist/modules/voices/qwen.js');
-      const exports = [];
-      if (sfx) {
-        dialog.showSaveDialog = async (parent, options) => {
-          assert.equal(parent, win);
-          assert.deepEqual(options.filters[0].extensions, ['wav']);
-          const filePath = path.join(root, phase + '-' + exports.length + '.wav');
-          exports.push({ name: path.basename(options.defaultPath), filePath });
-          if (phase === 'sfx-create' && exports.length === 1) return { canceled: true, filePath };
-          return { canceled: false, filePath };
-        };
-      }
       const bytes = Buffer.alloc(44 + 48000);
       bytes.write('RIFF');
       bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -143,7 +128,6 @@ if (!process.versions.electron) {
       bytes.writeUInt32LE(bytes.length - 44, 40);
       let posts = 0,
         downloads = 0;
-      const requests = [];
       const cleanedVoiceIds = [];
       qwenTransport.post = async (config, action, body) => {
         posts++;
@@ -151,27 +135,6 @@ if (!process.versions.electron) {
         if (body?.input?.action === 'delete_voice') {
           cleanedVoiceIds.push(body.input.voice_id);
           return { status: 200, body: { request_id: 'del-' + posts, output: {} } };
-        }
-        if (sfx) {
-          requests.push({ action, body });
-          if (posts === 1)
-            return {
-              status: 200,
-              body: { request_id: 'missing-sfx', output: { finish_reason: 'stop' }, usage: { duration: 8 } },
-            };
-          return {
-            status: 200,
-            body: {
-              request_id: 'sfx-' + posts,
-              output: {
-                finish_reason: 'stop',
-                audio: {
-                  url: 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/effect-' + posts + '.wav',
-                  expires_at: Math.floor(Date.now() / 1000) + 60,
-                },
-              },
-            },
-          };
         }
         if (phase === 'clone') {
           if (posts === 5 && action === 'customization') throw new Error('模拟复刻超时');
@@ -222,19 +185,9 @@ if (!process.versions.electron) {
           },
         };
       };
-      qwenTransport.download = async (url, _proxy, _signal) => {
+      qwenTransport.download = async (_url, _proxy, _signal) => {
         downloads++;
         assert(!restart);
-        if (sfx) {
-          assert.match(url, /^https:\/\/dashscope-result-bj\./);
-          if (downloads === 1) throw new Error('模拟网络中断');
-          const effect = Buffer.concat([bytes, Buffer.alloc(posts === 3 ? 24000 : 0)]);
-          // Next 可能返回流式占位头。要求真实播放器和另存文件都使用还原后的帧长度。
-          effect.writeUInt32LE(0x7fffffbf, 4);
-          effect.writeUInt32LE(0x7fffff9b, 40);
-          effect.writeInt16LE(-16000, 44);
-          return effect;
-        }
         const sample = Buffer.from(bytes);
         if (phase === 'clone') {
           if (downloads === 1) return sample.subarray(0, -1);
@@ -246,10 +199,10 @@ if (!process.versions.electron) {
       };
       require('../../dist/ipc/index.js').registerIpcHandlers();
       getDatabase().prepare('UPDATE preferences SET work_root=?').run(root);
-      if (phase === 'setup' || phase === 'sfx-setup') {
+      if (phase === 'setup') {
         getDatabase().exec('UPDATE preferences SET skip_startup_check=1');
       }
-      if (phase === 'create' || restart || phase === 'sfx-create' || phase === 'library') {
+      if (phase === 'create' || restart || phase === 'library') {
         const { SettingsService } = require('../../dist/modules/settings/service.js');
         const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
         const settings = new SettingsService(getDatabase(), systemSecretCodec);
@@ -269,12 +222,31 @@ if (!process.versions.electron) {
           "CREATE TEMP TRIGGER simulate_save_failure BEFORE INSERT ON voices WHEN NEW.name='第一次保存失败' BEGIN SELECT RAISE(ABORT,'test'); END"
         );
       }
-      if (phase === 'sfx-create')
-        getDatabase().exec(
-          "CREATE TEMP TRIGGER simulate_sfx_failure BEFORE INSERT ON library_items WHEN NEW.name='保存失败' BEGIN SELECT RAISE(ABORT,'test'); END"
+      if (phase === 'library') {
+        await seedLibrary(getDatabase(), bytes);
+        const avatar = require('@foleystage/shared').ARK_AVATAR_BASE + 'fixture.png';
+        const image = require('electron').nativeImage.createFromBitmap(Buffer.alloc(16, 255), { width: 2, height: 2 });
+        win.webContents.session.protocol.handle('https', (request) =>
+          request.url === avatar
+            ? new Response(image.toPNG(), { headers: { 'Content-Type': 'image/png' } })
+            : new Response(null, { status: 404 })
         );
-      if (phase === 'library') await seedLibrary(getDatabase(), bytes);
+        getDatabase().prepare('INSERT INTO ark_speaker_samples(voice_id,avatar_url) VALUES(?,?)')
+          .run('ark:zh_male_xuanyijieshuo_uranus_bigtts',avatar);
+      }
       if (studio) {
+        if (phase === 'studio') {
+          const { MockAgent, setGlobalDispatcher } = require('undici');
+          const mock = new MockAgent();
+          mock.disableNetConnect();
+          mock.enableNetConnect(/^127\.0\.0\.1:/);
+          mock.get('https://open.volcengineapi.com').intercept({
+            method: 'POST', path: '/?Action=ListSpeakers&Version=2025-05-20',
+          }).reply(200, { Result: { Total: 1, Speakers: [
+            { VoiceType: 'zh_male_xuanyijieshuo_uranus_bigtts', TrialURL: 'https://lf3-static.bytednsdoc.com/mock.wav' },
+          ] } });
+          setGlobalDispatcher(mock);
+        }
         delete process.env.FOLEYSTAGE_UPDATE_URL;
         win.setContentSize(...(phase !== 'studio-restart' ? [1366, 768] : [1920, 1080]));
         if (phase === 'studio') {
@@ -285,9 +257,6 @@ if (!process.versions.electron) {
             )
             .run(id);
           await require('../../dist/modules/settings/maintenance.js').cachePreview(root, id, bytes);
-          getDatabase().exec(`WITH RECURSIVE counts(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counts WHERE n<2000)
-            INSERT INTO library_items(id,kind,source,name,group_name,keywords,loop,duration_ms,file_name,format,size_label)
-            SELECT 'studio-'||n,CASE n%2 WHEN 0 THEN 'bgm' ELSE 'sfx' END,'builtin','测试'||n,'环境','[]',0,1000,'test.ogg','ogg','1 KB' FROM counts`);
         } else if (phase === 'studio-narrow') {
           const add = getDatabase().prepare('INSERT INTO works(id,title,created_at,updated_at) VALUES(?,?,?,?)');
           for (let n = 1; n <= 3; n++) add.run('demo' + n, '长标题'.repeat(35) + n, n, n);
@@ -297,7 +266,7 @@ if (!process.versions.electron) {
         }
       }
       await win.loadURL(DEV_RENDERER_URL);
-      const check = async (mode, checkEffects, checkLibraries, checkSettings) => {
+      const check = async (mode, checkLibraries, checkSettings) => {
         const reopen = mode === 'restart';
         const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const find = (selector, text = '') =>
@@ -342,8 +311,6 @@ if (!process.versions.electron) {
             input,
             playback: () => ({ played, duration: lastDuration }),
           });
-        if (mode.startsWith('sfx-'))
-          return checkEffects(mode, { wait, click, find, input, playback: () => ({ played, duration: lastDuration }) });
         const count = () => find('.studio-overview__stat', '我的音色')?.querySelector('strong')?.textContent;
         if (count() !== (reopen ? '3' : mode === 'clone' ? '2' : '0')) throw Error('工作台个人音色数量错误');
         if (reopen || mode === 'clone') {
@@ -553,7 +520,7 @@ if (!process.versions.electron) {
           await click('.base-dialog__close');
           if (!(await window.electronAPI.speech.history()).some((job) => job.state === 'unknown'))
             throw Error('重启后未保留待核对回执');
-          await click('.library-tabs__item', '我的音色');
+          await click('.library-tabs__item', '音色设计');
           const requestDelete = async () => {
             await click('.voice-actions > button');
             await click('.voice-actions__delete');
@@ -594,8 +561,6 @@ if (!process.versions.electron) {
           ')(' +
           JSON.stringify(phase) +
           ',' +
-          checkSoundEffects.toString() +
-          ',' +
           checkLibrary.toString() +
           ',' +
           checkStudio.toString() +
@@ -607,42 +572,10 @@ if (!process.versions.electron) {
         assert.equal(chatCalls, phase === 'studio' ? 1 : 0);
         console.log('S6', phase, value);
       } else if (managing) {
-        assert.deepEqual([posts, downloads], [0, 0]);
+        // 只有手动确认批量删除的 36 个千问个人音色发出模拟删除请求。
+        assert.equal(new Set(cleanedVoiceIds).size, phase === 'library' ? 36 : 0);
+        assert.deepEqual([posts, downloads], [cleanedVoiceIds.length, 0]);
         console.log('S5', phase, value);
-      } else if (sfx) {
-        assert.equal(value, phase === 'sfx-setup' ? undefined : '门边两响');
-        assert.deepEqual([posts, downloads], phase === 'sfx-create' ? [3, 3] : [0, 0]);
-        if (phase !== 'sfx-setup') {
-          if (phase === 'sfx-create') {
-            const cancelled = exports.shift();
-            assert.throws(() => readFileSync(cancelled.filePath), { code: 'ENOENT' });
-          }
-          const effects = getDatabase()
-            .prepare(
-              "SELECT j.id, a.relative_path FROM generation_jobs j JOIN assets a ON a.id=j.result_asset_id WHERE j.kind='sfx' ORDER BY j.created_at,j.rowid"
-            )
-            .all();
-          const [preview, saved] = effects;
-          const expected = phase === 'sfx-create' ? [preview, saved] : [saved];
-          assert.deepEqual(
-            exports.map((item) => item.name),
-            [...(phase === 'sfx-create' ? ['本地名称.wav'] : []), '门边两响.wav']
-          );
-          exports.forEach((item, index) =>
-            assert.deepEqual(readFileSync(item.filePath), readFileSync(path.join(root, expected[index].relative_path)))
-          );
-        }
-        for (const request of requests)
-          assert.deepEqual(request, {
-            action: 'SpeechSynthesizer',
-            body: {
-              model: 'qwen-audio-3.1-tts-next',
-              input: {
-                text_prompt: '约4秒的独立音效，不含人声与音乐。近处两下木门敲击，中间短暂停顿，安静室内，无人声和音乐',
-              },
-            },
-          });
-        console.log('S4.3', phase, value, { posts, downloads, localWav: exports.length });
       } else {
         assert.deepEqual(
           value,

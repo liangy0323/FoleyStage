@@ -139,6 +139,17 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
       };
     }
 
+    if (ctx.source) {
+      if (ctx.source.text === '不完整') return { profile: { summary: '缺少人物数组' } };
+      return {
+        profile: {
+          summary: '同事一起查案', tone: '悬疑', notes: '',
+          people: [{ name: '小周', gender: '男', age: '', relation: '宋怀昭的同事', evidence: ctx.source.text }],
+        },
+        review: '小周的年龄尚未交代。',
+      };
+    }
+
     if ('currentOutlineMd' in ctx) {
       return {
         reply: '已把悬念提前到开篇第二句，并将整体节奏收紧。',
@@ -179,7 +190,21 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   assert.equal(miss.ok, true);
   assert.equal(miss.found, false);
   assert.equal(miss.outlineMd, '');
-  assert.equal(capturedContexts.length, 1);
+  const proposed=await works.researchBook({operationId:randomUUID(),title:'原稿',author:'未署名',manuscript:{text:'小周是宋怀昭的男同事。',outline:'未定',part:1,total:1}});
+  assert.ok(proposed.ok&&proposed.found);
+  assert.match(proposed.outlineMd, /### 小周\n男 · 宋怀昭的同事/);
+  assert.equal(proposed.profile.people[0].age, '');
+  assert.match(proposed.sourceNote, /年龄/);
+  assert.doesNotMatch(proposed.outlineMd, /年龄/);
+  assert.equal(capturedContexts.at(-1).source.text,'小周是宋怀昭的男同事。');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM works').get().n,0);
+  assert.equal(capturedContexts.length, 2);
+  const invalid = await works.researchBook({
+    operationId: randomUUID(), title: '原稿', author: '未署名',
+    manuscript: { text: '不完整', outline: proposed.outlineMd, part: 2, total: 2 },
+  });
+  assert.equal(invalid.code, 'INVALID_OUTPUT');
+  assert.equal(capturedContexts.at(-1).currentOutlineMd, proposed.outlineMd);
 
   // 2. 192 项全选预建未开始剧集（含幂等 operationId 防连点、不点亮 activity）
   const parts192 = [];
@@ -195,7 +220,7 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   const op192 = randomUUID();
   const imported192 = await works.importBook({
     operationId: op192,
-    work: { title: '百九二章长篇', author: '幕声', outlineMd: hit.outlineMd },
+    work: { speechEngine: 'qwen', title: '百九二章长篇', author: '幕声', outlineMd: hit.outlineMd },
     mode: 'adapt',
     manuscriptText: body192,
     fileName: 'long.txt',
@@ -204,7 +229,7 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   });
   const dup192 = await works.importBook({
     operationId: op192,
-    work: { title: '百九二章长篇', author: '幕声', outlineMd: hit.outlineMd },
+    work: { speechEngine: 'qwen', title: '百九二章长篇', author: '幕声', outlineMd: hit.outlineMd },
     mode: 'adapt',
     manuscriptText: body192,
     fileName: 'long.txt',
@@ -254,7 +279,7 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   const p0 = body3.indexOf('第二章');
   const p1 = body3.indexOf('第三章');
   const skipped = await works.importBook({
-    work: { title: '跳过后恢复剧' },
+    work: { speechEngine: 'qwen', title: '跳过后恢复剧' },
     mode: 'adapt',
     manuscriptText: body3,
     fileName: 'three.txt',
@@ -411,7 +436,7 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
     workTitle: '重生之魂印天下',
     mode: 'adapt',
     excerpts: ['甲'.repeat(5000), '乙'.repeat(5000), '丙'.repeat(5000), '丁'.repeat(5000)],
-    outlineMd: '# 魂印世界\n主角罗一凡重生修行。',
+    outlineMd: '# 魂印世界\n主角罗一凡重生修行。' + '其余设定。'.repeat(3000),
   });
   assert.equal(castRes.ok, true, JSON.stringify(castRes));
   assert.equal(receivedCastPayload.excerpts.length, 3);
@@ -419,12 +444,13 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
     assert.equal(ex.length, 4000);
   }
   assert.ok(receivedCastPayload.storyOutline.includes('罗一凡'));
+  assert.ok(receivedCastPayload.storyOutline.length <= 2500, '长档案仍按选角上下文预算发送');
 
   // 2. 整本预建两部同名剧，只选第 2 集开始制作，校验称呼语归属与原稿/旧集不变
   const body = '第一章 初醒\n旧章内容。\n第二章 坊间\n“雨露姐，你先别急，这一步快收尾了。”那罗一凡依旧做着手里的活，半点没有慌乱。\n';
   const splitIdx = body.indexOf('第二章');
   const imported = await works.importBook({
-    work: { title: '重生之魂印天下', outlineMd: '# 魂印世界\n主角罗一凡。' },
+    work: { speechEngine: 'qwen', title: '重生之魂印天下', outlineMd: '# 魂印世界\n主角罗一凡。' },
     mode: 'adapt',
     manuscriptText: body,
     action: 'confirm',
@@ -443,10 +469,10 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
       })),
     ],
   });
-  const twinWork = await works.create({ title: '重生之魂印天下' });
+  const twinWork = await works.create({ speechEngine: 'qwen', title: '重生之魂印天下' });
 
   const ep2Id = imported.createdEpisodeIds[1];
-  const prep = await episodes.prepare({ operationId: randomUUID(), workId: imported.workId, episodeId: ep2Id }, () => {});
+  const prep = await episodes.prepare({ compactPlan: false, operationId: randomUUID(), workId: imported.workId, episodeId: ep2Id }, () => {});
   assert.equal(prep.state, 'succeeded');
 
   const d2 = await episodes.get(imported.workId, ep2Id);

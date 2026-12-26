@@ -373,6 +373,18 @@ describe('设置中心：百炼语音草稿、密钥不回显与北京空间校�
     resetSettingsService();
   });
 
+  it('仅方舟凭据不通过音色库检查，移除后恢复待配置', async () => {
+    const settings = useSettingsStore();
+    await settings.saveArk({ apiKey: 'test-ark-only', proxyMode: 'direct', customProxyUrl: '' });
+    expect(settings.isArkReady).toBe(false);
+    expect(settings.isQwenReady).toBe(false);
+    expect(JSON.stringify(settings.snapshot)).not.toContain('test-ark-only');
+    expect((await settings.preflightSpeech('ark')).ok).toBe(false);
+    expect((await settings.preflightSpeech('qwen')).ok).toBe(false);
+    await settings.removeArk();
+    expect(settings.isArkReady).toBe(false);
+  });
+
   it('测试连通只校验本次草稿不落库；拒绝纯数字或 sk- 空间 ID', async () => {
     const settings = useSettingsStore();
     expect(settings.isQwenReady).toBe(false);

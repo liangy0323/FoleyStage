@@ -3,6 +3,14 @@ import { z } from 'zod';
 import { readMedia, unlinkManagedFile } from '@/infrastructure/storage';
 import type { ReclaimableManagedFile } from '@/types';
 
+/** 读取 episodes e 的 mixes m 时，采用了不同录音的段须重新顺接。旧母带保留供回听。 */
+export const CURRENT_MIX_REVISION = `CASE WHEN NOT EXISTS (
+  SELECT 1 FROM segment_picks p
+  JOIN mix_items i ON i.work_id=p.work_id AND i.episode_id=p.episode_id AND i.segment_id=p.segment_id
+  WHERE p.work_id=e.work_id AND p.episode_id=e.id AND p.script_rev=e.script_rev AND i.mix_rev=e.mix_rev
+    AND p.request_id<>i.request_id
+) THEN m.script_rev END`;
+
 export const COVER_MAX_BYTES = 512 * 1024;
 export const RESERVED_NARRATOR_NAME = '旁白';
 

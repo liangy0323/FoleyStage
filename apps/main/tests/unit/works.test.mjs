@@ -82,14 +82,18 @@ it('空库读取、事务创建空作品（独立旁白/零集/故事档案初�
 
   assert.deepEqual(await works.list(), []);
   assert.deepEqual(await library.works(), []);
-  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0, bgmCount: 12, sfxCount: 68 });
+  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0 });
 
   // 空标题与非法封面被明确拦截且不写入任何记录
-  await assert.rejects(() => works.create({ title: '   ' }), WorkError);
-  await assert.rejects(() => works.create({ title: '坏封面', cover: Buffer.from('not-an-image') }), WorkError);
+  await assert.rejects(() => works.create({ speechEngine: 'qwen', title: '   ' }), WorkError);
+  await assert.rejects(
+    () => works.create({ speechEngine: 'qwen', title: '坏封面', cover: Buffer.from('not-an-image') }),
+    WorkError
+  );
   assert.equal(scalar(db, 'SELECT count(*) FROM works'), 0);
 
   const created = await works.create({
+    speechEngine: 'qwen',
     operationId: 'op-empty-work-1',
     title: '  停摆的钟  ',
     author: ' 幕声 ',
@@ -137,6 +141,7 @@ it('空库读取、事务创建空作品（独立旁白/零集/故事档案初�
 
   // 同 operationId 与同内容重复提交保持幂等，不重复建剧
   const repeated = await works.create({
+    speechEngine: 'qwen',
     operationId: 'op-empty-work-1',
     title: '停摆的钟',
     author: '幕声',
@@ -147,7 +152,10 @@ it('空库读取、事务创建空作品（独立旁白/零集/故事档案初�
   assert.equal(scalar(db, 'SELECT count(*) FROM works'), 1);
 
   // 同 operationId 但载荷不同拒绝复用
-  await assert.rejects(() => works.create({ operationId: 'op-empty-work-1', title: '另一部剧' }), WorkError);
+  await assert.rejects(
+    () => works.create({ speechEngine: 'qwen', operationId: 'op-empty-work-1', title: '另一部剧' }),
+    WorkError
+  );
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
@@ -156,14 +164,19 @@ it('同名作品相互独立、只读浏览不改变排序、编辑封面引用�
   const db = open();
   const works = createWorksService(db);
 
-  const work1 = await works.create({ title: '停摆的钟', synopsis: '第一部', cover: PNG_RED });
+  const work1 = await works.create({ speechEngine: 'qwen', title: '停摆的钟', synopsis: '第一部', cover: PNG_RED });
   db.prepare('UPDATE works SET created_at = 1000, updated_at = 1000 WHERE id = ?').run(work1.id);
 
   // 两部同名作品，其中 work2 共享 PNG_RED 封面，work3 使用默认封面
-  const work2 = await works.create({ title: '夜雨茶馆', synopsis: '江南雨夜旧账', cover: PNG_RED });
+  const work2 = await works.create({
+    speechEngine: 'qwen',
+    title: '夜雨茶馆',
+    synopsis: '江南雨夜旧账',
+    cover: PNG_RED,
+  });
   db.prepare('UPDATE works SET created_at = 2000, updated_at = 2000 WHERE id = ?').run(work2.id);
 
-  const work3 = await works.create({ title: '夜雨茶馆', synopsis: '北境驿站密信' });
+  const work3 = await works.create({ speechEngine: 'qwen', title: '夜雨茶馆', synopsis: '北境驿站密信' });
   db.prepare('UPDATE works SET created_at = 3000, updated_at = 3000 WHERE id = ?').run(work3.id);
 
   assert.notEqual(work2.id, work3.id);
@@ -251,14 +264,17 @@ it('数据库写入与删除失败时完整回滚、不遗留半成品或孤儿�
   db.exec(
     "CREATE TEMP TRIGGER fail_work_create BEFORE INSERT ON works BEGIN SELECT RAISE(ABORT, 'simulated write error'); END"
   );
-  await assert.rejects(() => works.create({ title: '回滚作品', cover: PNG_GREEN }), /simulated write error/);
+  await assert.rejects(
+    () => works.create({ speechEngine: 'qwen', title: '回滚作品', cover: PNG_GREEN }),
+    /simulated write error/
+  );
   assert.equal(scalar(db, 'SELECT count(*) FROM works'), 0);
   assert.equal(scalar(db, 'SELECT count(*) FROM characters'), 0);
   assert.equal(scalar(db, "SELECT count(*) FROM assets WHERE relative_path LIKE 'projects/covers/%'"), 0);
 
   // 恢复后重试创建成功
   db.exec('DROP TRIGGER temp.fail_work_create');
-  const created = await works.create({ title: '回滚作品', cover: PNG_GREEN });
+  const created = await works.create({ speechEngine: 'qwen', title: '回滚作品', cover: PNG_GREEN });
   const coverRelPath = scalar(
     db,
     'SELECT a.relative_path FROM works w JOIN assets a ON a.id = w.cover_asset_id WHERE w.id = ?',
@@ -293,8 +309,18 @@ it('永久删除严格按 ID 隔离、取消在途任务，保护同名作品、
     cancelWorkRuns: (workId) => cancelledWorkIds.push(workId),
   });
 
-  const keepSibling = await works.create({ title: '同名作品', synopsis: '保留这一部', cover: PNG_RED });
-  const target = await works.create({ title: '同名作品', synopsis: '删除这一部', cover: PNG_BLUE });
+  const keepSibling = await works.create({
+    speechEngine: 'qwen',
+    title: '同名作品',
+    synopsis: '保留这一部',
+    cover: PNG_RED,
+  });
+  const target = await works.create({
+    speechEngine: 'qwen',
+    title: '同名作品',
+    synopsis: '删除这一部',
+    cover: PNG_BLUE,
+  });
 
   const sharedBlueAssetId = scalar(db, 'SELECT cover_asset_id FROM works WHERE id = ?', target.id);
   const sharedBluePath = path.join(
@@ -364,13 +390,13 @@ it('永久删除严格按 ID 隔离、取消在途任务，保护同名作品、
   assert.equal(scalar(db, "SELECT count(*) FROM voices WHERE id = 'voice-global' AND archived_at IS NULL"), 1);
   assert.equal(scalar(db, "SELECT count(*) FROM library_items WHERE id = 'local-sfx-1' AND removed_at IS NULL"), 1);
   assert.equal(scalar(db, "SELECT count(*) FROM billing_records WHERE local_id = 'job-global-voice'"), 1);
-  assert.deepEqual(readStudioCounts(db), { dramaCount: 1, voiceCount: 1, bgmCount: 12, sfxCount: 69 });
+  assert.deepEqual(readStudioCounts(db), { dramaCount: 1, voiceCount: 1 });
 
   // 删除最后一部作品后回到空态，但全局音色与素材统计绝不清零
   await works.delete(keepSibling.id);
   assert.deepEqual(await works.list(), []);
   assert.equal(existsSync(privateRedPath), false);
-  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 1, bgmCount: 12, sfxCount: 69 });
+  assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 1 });
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
@@ -379,7 +405,7 @@ it('S7.2 角色增删改、头像落盘回收、「旁白」称呼保留与默�
   const db = open();
   const works = createWorksService(db);
 
-  const work = await works.create({ title: '停摆的钟' });
+  const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
 
   // 禁止普通角色使用“旁白”作为姓名或别称
   await assert.rejects(() => works.saveCharacter({ workId: work.id, name: '旁白' }), WorkError);
@@ -462,8 +488,8 @@ it('S7.2 两部作品旁白严格独立维护、旧版音色绑定仅可回读�
   const db = open();
   const works = createWorksService(db);
 
-  const workA = await works.create({ title: '停摆的钟' });
-  const workB = await works.create({ title: '夜雨茶馆' });
+  const workA = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
+  const workB = await works.create({ speechEngine: 'qwen', title: '夜雨茶馆' });
 
   // 新作品不能通过旧 ID 重新注册已下线的音色
   await works.saveCharacter({
@@ -473,9 +499,15 @@ it('S7.2 两部作品旁白严格独立维护、旧版音色绑定仅可回读�
     storyProfile: '语速偏慢，尾音微沉，像在雨夜炉边娓娓道来',
     aliases: ['讲述者'],
   });
-  await assert.rejects(() => works.bindCharacterVoice({
-    workId: workA.id, characterId: 'narrator', voiceId: 'xunanchuan_v3.1'
-  }), /不存在或已移除/);
+  await assert.rejects(
+    () =>
+      works.bindCharacterVoice({
+        workId: workA.id,
+        characterId: 'narrator',
+        voiceId: 'xunanchuan_v3.1',
+      }),
+    /不存在或已移除/
+  );
   assert.equal(db.prepare("SELECT count(*) AS n FROM voices WHERE kind='builtin'").get().n, 0);
   seedLegacyVoice(db, 'xunanchuan_v3.1');
   db.exec(`
@@ -489,12 +521,24 @@ it('S7.2 两部作品旁白严格独立维护、旧版音色绑定仅可回读�
   assert.equal(boundA.characters[0].voiceId, 'xunanchuan_v3.1');
   assert.equal(boundA.characters[0].voiceName, '许南川');
   assert.equal(boundA.characters[0].voiceSource, 'preset');
+  assert.deepEqual(boundA.characters[0].voiceReference, {
+    engine: 'qwen',
+    service: 'bailian',
+    source: 'preset',
+    reference: 'audio',
+  });
   assert.equal(boundA.characters[0].voicePreviewOnly, false);
   db.prepare("UPDATE voice_refs SET revoked_at=1 WHERE id='test-licensed'").run();
   assert.equal((await works.get(workA.id)).characters[0].voicePreviewOnly, true);
-  await assert.rejects(() => works.bindCharacterVoice({
-    workId: workB.id, characterId:'narrator', voiceId:'xunanchuan_v3.1'
-  }), /旧版音色已停用/);
+  await assert.rejects(
+    () =>
+      works.bindCharacterVoice({
+        workId: workB.id,
+        characterId: 'narrator',
+        voiceId: 'xunanchuan_v3.1',
+      }),
+    /旧版音色已停用/
+  );
 
   // 校验作品 B 旁白丝毫不受作品 A 影响
   const detailB = await works.get(workB.id);
@@ -524,7 +568,11 @@ it('S7.2 个人音色跨剧绑定清单、删除后自动解绑并保留作品/�
   const { directory, open } = setupWorkspace(t);
   const db = open();
   const works = createWorksService(db);
-  const library = createLibrary(db,{speechConnection:async()=>({workspaceId:'ws-s72'})},{post:async()=>({status:200,body:{request_id:'del',output:{}}})});
+  const library = createLibrary(
+    db,
+    { speechConnection: async () => ({ workspaceId: 'ws-s72' }) },
+    { post: async () => ({ status: 200, body: { request_id: 'del', output: {} } }) }
+  );
 
   // 写入一条合法个人设计音色
   const voiceId = randomUUID();
@@ -541,8 +589,8 @@ it('S7.2 个人音色跨剧绑定清单、删除后自动解绑并保留作品/�
      VALUES (?, 'designed', '清冷女声', 'qwen-audio-3.1-tts-plus', 'remote-s72-1', '1', 'ws-s72', 'job-s72-voice', '清冷克制', '门外响了两下，屋里忽然安静下来。', 5000)`
   ).run(voiceId);
 
-  const workA = await works.create({ title: '停摆的钟' });
-  const workB = await works.create({ title: '夜雨茶馆' });
+  const workA = await works.create({ speechEngine: 'qwen', title: '停摆的钟' });
+  const workB = await works.create({ speechEngine: 'qwen', title: '夜雨茶馆' });
   const addedLin = await works.saveCharacter({ workId: workA.id, name: '林夏', roleType: 'lead' });
   const linId = addedLin.characters.find((c) => c.name === '林夏').id;
 
@@ -602,4 +650,53 @@ it('S7.2 个人音色跨剧绑定清单、删除后自动解绑并保留作品/�
   // 确认目录中无孤儿头像文件
   assert.equal(existsSync(path.join(directory, 'projects', 'avatars', 'nonexistent.png')), false);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+it('P1a 新作显式保存方舟，拒绝缺少引擎的创建请求，幂等、列表与重启保持一致', async (t) => {
+  const { open } = setupWorkspace(t);
+  const db = open();
+  const works = createWorksService(db);
+  const input = { operationId: randomUUID(), title: '双平台测试', speechEngine: 'ark' };
+  const work = await works.create(input);
+  assert.equal(work.speechEngine, 'ark');
+  assert.equal(work.speechEngineLocked, false);
+  assert.equal((await works.list())[0].speechEngine, 'ark');
+  assert.equal((await works.create(input)).id, work.id);
+  await assert.rejects(works.create({ ...input, speechEngine: 'qwen' }), /重复的操作编号/);
+  await assert.rejects(works.create({ ...input, speechEngine: 'doubao' }));
+  await assert.rejects(works.create({ title: '旧版入口' }), /配音引擎/);
+  db.exec(
+    "INSERT INTO voices(id,kind,name,model,remote_id,version,created_at) VALUES('old','builtin','旧内置','test','1','1',1)"
+  );
+  assert.throws(() => db.prepare("UPDATE characters SET voice_id='old' WHERE work_id=?").run(work.id), /不匹配/);
+  closeDatabase();
+  assert.equal((await createWorksService(open()).get(work.id)).speechEngine, 'ark');
+});
+it('P3a 火山目录只在确认时绑定，不占个人音色名额，重启保留并阻止跨平台使用', async (t) => {
+  const { open } = setupWorkspace(t);
+  const db = open();
+  const works = createWorksService(db);
+  const library = createLibrary(db);
+  const create = (speechEngine) => works.create({operationId: randomUUID(),title: speechEngine, speechEngine});
+  const [ark,qwen] = [await create('ark'),await create('qwen')];
+  const {presets} = await library.voices();
+  assert.equal(new Set(presets.map(v=>v.speaker)).size,301);
+  const preset = presets.find(v=>v.name === '悬疑解说');
+  assert.ok(presets.some(v=>v.language.includes('四川')));
+  const bind = (work, voiceId) => works.bindCharacterVoice({workId:work.id,characterId:'narrator',voiceId});
+  await assert.rejects(bind(qwen,preset.id), /不匹配/);
+  await assert.rejects(bind(ark,'ark:invented'));
+  assert.equal(db.prepare("SELECT count(*) n FROM voices WHERE speech_engine='ark'").get().n,0);
+  await bind(ark,preset.id);
+  await bind(ark,preset.id);
+  await assert.rejects(bind(qwen,preset.id), /不匹配/);
+  assert.equal((await library.voices()).items.length,0);
+  assert.equal(readStudioCounts(db).voiceCount,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM generation_jobs').get().n,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM voice_refs').get().n,0);
+  closeDatabase();
+  const role = (await createWorksService(open()).get(ark.id)).characters.find(c=>c.id==='narrator');
+  assert.equal(role.voiceId,preset.id);
+  assert.equal(role.voiceReference.reference,'speaker');
+  assert.equal(role.voicePreviewOnly,false);
 });

@@ -1,4 +1,5 @@
-import type { EpisodeStudioDetail } from '@foleystage/shared';
+import type { EpisodeStudioDetail, SpeechEngine } from '@foleystage/shared';
+import type { VocalRole } from '@/types';
 import { MAX_NEXT_REFS } from './segment-limits';
 
 /**
@@ -13,6 +14,7 @@ export const actingDirection = (
   const recipients = line.listeners.map((name) => roleName(name) ?? name).join('、');
   const triggers = line.triggers.map((t) => {
     const prior = detail.lines.find((item) => item.id === t.targetLineId);
+    if (prior?.characterId && prior.characterId === line.characterId) return '';
     const speaker = prior?.characterId ? roleName(prior.characterId) : undefined;
     return t.context || (speaker ? '接住' + speaker + '的话' : t.kind === 'cue' ? '听到动静后接话' : '');
   });
@@ -28,7 +30,7 @@ export const actingDirection = (
 
 const note = (value?: string | null): string =>
   (value ?? '')
-    .replace(/@voice\s*\d+/giu, '')
+    .replace(/@(?:voice|音频)\s*\d+/giu, '')
     .replace(/["“”「」『』‘’《》\r\n]/gu, '')
     .trim()
     .replace(/[。！？]$/u, '');
@@ -36,7 +38,7 @@ const note = (value?: string | null): string =>
 const spokenBody = (body: string): string =>
   body
     .trim()
-    .replace(/@voice(?=\s*\d)/giu, '＠voice')
+    .replace(/@(voice|音频)(?=\s*\d)/giu, '＠$1')
     .replace(/[\r\n]+/gu, ' ');
 
 /**
@@ -72,9 +74,7 @@ export const compileNextSegmentPrompt = (params: {
       .map(note)
       .filter(Boolean)
       .map((v) => v + '。'),
-    params.sceneSound?.trim()
-      ? '随段环境与动作声音：' + note(params.sceneSound) + '。'
-      : '录制干声，不加环境音、拟音或配乐。',
+    params.sceneSound?.trim() ? '随段环境与动作声音：' + note(params.sceneSound) + '。' : '',
   ];
   const hasNarration = params.lines.some((line) => line.characterId === 'narrator');
   if (hasNarration) {
@@ -99,6 +99,98 @@ export const compileNextSegmentPrompt = (params: {
 
   return [headerParts.join(''), ...lineParagraphs].join('\n\n');
 };
+
+/** 固定选角顺序决定引用编号。场内描述仍按第一次发声排序。 */
+export function compileScenePrompt(
+  detail: EpisodeStudioDetail,
+  segment: EpisodeStudioDetail['segments'][number],
+  roles: VocalRole[],
+  engine: SpeechEngine
+): string {
+  const lines = detail.lines.slice(segment.firstPosition - 1, segment.lastPosition);
+  const byId = new Map(roles.map((r) => [r.characterId, r]));
+  const used = new Set(lines.map((l) => l.characterId));
+  if (
+    !lines.length ||
+    lines.some((line, i) => line.id !== segment.lineIds[i] || !line.characterId || !line.body.trim()) ||
+    lines.length !== segment.lineIds.length
+  )
+    throw new Error('原句顺序或正文缺失，请核对剧本。');
+  if (roles.length && (roles.length !== used.size || [...used].some((id) => !id || !byId.has(id))))
+    throw new Error('本段角色与选角不一致。');
+  const tag = (slot: number) => (engine === 'ark' ? '@音频' : '@voice') + slot;
+  const safe = (value: string) =>
+    value
+      .replace(/@(voice|音频)(?=\s*\d)/giu, '＠$1')
+      .replace(/[\r\n]+/gu, ' ')
+      .trim();
+  const out: string[] = [];
+  if (roles.length)
+    out.push(
+      roles.map((r) => safe(r.characterName) + '固定使用 ' + tag(r.slot) + ' 的音色').join('，') +
+        '。所有发声者保持各自的音色，按下文演绎。'
+    );
+  if (segment.carryIn) out.push(safe(segment.carryIn));
+  let i = 0;
+  while (i < lines.length) {
+    const sceneId = lines[i].sceneId;
+    const scene = detail.scenes.find((s) => s.id === sceneId);
+    if (!scene) throw new Error('场次缺失。');
+    const score = detail.context?.performance?.[sceneId];
+    let end = i + 1;
+    while (end < lines.length && lines[end].sceneId === sceneId) end++;
+    const sceneLines = lines.slice(i, end);
+    const roster = new Map(
+      sceneLines.map((line) => {
+        const role = detail.work.characters.find((c) => c.id === line.characterId);
+        if (!role) throw new Error('未确认的声源。');
+        return [role.id, safe(role.name)];
+      })
+    );
+    const opening = scene.direction?.trim() ?? '';
+    if (opening) out.push(safe(opening));
+    if (!i && segment.sceneSound?.trim()) out.push(safe(segment.sceneSound));
+    // 旧开场将声源描述和说话人写进演法，新稿则单独列出声源。
+    const inline = !!score?.voices.length && score.voices.every((v) => opening.includes(v.description));
+    if (score && !inline) {
+      const cast = [...roster].flatMap(([id, name]) => {
+        const desc = score.voices.find((v) => v.characterId === id)?.description;
+        return desc ? [name + '为' + safe(desc)] : [];
+      });
+      if (cast.length) out.push(cast.join('；') + '。');
+    }
+    const group = new Map(score?.beats.flatMap((b, n) => b.lineIds.map((id) => [id, n] as const)));
+    while (i < end) {
+      const line = lines[i];
+      const id = line.characterId!;
+      const name = roster.get(id)!;
+      const ref = byId.get(id);
+      const label = ref ? name + '（' + tag(ref.slot) + '）' : name;
+      let direction = safe(actingDirection(detail, line, i === lines.length - 1)).replace(/[，。；：:]+$/u, '');
+      if (inline && direction.startsWith(name)) direction = direction.slice(name.length);
+      else direction = '，' + direction;
+      const bodies = [line.body];
+      i++;
+      while (
+        group.has(line.id) &&
+        i < end &&
+        group.get(lines[i].id) === group.get(line.id) &&
+        lines[i].characterId === id &&
+        lines[i].direction === line.direction &&
+        !lines[i].triggers.length &&
+        !lines[i].listeners.length &&
+        !lines[i].intent &&
+        !lines[i - 1].gapAfterMs &&
+        !lines[i].gapAfterMs
+      ) {
+        bodies.push(lines[i++].body);
+      }
+      out.push(label + direction + '：“' + safe(bodies.join('')).replace(/[“”]/gu, '') + '”');
+    }
+    if (score?.ending && detail.lines[segment.firstPosition - 1 + i]?.sceneId !== sceneId) out.push(safe(score.ending));
+  }
+  return out.join('\n');
+}
 
 /**
  * 仅为单段报告制作文本对照。逐句核对当时发出的提示与实际槽位，遇到不认识的格式直接跳过。

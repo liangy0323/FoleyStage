@@ -1,6 +1,5 @@
 import type { Router, RouterHistory, RouteRecordRaw } from 'vue-router';
 
-import { assetsRoute } from './modules/assets';
 import { dramaRoutes } from './modules/drama';
 import { voiceDesignRoutes } from './modules/voice-design';
 import { workbenchRoute } from './modules/workbench';
@@ -82,7 +81,6 @@ export const appRoutes: RouteRecordRaw[] = [
     children: [
       workbenchRoute,
       ...voiceDesignRoutes,
-      assetsRoute,
       ...dramaRoutes,
       { path: ':pathMatch(.*)*', redirect: { name: 'home' } },
     ],

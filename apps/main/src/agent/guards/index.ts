@@ -3,8 +3,8 @@ import type { AgentTask } from '@/types';
 /**
  * 各类 Agent 任务的单轮输出 Token 与响应文本安全上限（防失控输出，具体预算仍受调用方 budget 约束）。
  */
-export const maxOutputTokensForKind = (kind: AgentTask['kind']): number =>
-  kind === 'prepare' ? 16384 : kind === 'cleanup' ? 1024 : 12288;
+export const maxOutputTokensForKind = (kind: AgentTask['kind'], format?: AgentTask['planFormat']): number =>
+  kind === 'prepare' ? (format === 'performance' ? 22000 : 16384) : kind === 'cleanup' ? 1024 : 12288;
 
 export const maxAnswerLengthForKind = (kind: AgentTask['kind']): number =>
   kind === 'prepare' ? 131072 : kind === 'director' ? 65536 : 32768;

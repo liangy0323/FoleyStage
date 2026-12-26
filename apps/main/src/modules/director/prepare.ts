@@ -1,5 +1,5 @@
 import { stepUsageJson } from '@/agent/runtime/step-usage';
-import { cleanManuscript } from '@foleystage/shared';
+import { cleanManuscript, getThinkingCapability, SPEECH_REFERENCE_LIMITS } from '@foleystage/shared';
 import type {
   EpisodeDirectorContext,
   EpisodePrepareProgress,
@@ -43,6 +43,13 @@ import {
   splitManuscriptChunks,
   verifyChunkQualityAndCoverage,
 } from './prepare-helpers';
+import {
+  createPerformancePlan,
+  describePlanError,
+  performanceChunks,
+  performanceTail,
+  performancePreview,
+} from './performance-plan';
 import { createCompactPlan } from './compact-plan';
 import { createLinePreview } from './prepare-preview';
 import { emptyUsage, readRunUsage, reasonMessage, reviewNoise, runWorkerJsonCall } from './worker-call';
@@ -120,7 +127,7 @@ export const runPrepareEpisode = async (
 
   const workRow = db
     .prepare(
-      'SELECT id, title, author, synopsis, default_mode, outline_md, book_rev, book_evidence_json FROM works WHERE id = ?'
+      'SELECT id, title, author, synopsis, default_mode, speech_engine, outline_md, book_rev, book_evidence_json FROM works WHERE id = ?'
     )
     .get(workId);
   const epRow = db
@@ -192,18 +199,34 @@ export const runPrepareEpisode = async (
   const mode = String(epRow.mode ?? workRow.default_mode) as WorkDefaultMode;
   let reviewed: string[] | undefined;
   let cleanBody = cleanManuscript(episodeBody).text;
-  let chunks: ManuscriptChunk[] = splitManuscriptChunks(cleanBody, deps.maxChunkChars, mode === 'script').map(
-    (chunk) => ({
-      ...chunk,
-      startOffset: sourceStart + chunk.startOffset,
-      endOffset: sourceStart + chunk.endOffset,
-    })
-  );
+  // 已明确指定旧协议的历史请求和旧检查点仍按原协议回放。
+  let performance = parsed.data.compactPlan === undefined;
+  const maxVoices = workRow.speech_engine === 'ark' ? SPEECH_REFERENCE_LIMITS.ark : SPEECH_REFERENCE_LIMITS.qwen;
+  // 高思考时推理与正文共用输出额度。按实测的续段消耗预留空间，避免大段超限后整段重发。
+  const capability = getThinkingCapability(config.provider, config.model);
+  const effort = config.effort ?? capability.defaultLevel;
+  // DeepSeek 把 medium 映射为 high。规划默认采用均衡策略，保留开场构思，续段沿用已定声线。
+  // 只处理已识别型号的高档或默认档，尊重用户指定的关闭、低和最高档。
+  const balanced = config.provider === 'deepseek' && effort === 'high' && capability.levels.includes('low');
+  const boundContinuation = config.provider === 'deepseek' && (effort === 'high' || effort === 'max');
+  const planChars = boundContinuation ? Math.min(deps.maxChunkChars ?? 1100, 1100) : deps.maxChunkChars;
+  const planRows = boundContinuation ? 35 : 125;
+  const makeChunks = (): ManuscriptChunk[] =>
+    performance
+      ? performanceChunks(cleanBody, sourceStart, planChars, true, planRows)
+      : splitManuscriptChunks(cleanBody, deps.maxChunkChars, mode === 'script').map((c) => ({
+          ...c,
+          startOffset: c.startOffset + sourceStart,
+          endOffset: c.endOffset + sourceStart,
+        }));
+  let chunks = makeChunks();
   let totalChunks = chunks.length;
 
-  // B1.1 只对新建的非署名规划做显式对照，恢复任务沿用首次选择。
+  // 旧稿只在非署名模式使用 compact，断点恢复沿用首次选择。
   let compact = mode !== 'script' && parsed.data.compactPlan === true;
   const baseObj = {
+    performance,
+    engine: workRow.speech_engine,
     compact,
     schemaVersion: 1,
     sourceRev,
@@ -216,6 +239,8 @@ export const runPrepareEpisode = async (
   };
   const inputHash = digest([workId, episodeId, sourceRev, mode, digest(episodeBody), totalChunks]);
 
+  let staleCheckpoint = false;
+  let tailReplanned = false;
   let attempt = 1;
   let stepNo = 0;
   const checkpointChunks = new Map<string, ChunkCheckpointData>();
@@ -238,7 +263,22 @@ export const runPrepareEpisode = async (
             )
             .run(now, operationId, expectedAttempt);
           if (updated.changes !== 1) throw new WorkError('准备任务轮次已过期，请刷新重试。');
-          compact = JSON.parse(String(existingRun.base_json)).compact === true;
+          const base = JSON.parse(String(existingRun.base_json));
+          compact = base.compact === true;
+          performance = base.performance === true;
+          if (
+            performance &&
+            (base.engine !== workRow.speech_engine ||
+              base.bookRev !== Number(workRow.book_rev) ||
+              base.sourceRev !== sourceRev ||
+              base.mode !== mode)
+          ) {
+            db.prepare("UPDATE ai_runs SET state='stale',reason_code='STALE' WHERE id=?").run(operationId);
+            staleCheckpoint = true;
+            return;
+          }
+          chunks = makeChunks();
+          totalChunks = chunks.length;
           attempt = expectedAttempt + 1;
           stepNo = Number(
             db.prepare('SELECT coalesce(max(step_no), 0) AS n FROM ai_steps WHERE run_id = ?').get(operationId)?.n ?? 0
@@ -268,6 +308,37 @@ export const runPrepareEpisode = async (
               totalChunks = chunks.length;
               for (const [ck, data] of Object.entries(payload.chunks)) {
                 checkpointChunks.set(ck, data);
+              }
+              // 旧版本可能留下超长的失败段和极短的尾段。只重排尚未验收的连续尾稿。
+              const next = checkpointChunks.size;
+              if (
+                performance &&
+                boundContinuation &&
+                existingRun.reason_code === 'INVALID_OUTPUT' &&
+                chunks[next] &&
+                chunks.slice(0, next).every((c) => checkpointChunks.has(c.key)) &&
+                planChars !== undefined &&
+                chunks.slice(next).some((c) => c.text.length > planChars)
+              ) {
+                tailReplanned = true;
+                const start = chunks[next].startOffset;
+                const tail = performanceChunks(
+                  cleanBody.slice(start - sourceStart),
+                  start,
+                  planChars,
+                  next === 0,
+                  planRows
+                );
+                chunks.splice(
+                  next,
+                  chunks.length - next,
+                  ...tail.map((c, i) => ({
+                    ...c,
+                    index: next + i,
+                    key: 'chunk-' + (next + i),
+                  }))
+                );
+                totalChunks = chunks.length;
               }
             }
           }
@@ -300,6 +371,7 @@ export const runPrepareEpisode = async (
       attempt = 1;
       stepNo = 0;
     });
+    if (staleCheckpoint) throw new WorkError('作品引擎、档案或原稿已变更，请重新准备。');
   } catch (error) {
     return {
       state: 'failed',
@@ -422,11 +494,7 @@ export const runPrepareEpisode = async (
       );
       if (reviewed.length) {
         cleanBody = cleanManuscript(episodeBody, new Set(reviewed)).text;
-        chunks = splitManuscriptChunks(cleanBody, deps.maxChunkChars, mode === 'script').map((c) => ({
-          ...c,
-          startOffset: c.startOffset + sourceStart,
-          endOffset: c.endOffset + sourceStart,
-        }));
+        chunks = makeChunks();
         totalChunks = chunks.length;
       }
     }
@@ -450,12 +518,13 @@ export const runPrepareEpisode = async (
          ON CONFLICT(work_id, episode_id) DO UPDATE SET pending_json = excluded.pending_json, updated_at = excluded.updated_at`
       ).run(workId, episodeId, episodeBody, JSON.stringify(makeDraft()), now);
     };
-    if (stepNo && !checkpointChunks.size) saveDraft(Date.now());
+    if ((stepNo && !checkpointChunks.size) || tailReplanned) saveDraft(Date.now());
 
     const existingCharacters = readWorkCharactersContext(db, workId);
+    const knownNames = new Set(existingCharacters.flatMap((c) => [c.name, ...c.aliases]));
     const aliasesByChar = new Map(existingCharacters.map((c) => [c.id, c.aliases]));
     const activeActingMemory = readPerformanceMemoryContext(db, workId);
-    const localLibrary = readAssetCandidatesContext(db, 80);
+    const localLibrary = performance ? [] : readAssetCandidatesContext(db, 80);
 
     emit('plan', 0, 'running');
 
@@ -465,7 +534,9 @@ export const runPrepareEpisode = async (
     const refine = (cursor: number): boolean => {
       const chunk = chunks[cursor];
       if (chunk.text.trim().length <= 200 || refinements >= 12) return false;
-      const pieces = splitManuscriptChunks(chunk.text, Math.ceil(chunk.text.length / 2), mode === 'script');
+      const pieces = performance
+        ? performanceChunks(chunk.text, 0, Math.ceil(chunk.text.length / 2), false, planRows)
+        : splitManuscriptChunks(chunk.text, Math.ceil(chunk.text.length / 2), mode === 'script');
       if (pieces.length < 2) return false;
       lastRefined = cursor;
       chunks.splice(
@@ -499,7 +570,9 @@ export const runPrepareEpisode = async (
       const prevChunk = chunk.index > 0 ? checkpointChunks.get(`chunk-${chunk.index - 1}`) : undefined;
       const previousTail = prevChunk ? buildPreviousTail(prevChunk.parsed.lines, 4) : [];
 
-      const index = mode === 'script' ? scriptIndex(chunk.text) : null;
+      const scenePlan = performance ? createPerformancePlan(chunk, mode, maxVoices, knownNames) : null;
+      if (scenePlan && !scenePlan.rows.length) return pauseOrFail('paused', 'INCOMPLETE_COVERAGE');
+      const index = !performance && mode === 'script' ? scriptIndex(chunk.text, knownNames) : null;
       const candidate = compact ? createCompactPlan(chunk, mode) : null;
       const builtContext = buildPrepareChunkContext({
         workId,
@@ -508,12 +581,20 @@ export const runPrepareEpisode = async (
         sourceRev,
         workTitle: String(workRow.title),
         workSynopsis: String(workRow.synopsis ?? ''),
-        storyOutline: workRow.outline_md ? String(workRow.outline_md) : null,
+        storyOutline: performance && provisional ? null : workRow.outline_md ? String(workRow.outline_md) : null,
         needOpeningOutline: (Number(workRow.book_rev) === 0 || provisional) && chunk.index === 0,
         episodeNumber: Number(epRow.number),
         episodeTitle: String(epRow.title),
         mode,
-        planFormat: index ? 'indexed_script' : candidate ? 'compact' : 'full',
+        performance: scenePlan
+          ? {
+              lines: scenePlan.lines,
+              ...(scenePlan.stageNotes.length ? { stageNotes: scenePlan.stageNotes } : {}),
+              maxVoices,
+              previous: prevChunk ? performanceTail(prevChunk.parsed, chunk.index === 1) : undefined,
+            }
+          : undefined,
+        planFormat: scenePlan ? 'performance' : index ? 'indexed_script' : candidate ? 'compact' : 'full',
         numberedManuscript: candidate?.manuscript,
         chunkIndex: chunk.index,
         totalChunks,
@@ -531,6 +612,10 @@ export const runPrepareEpisode = async (
         cursor--;
         continue;
       }
+      const useBalanced = !!scenePlan && balanced;
+      const planConfig: ChatConnection = useBalanced
+        ? { ...config, effort: chunk.index === 0 ? 'high' : 'low' }
+        : config;
       const currentStepNo = ++stepNo;
       const stepStart = Date.now();
       db.prepare(
@@ -544,16 +629,24 @@ export const runPrepareEpisode = async (
         config.provider,
         config.model,
         builtContext.promptVersion,
-        JSON.stringify({ ...builtContext.meta, effort: config.effort ?? 'default', retryOfStep }),
+        JSON.stringify({
+          ...builtContext.meta,
+          effort: planConfig.effort ?? 'default',
+          balanced: useBalanced,
+          retryOfStep,
+        }),
         stepStart
       );
 
       retryOfStep = undefined;
       const planFormat = builtContext.planFormat;
       const compactPlan = planFormat === 'compact' ? candidate : null;
-      const preview = createLinePreview(index, compactPlan?.previewBody);
+      const preview = scenePlan
+        ? performancePreview(scenePlan.rows)
+        : createLinePreview(index, compactPlan?.previewBody);
       let firstResponseMs: number | null = null;
       let firstLineMs: number | null = null;
+      let firstTextMs: number | null = null;
       const chunkNumber = cursor + 1;
       const waiting = cursor === lastRefined ? '已按预算缩短当前段' : `已拆为 ${totalChunks} 段`;
       emit('plan', 0, 'running', `${waiting}，等待第 ${chunkNumber} 段响应`);
@@ -561,17 +654,19 @@ export const runPrepareEpisode = async (
       let shown = 0;
       const outcome = await runWorkerJsonCall(
         deps.launchWorker,
-        config,
+        planConfig,
         'prepare',
         builtContext.payload,
         controller.signal,
-        180_000,
+        scenePlan ? 480_000 : 180_000,
         (phase, delta) => {
           firstResponseMs ??= Date.now() - stepStart;
           if (phase === 'thinking') {
-            emit('plan', 0, 'running', `模型正在分析第 ${chunkNumber} 段`);
+            const hint = useBalanced ? (chunk.index === 0 ? ' · 中（均衡）开场高思考' : ' · 中（均衡）续段低思考') : '';
+            emit('plan', 0, 'running', `模型正在分析第 ${chunkNumber} 段` + hint);
             return;
           }
+          if (delta?.trim()) firstTextMs ??= Date.now() - stepStart;
           const draft = preview(delta ?? '');
           if (draft) firstLineMs ??= Date.now() - stepStart;
           const now = Date.now();
@@ -590,9 +685,13 @@ export const runPrepareEpisode = async (
 
       const stepEnd = Date.now();
       if (!outcome.ok) {
+        const validation =
+          outcome.code === 'INVALID_OUTPUT' && scenePlan
+            ? '第' + chunkNumber + '段未收到完整的模型回复，已保留原稿，请重试。'
+            : null;
         db.prepare(
           `UPDATE ai_steps
-           SET state = ?, finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?, error_code = ?
+           SET state = ?, finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?),'$.validation',?), first_response_ms=?, error_code = ?
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
         ).run(
           outcome.code === 'STOP' ? 'cancelled' : outcome.code === 'PROCESS_EXIT' ? 'interrupted' : 'failed',
@@ -601,7 +700,8 @@ export const runPrepareEpisode = async (
           outcome.receipt?.input ?? null,
           outcome.receipt?.output ?? null,
           outcome.receipt?.total ?? null,
-          stepUsageJson(outcome.receipt, firstLineMs),
+          stepUsageJson(outcome.receipt, firstLineMs, firstTextMs),
+          validation,
           firstResponseMs ?? outcome.firstResponseMs,
           outcome.code,
           operationId,
@@ -619,24 +719,30 @@ export const runPrepareEpisode = async (
         const recoverable = ['STOP', 'TIMEOUT', 'NETWORK', 'LIMIT', 'PROCESS_EXIT', 'INVALID_OUTPUT'].includes(
           outcome.code
         );
-        return pauseOrFail(recoverable ? 'paused' : 'failed', outcome.code);
+        return pauseOrFail(recoverable ? 'paused' : 'failed', outcome.code, validation ?? undefined);
       }
 
       let parsedChunk: PrepareChunkOutput;
       let anchors: AnchoredLineRange[];
       let complete = true;
+      let ignoredReplies = 0;
       try {
-        const json = extractJsonObject(outcome.text);
-        if (compactPlan) {
+        const json = extractJsonObject(outcome.text, !!scenePlan);
+        if (scenePlan) {
+          ({ parsed: parsedChunk, anchors, complete, ignoredReplies } = scenePlan.parse(json));
+        } else if (compactPlan) {
           ({ parsed: parsedChunk, anchors, complete } = compactPlan.parse(json));
         } else {
           parsedChunk = prepareChunkOutputSchema.parse(expandIndexedLines(json, index));
           anchors = anchorChunkLinesToManuscript(chunk, parsedChunk.lines);
         }
-      } catch {
+      } catch (error) {
+        const message = scenePlan
+          ? '第' + chunkNumber + '段，' + describePlanError(error) + '。已保留原稿，请重试。'
+          : reasonMessage('INVALID_OUTPUT');
         db.prepare(
           `UPDATE ai_steps
-           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?, error_code = 'INVALID_OUTPUT'
+           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?),'$.validation',?), first_response_ms=?, error_code = 'INVALID_OUTPUT'
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
         ).run(
           stepEnd,
@@ -644,13 +750,14 @@ export const runPrepareEpisode = async (
           outcome.receipt.input,
           outcome.receipt.output,
           outcome.receipt.total,
-          stepUsageJson(outcome.receipt, firstLineMs),
+          stepUsageJson(outcome.receipt, firstLineMs, firstTextMs),
+          message,
           firstResponseMs ?? outcome.firstResponseMs,
           operationId,
           currentStepNo,
           attempt
         );
-        return pauseOrFail('paused', 'INVALID_OUTPUT');
+        return pauseOrFail('paused', 'INVALID_OUTPUT', message);
       }
 
       emit('plan', 0, 'running', `正在核对第 ${chunkNumber} 段的台词与演播指导`, preview(''));
@@ -672,7 +779,7 @@ export const runPrepareEpisode = async (
           outcome.receipt.input,
           outcome.receipt.output,
           outcome.receipt.total,
-          stepUsageJson(outcome.receipt, firstLineMs),
+          stepUsageJson(outcome.receipt, firstLineMs, firstTextMs),
           firstResponseMs ?? outcome.firstResponseMs,
           quality.reasonCode,
           operationId,
@@ -702,7 +809,7 @@ export const runPrepareEpisode = async (
           outcome.receipt.input,
           outcome.receipt.output,
           outcome.receipt.total,
-          stepUsageJson(outcome.receipt, firstLineMs),
+          stepUsageJson(outcome.receipt, firstLineMs, firstTextMs),
           firstResponseMs ?? outcome.firstResponseMs,
           operationId,
           currentStepNo,
@@ -725,6 +832,7 @@ export const runPrepareEpisode = async (
             firstResponseMs,
             firstLineMs,
             indexed: !!index,
+            ignoredReplies,
           }),
           stepEnd,
           stepEnd
@@ -802,6 +910,7 @@ export const runPrepareEpisode = async (
 
     const mergedScenes: EpisodeScene[] = [];
     const sceneNotes: Record<string, string[]> = {};
+    const performanceByScene: NonNullable<EpisodeDirectorContext['performance']> = {};
     const mergedLines: Array<{
       id: string;
       localKey: string;
@@ -844,7 +953,7 @@ export const runPrepareEpisode = async (
 
     for (const chunkData of orderedChunks) {
       const ci = chunkData.chunkIndex;
-      if (!openingOutline && chunkData.parsed.openingOutline?.trim()) {
+      if ((!performance || ci === 0) && !openingOutline && chunkData.parsed.openingOutline?.trim()) {
         openingOutline = chunkData.parsed.openingOutline.trim();
       }
       if (chunkData.parsed.directorIntro?.trim()) {
@@ -917,6 +1026,29 @@ export const runPrepareEpisode = async (
         });
       }
 
+      const score = chunkData.parsed.performance;
+      if (score) {
+        const local = mergedLines.slice(-chunkData.parsed.lines.length);
+        for (const [i, scene] of score.scenes.entries()) {
+          const voices = new Map<string, string>();
+          const beats = scene.groups.map((sourceIds) => ({
+            sourceIds,
+            lineIds: sourceIds.map((n) => {
+              const line = local[n - 1];
+              const name = chunkData.parsed.lines[n - 1].speakerName!;
+              if (line.characterId) voices.set(line.characterId, score.voices[name]);
+              return line.id;
+            }),
+          }));
+          const sceneId = sceneIdMap.get(chunkData.parsed.scenes[i].id)!;
+          performanceByScene[sceneId] = {
+            chunkIndex: ci,
+            ending: scene.ending,
+            beats,
+            voices: [...voices].map(([characterId, description]) => ({ characterId, description })),
+          };
+        }
+      }
       for (const seg of chunkData.parsed.segments) {
         const mappedIds = seg.lineIds
           .map((lid) => lineIdMap.get(`${ci}:${lid}`))
@@ -1042,7 +1174,7 @@ export const runPrepareEpisode = async (
       if (line.rawTrigger) {
         if (line.rawTrigger.kind === 'line' && line.rawTrigger.targetLineId) {
           const mapped = lineIdMap.get(`${chunkPrefix}:${line.rawTrigger.targetLineId}`);
-          if (mapped) {
+          if (mapped && (!performance || mergedLines[linePosById.get(mapped)! - 1]?.characterId !== line.characterId)) {
             triggers.push({
               ordinal: 1,
               kind: 'line',
@@ -1099,6 +1231,7 @@ export const runPrepareEpisode = async (
         [...new Set(intros)].join(' ') ||
         `本集共 ${mergedScenes.length} 场、${finalLines.length} 句台词，按表演关系组织为 ${normalizedSegments.length} 个连录段。`,
       sceneNotes,
+      ...(performance ? { performance: performanceByScene } : {}),
     };
 
     const publishedScriptRev = transaction(db, () => {
@@ -1106,6 +1239,13 @@ export const runPrepareEpisode = async (
         .prepare("SELECT 1 FROM ai_runs WHERE id = ? AND attempt = ? AND state = 'running'")
         .get(operationId, attempt);
       if (!runCheck) throw new WorkError('STALE');
+      if (
+        performance &&
+        !db
+          .prepare('SELECT 1 FROM works WHERE id=? AND speech_engine=? AND book_rev=?')
+          .get(workId, workRow.speech_engine, workRow.book_rev)
+      )
+        throw new WorkError('STALE');
 
       const now = Date.now();
       let activeBookRev = Number(db.prepare('SELECT book_rev FROM works WHERE id = ?').get(workId)?.book_rev ?? 0);
@@ -1160,7 +1300,7 @@ export const runPrepareEpisode = async (
         scenes: mergedScenes,
         lines: finalLines,
         segments: normalizedSegments,
-        fitLimits: true,
+        fitLimits: !performance,
         soundCues: normalizedCues,
       });
 

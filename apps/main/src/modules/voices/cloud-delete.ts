@@ -1,3 +1,4 @@
+import { listArkPresets } from './ark-presets';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { LibraryAPI, SavedVoice, SpeechCandidateCleanupResult } from '@foleystage/shared';
@@ -131,7 +132,7 @@ export const listPersonalVoices = async (db: DatabaseSync): Promise<Awaited<Retu
       characterId: String(row.id),
       characterName: String(row.name),
     }));
-  return { items, bindings };
+  return { items, bindings, presets: listArkPresets(db) };
 };
 
 export const deletePersonalVoices = async (
@@ -258,12 +259,7 @@ export const cleanupUnadoptedDesignCandidates = async (
             .get(String(rawRow.parent_id))
         : rawRow;
 
-    if (
-      !targetRow ||
-      targetRow.kind !== 'design' ||
-      targetRow.state !== 'ready' ||
-      !targetRow.remote_id
-    ) {
+    if (!targetRow || targetRow.kind !== 'design' || targetRow.state !== 'ready' || !targetRow.remote_id) {
       skippedIds.push(requestedId);
       continue;
     }
@@ -335,12 +331,9 @@ export const cleanupUnadoptedDesignCandidates = async (
         continue;
       }
 
-      db.prepare('INSERT OR IGNORE INTO job_cloud_deletions(job_id, remote_id, request_id, deleted_at) VALUES (?, ?, ?, ?)').run(
-        jobId,
-        remoteId,
-        receipt.data.request_id,
-        Date.now()
-      );
+      db.prepare(
+        'INSERT OR IGNORE INTO job_cloud_deletions(job_id, remote_id, request_id, deleted_at) VALUES (?, ?, ?, ?)'
+      ).run(jobId, remoteId, receipt.data.request_id, Date.now());
       cleanedIds.push(requestedId);
     } catch {
       failures.push({ jobId: requestedId, message: '云端清理请求中断，请稍后重试。' });

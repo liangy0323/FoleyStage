@@ -73,6 +73,7 @@ const importBookSchema = z
         author: z.string().trim().max(120).optional().default(''),
         synopsis: z.string().trim().max(2000).optional().default(''),
         defaultMode: modeSchema.optional(),
+        speechEngine: z.enum(['qwen', 'ark'], { error: '请选择整部有声剧使用的配音引擎。' }),
         cover: imageBytesSchema.nullish(),
         outlineMd: z.string().trim().max(200_000).optional(),
       })
@@ -228,6 +229,7 @@ export const importWorkBook = async (
   const opHash = digest({
     workId: input.workId ?? null,
     workTitle: input.work?.title ?? null,
+    speechEngine: input.work?.speechEngine,
     action: input.action,
     mode: input.mode,
     manuscriptHash: digest(input.manuscriptText),
@@ -301,11 +303,12 @@ export const importWorkBook = async (
         syncedOutlineMd = initialOutline;
         const initialBookRev = initialOutline ? 1 : 0;
         db.prepare(
-          `INSERT INTO works(id, origin, default_mode, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
-           VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO works(id, origin, default_mode, speech_engine, title, author, cover_asset_id, synopsis, outline_md, created_at, updated_at, book_rev, book_evidence_json)
+           VALUES (?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           workId,
           input.work.defaultMode ?? input.mode,
+          input.work.speechEngine,
           input.work.title,
           input.work.author ? input.work.author : null,
           coverAssetId,

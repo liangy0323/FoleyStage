@@ -16,6 +16,8 @@ const createSampleDetail = (): EpisodeStudioDetail => ({
     synopsis: '',
     defaultMode: 'script',
     origin: 'imported',
+    speechEngine: 'qwen',
+    speechEngineLocked: false,
     hasCustomCover: false,
     bookRev: 0,
     outlineMd: null,
@@ -188,7 +190,7 @@ describe('R2 渲染端薄订阅层：离开页面不中断后台制作、重连�
         return [];
       },
       async fetchStudioStats() {
-        return { dramaCount: 1, bgmCount: 12, sfxCount: 68, voiceCount: 1 };
+        return { dramaCount: 1, voiceCount: 1 };
       },
       async fetchCreationActivity() {
         return { events: [], isDemoData: false };

@@ -142,7 +142,7 @@ const runBenchmark = async () => {
     ].join('\n');
 
     const { workId, episodeId } = await episodes.createSingle({
-      work: { title: '离线性能基准样本', defaultMode: 'script' },
+      work: { speechEngine: 'qwen', title: '离线性能基准样本', defaultMode: 'script' },
       mode: 'script',
       manuscriptText: scriptText,
     });
@@ -150,7 +150,7 @@ const runBenchmark = async () => {
     // 1. AI 单集准备阶段基准
     let firstDraftMs = null;
     const tAiStart = performance.now();
-    const prep = await episodes.prepare({ workId, episodeId, operationId: randomUUID() }, (ev) => {
+    const prep = await episodes.prepare({ compactPlan: false, workId, episodeId, operationId: randomUUID() }, (ev) => {
       if (firstDraftMs === null && ev.draft?.count) {
         firstDraftMs = Math.round(performance.now() - tAiStart);
       }

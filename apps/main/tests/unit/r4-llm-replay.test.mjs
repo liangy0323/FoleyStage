@@ -113,11 +113,11 @@ it('R4 回放-3：复杂对话说话人归属（旁白/电子女声/男主/旁�
   ].join('\n');
 
   const { workId, episodeId } = await episodes.createSingle({
-    work: { title: '半间古屋-归属回放', defaultMode: 'adapt' },
+    work: { speechEngine: 'qwen', title: '半间古屋-归属回放', defaultMode: 'adapt' },
     mode: 'adapt',
     manuscriptText: manuscript,
   });
-  const prep = await episodes.prepare({ workId, episodeId, operationId: randomUUID() }, () => {});
+  const prep = await episodes.prepare({ compactPlan: false, workId, episodeId, operationId: randomUUID() }, () => {});
   assert.equal(prep.state, 'succeeded', JSON.stringify(prep));
 
   const detail = await episodes.get(workId, episodeId);
@@ -136,7 +136,7 @@ it('R4 回放-4：旁白声音设计与角色声音设计 AI 提示词整理（�
   t.after(() => replay.close());
   const { db, settings, providerId } = await setupEnv(t, replay.baseUrl);
   const works = createWorksService(db);
-  const work = await works.create({ title: '声音设计回放剧' });
+  const work = await works.create({ speechEngine: 'qwen', title: '声音设计回放剧' });
   const agent = new AgentService(db, settings, createInProcessAgentWorker());
   t.after(() => agent.dispose());
 
@@ -205,11 +205,11 @@ it('R4 回放-5：剧本分段、演播指导、音效匹配与导演台讨论/�
   ].join('\n');
 
   const { workId, episodeId } = await episodes.createSingle({
-    work: { title: '停摆的钟-回放', defaultMode: 'script' },
+    work: { speechEngine: 'qwen', title: '停摆的钟-回放', defaultMode: 'script' },
     mode: 'script',
     manuscriptText: scriptText,
   });
-  const prep = await episodes.prepare({ workId, episodeId, operationId: randomUUID() }, () => {});
+  const prep = await episodes.prepare({ compactPlan: false, workId, episodeId, operationId: randomUUID() }, () => {});
   assert.equal(prep.state, 'succeeded', JSON.stringify(prep));
   planReplay.assertConsumed();
 
@@ -281,11 +281,11 @@ it('R4 回放-6：模型输出截断(override truncate)自动拆段续跑，以�
   const longPara1 = '午夜雨点敲打古宅窗棂，屋檐积水顺着青石板缓缓滑落，林夏举着手电照亮门廊。'.repeat(4);
   const longPara2 = '门锁发出一声沉闷回响，周远站在阴影里迟疑片刻，终于伸手推开了厚重木门。'.repeat(4);
   const { workId, episodeId } = await episodes.createSingle({
-    work: { title: '截断自动拆段回放', defaultMode: 'faithful' },
+    work: { speechEngine: 'qwen', title: '截断自动拆段回放', defaultMode: 'faithful' },
     mode: 'faithful',
     manuscriptText: `${longPara1}\n\n${longPara2}`,
   });
-  const prep = await episodes.prepare({ workId, episodeId, operationId: randomUUID() }, () => {});
+  const prep = await episodes.prepare({ compactPlan: false, workId, episodeId, operationId: randomUUID() }, () => {});
   assert.equal(prep.state, 'succeeded', JSON.stringify(prep));
   assert.equal(truncReplay.requests.length, 3);
   truncReplay.assertConsumed();
@@ -330,18 +330,18 @@ it('R4 回放-6：模型输出截断(override truncate)自动拆段续跑，以�
   await settings.apply({ type: 'activateModel', id: errProviderId });
 
   const { workId: w2, episodeId: e2 } = await episodes.createSingle({
-    work: { title: '异常回放剧', defaultMode: 'faithful' },
+    work: { speechEngine: 'qwen', title: '异常回放剧', defaultMode: 'faithful' },
     mode: 'faithful',
     manuscriptText: '夜色沉下来，门外传来了轻微的脚步声。',
   });
   const op1 = randomUUID();
-  const limitRes = await episodes.prepare({ workId: w2, episodeId: e2, operationId: op1 }, () => {});
+  const limitRes = await episodes.prepare({ compactPlan: false, workId: w2, episodeId: e2, operationId: op1 }, () => {});
   assert.equal(limitRes.state, 'paused');
   assert.equal(limitRes.reason, 'LIMIT');
 
   // 挂起测试：待服务端进入 hang 后用户主动点击停止，立即取消
   const op2 = randomUUID();
-  const hangPromise = episodes.prepare({ workId: w2, episodeId: e2, operationId: op2 }, () => {});
+  const hangPromise = episodes.prepare({ compactPlan: false, workId: w2, episodeId: e2, operationId: op2 }, () => {});
   await hangReady;
   assert.equal(episodes.stopPrepare({ workId: w2, episodeId: e2, operationId: op2 }), true);
   const stopRes = await hangPromise;

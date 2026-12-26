@@ -349,7 +349,7 @@ it('R4 回归案例 3：单段超过引擎允许的参考音数量（>3 种参�
 
   // 2) 实际试制与统一制作预检 100% 拦截，0 云端请求
   const works = createWorksService(db);
-  const work = await works.create({ title: '四音色超限测试' });
+  const work = await works.create({ speechEngine: 'qwen', title: '四音色超限测试' });
   const d1 = await works.saveCharacter({ workId: work.id, name: '角色乙', roleType: 'lead' });
   const c2 = d1.characters.find((c) => c.name === '角色乙').id;
   const d2 = await works.saveCharacter({ workId: work.id, name: '角色丙', roleType: 'supporting' });
@@ -446,7 +446,7 @@ it('R4 回归案例 4 & 5：十处独立音效全部选 AI 生成（确认前 0 
   const v3 = await seedVoice(db, root, { workspaceId, name: '周远声', gender: 'male', ageBand: 'young', wav });
 
   const works = createWorksService(db);
-  const work = await works.create({ title: '十音效回归剧' });
+  const work = await works.create({ speechEngine: 'qwen', title: '十音效回归剧' });
   const linId = (await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' })).characters.find(
     (c) => c.name === '林夏'
   ).id;
@@ -714,7 +714,7 @@ it('R4 回归案例 8：切换页面（退订监听）后后台制作任务继�
   const v2 = await seedVoice(db, root, { workspaceId, name: '林夏声', gender: 'female', ageBand: 'young', wav });
 
   const works = createWorksService(db);
-  const work = await works.create({ title: '切页重连剧' });
+  const work = await works.create({ speechEngine: 'qwen', title: '切页重连剧' });
   const linId = (await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' })).characters.find(
     (c) => c.name === '林夏'
   ).id;
@@ -816,7 +816,7 @@ it('R4 回归案例 9：应用重启后恢复持久化状态（sending->unknown�
   const v2 = await seedVoice(db, root, { workspaceId, name: '林夏声', gender: 'female', ageBand: 'young', wav });
 
   const works = createWorksService(db);
-  const work = await works.create({ title: '重启恢复剧' });
+  const work = await works.create({ speechEngine: 'qwen', title: '重启恢复剧' });
   const linId = (await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' })).characters.find(
     (c) => c.name === '林夏'
   ).id;
@@ -897,7 +897,7 @@ it('R4 回归案例 10：制作期间修改角色绑定导致已确认范围变�
   const v2Alt = await seedVoice(db, root, { workspaceId, name: '林夏新声', gender: 'female', ageBand: 'middle', wav });
 
   const works = createWorksService(db);
-  const work = await works.create({ title: '范围变更剧' });
+  const work = await works.create({ speechEngine: 'qwen', title: '范围变更剧' });
   const linId = (await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' })).characters.find(
     (c) => c.name === '林夏'
   ).id;

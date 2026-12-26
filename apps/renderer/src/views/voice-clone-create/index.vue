@@ -1,7 +1,7 @@
 <template>
   <base-page>
     <template #header>
-      <base-page-header :title="pageTitle" back-label="返回音色克隆列表" @back="handleCancel" />
+      <base-page-header :title="'千问 · ' + pageTitle" back-label="返回音色克隆列表" @back="handleCancel" />
     </template>
 
     <div ref="containerRef" class="voice-create" :class="{ 'voice-create--with-player': Boolean(currentTrack) }">
@@ -264,7 +264,11 @@
             <base-icon icon="Info" :size="14" aria-hidden="true" />
             <span v-if="step === 2">保存沿用本次试镜。退出不会撤销已发生的云端操作。</span>
             <span v-else-if="pendingDownload">仅下载已有试镜，不会重新复刻或合成。</span>
-            <span v-else-if="settings.isQwenReady">确认后才上传干声。首次复刻占用音色名额，试镜按量计费。</span>
+            <span v-else-if="settings.isQwenReady"
+              >确认后上传授权干声。首次复刻免费，占用 1 个名额，余量待核对。Plus 试镜 ¥{{
+                VOICE_RATES.plusMicrosPerUnit / 100
+              }}／万计费字符，正式配音另计。</span
+            >
             <template v-else
               >请先配置百炼千问
               <base-button size="xs" variant="secondary" @click="app.openSettings('speech')"
@@ -315,6 +319,7 @@
 </template>
 
 <script setup lang="ts">
+import { VOICE_RATES } from '@foleystage/shared';
 import TaskTime from '@/components/business/task-time.vue';
 import { useAppStore, useSettingsStore } from '@/stores';
 import { formatAudioDuration, formatFileSize } from '@/utils';

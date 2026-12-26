@@ -139,7 +139,7 @@ const setupFixture = async (t, { cueLabels = [], transport, segmentCount = 2, ef
   const vAlt = await registerVoice(db, root, { workspaceId, name: '温柔女声', gender: 'female', wav });
 
   const works = createWorksService(db);
-  const work = await works.create({ title: '停摆的钟-R2' });
+  const work = await works.create({ speechEngine: 'qwen', title: '停摆的钟-R2' });
   const wd = await works.saveCharacter({ workId: work.id, name: '林夏', roleType: 'lead' });
   const linId = wd.characters.find((c) => c.name === '林夏').id;
   await works.bindCharacterVoice({ workId: work.id, characterId: 'narrator', voiceId: vNar.voiceId });
@@ -277,7 +277,7 @@ const setupFixture = async (t, { cueLabels = [], transport, segmentCount = 2, ef
   return { dir, root, db, works, settings, speech, jobs, episodes, workId: work.id, episodeId, linId, vAlt, wav };
 };
 
-it('R2-1：已有 v1 数据库在打开时自动备份并兼容迁移至 v3，保留全部作品、音色、核账与 AI 任务数据', (t) => {
+it('R2-1：已有 v1 数据库在打开时自动备份并兼容迁移至 v5，保留全部作品、音色、核账与 AI 任务数据', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'foleystage-v1-upgrade-'));
   t.after(() => {
     closeDatabase();
@@ -288,7 +288,7 @@ it('R2-1：已有 v1 数据库在打开时自动备份并兼容迁移至 v3，�
   // 1. 构造真实的 v1 数据库快照（剔除 v2 表与 ai_steps 新列，设置 user_version = 1）
   const fullSql = readFileSync(path.resolve(currentDir, '../../database/schema.sql'), 'utf8');
   const v1Sql = fullSql
-    .replace('PRAGMA user_version = 3;', 'PRAGMA user_version = 1;')
+    .replace('PRAGMA user_version = 6;', 'PRAGMA user_version = 1;')
     .replace(/(remote_receipt TEXT,)[^]*?(\s+actual_micros INTEGER)/, '$1$2')
     .replace(
       /\r?\n {2}prompt_version TEXT,\r?\n {2}first_response_ms INTEGER[^\n]+\r?\n {2}context_meta_json TEXT[^\n]+/,
@@ -312,10 +312,10 @@ it('R2-1：已有 v1 数据库在打开时自动备份并兼容迁移至 v3，�
   assert.equal(rawV1.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'production_runs'").get().n, 0);
   rawV1.close();
 
-  // 2. 用正式 initializeDatabase 打开 -> 自动创建备份并迁移至 v3
+  // 2. 用正式 initializeDatabase 打开 -> 自动创建备份并迁移至 v5
   initializeDatabase(dir);
   const db = getDatabase();
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 
   // 验证自动备份存在且为有效 v1 快照
@@ -1131,7 +1131,7 @@ for (const [scenario, expectedState, stage, code, status = 200, body = null, lab
         attempts++;
         assert.equal(options.purpose, 'recording');
         if (code === 'POST_TIMEOUT') {
-          now += 180_000;
+          now += 600_000;
           deadline.abort(new DOMException('Timeout', 'TimeoutError'));
           signal.throwIfAborted();
         }
@@ -1173,7 +1173,7 @@ for (const [scenario, expectedState, stage, code, status = 200, body = null, lab
     const start = now;
     t.mock.method(Date, 'now', () => now);
     const timeout = AbortSignal.timeout;
-    t.mock.method(AbortSignal, 'timeout', (ms) => (ms === 180_000 ? deadline.signal : timeout(ms)));
+    t.mock.method(AbortSignal, 'timeout', (ms) => (ms === 600_000 ? deadline.signal : timeout(ms)));
     const confirmed = await episodes.confirmProductionJob({
       ...locator,
       jobId: plan.jobId,
@@ -1183,6 +1183,10 @@ for (const [scenario, expectedState, stage, code, status = 200, body = null, lab
     assert.equal(confirmed.ok, true);
     const { snapshot } = await waitForSettled(episodes, plan.jobId);
     const row = db.prepare('SELECT * FROM requests WHERE segment_id=?').get('seg1');
+    if (code === 'POST_TIMEOUT') {
+      assert.equal(snapshot.reasonCode, 'POST_TIMEOUT');
+      assert.match(snapshot.errorMessage, /600 秒.*待核账/);
+    }
     assert.equal(row.state, expectedState);
     assert.equal(row.started_at, start);
     assert.equal(row.finished_at, now);
@@ -1218,6 +1222,26 @@ for (const [scenario, expectedState, stage, code, status = 200, body = null, lab
   });
 }
 
+// 从隔离库剥离 v5 增量，保留测试准备阶段已写入的旧版试制录音和回执。
+const restoreV4Schema = (db) => {
+  db.exec(`
+    DROP TRIGGER lock_recorded_engine;
+    DROP TRIGGER keep_recorded_engine;
+    DROP TRIGGER check_engine_change;
+    DROP TRIGGER character_engine_update;
+    DROP TRIGGER character_engine_insert;
+    DROP TRIGGER voice_engine_fixed;
+    DROP TRIGGER qwen_quote_engine;
+    DROP TRIGGER qwen_run_engine;
+    DROP TRIGGER qwen_dispatch_engine;
+    DROP INDEX voices_identity;
+    ALTER TABLE voices DROP COLUMN speech_engine;
+    CREATE UNIQUE INDEX voices_identity ON voices(coalesce(workspace_id,''),model,remote_id,version);
+    ALTER TABLE works DROP COLUMN speech_engine_locked;
+    ALTER TABLE works DROP COLUMN speech_engine;
+    PRAGMA user_version=4;`);
+};
+
 it('A2 既有 v2 未知请求迁移备份、重开，不把授权时间回填为请求时间', async (t) => {
   const transport = {
     async post() {
@@ -1243,6 +1267,7 @@ it('A2 既有 v2 未知请求迁移备份、重开，不把授权时间回填为
   ]) {
     db.exec('ALTER TABLE requests DROP COLUMN ' + field);
   }
+  restoreV4Schema(db);
   db.exec('PRAGMA user_version=2');
   closeDatabase();
   initializeDatabase(dir);
@@ -1256,7 +1281,7 @@ it('A2 既有 v2 未知请求迁移备份、重开，不把授权时间回填为
   } finally {
     original.close();
   }
-  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 3);
+  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 6);
   const row = upgraded.prepare("SELECT * FROM requests WHERE state='unknown'").get();
   assert.equal(row.id, previous.id);
   assert.equal(row.started_at, null);
@@ -1279,16 +1304,44 @@ it('A2 既有 v2 未知请求迁移备份、重开，不把授权时间回填为
   assert.equal(getDatabase().prepare("SELECT id FROM requests WHERE state='unknown'").get().id, previous.id);
 });
 
-const setupTimedProduction = async (t, { segmentCount, cueLabels, duration = 38_000, downloadTimes = [] } = {}) => {
+it('P0 v3 升级替换派发保护，保留旧数据并可重开', async (t) => {
+  const { db, dir, workId } = await setupFixture(t, { transport: {} });
+  const guards = (database) =>
+    database.prepare("SELECT name,sql FROM sqlite_schema WHERE name IN ('job_send','guard_send') ORDER BY name").all();
+  const expected = guards(db);
+  restoreV4Schema(db);
+  db.exec(`DROP TRIGGER guard_send;
+    DROP TRIGGER job_send;
+    CREATE TRIGGER guard_send BEFORE UPDATE OF state ON requests BEGIN SELECT RAISE(ABORT,'old'); END;
+    CREATE TRIGGER job_send BEFORE UPDATE OF state ON generation_jobs BEGIN SELECT RAISE(ABORT,'old'); END;
+    PRAGMA user_version=3;`);
+  closeDatabase();
+  initializeDatabase(dir);
+  assert.deepEqual(guards(getDatabase()), expected);
+  assert.equal(getDatabase().prepare('SELECT id FROM works WHERE id=?').get(workId).id, workId);
+  closeDatabase();
+  initializeDatabase(dir);
+  assert.equal(getDatabase().prepare('PRAGMA user_version').get().user_version, 6);
+  assert.equal(readdirSync(path.join(dir, 'backups')).filter((n) => n.startsWith('foleystage-v3-')).length, 1);
+});
+
+const setupTimedProduction = async (
+  t,
+  { segmentCount, cueLabels, duration = 38_000, downloadTimes = [], afterPost, offset = 0 } = {}
+) => {
   const posts = [];
   let now;
   const fixture = await setupFixture(t, {
     segmentCount,
     cueLabels,
     transport: {
-      async post(_config, _action, body) {
+      async post(_config, _action, body, signal, options) {
         posts.push({ at: now, vocal: !!body.input.references?.length });
-        now += duration;
+        now += typeof duration === 'function' ? duration(posts.length) : duration;
+        signal.throwIfAborted();
+        options?.onHeaders?.();
+        const failure = await afterPost?.(posts.length, fixture);
+        if (failure) return failure;
         return {
           status: 200,
           body: {
@@ -1309,7 +1362,7 @@ const setupTimedProduction = async (t, { segmentCount, cueLabels, duration = 38_
   });
   const { episodes, workId, episodeId } = fixture;
   const locator = { workId, episodeId };
-  const start = Date.now();
+  const start = Date.now() + offset;
   now = start;
   t.mock.method(Date, 'now', () => now);
   const plan = await episodes.planProductionJob({ ...locator, baseScriptRev: 1, scope: 'episode' });
@@ -1325,140 +1378,159 @@ const setupTimedProduction = async (t, { segmentCount, cueLabels, duration = 38_
   return { ...fixture, start, posts, locator, plan, confirm, run, resume, advance: (ms) => (now += ms) };
 };
 
-it('A3 19 段各 38 秒，第 16 段跨期保存，只为末 3 段重新申请授权，取消不丢进度', async (t) => {
-  const { episodes, db, start, posts, plan, run, locator, resume } = await setupTimedProduction(t, {
-    segmentCount: 19,
+it('P0 23 段一次确认，第 9 段跨期、第 15 段 186.898 秒收到响应头、197.077 秒完成，全部保存并混音', async (t) => {
+  // 现场只记录了两个时间点。把差值放在模拟下载中，不推断真实下载和落盘耗时。
+  const downloadTimes = Array(23).fill(300);
+  downloadTimes[14] = 197_077 - 186_898;
+  const { db, plan, run, start, posts } = await setupTimedProduction(t, {
+    segmentCount: 23,
+    // 使 SQLite 的真实时钟也晚于模拟的报价截止时间。
+    offset: -700_000,
+    duration: (n) => ({ 1: 90_800, 2: 74_100, 3: 132_100, 9: 99_300, 15: 186_898 })[n] ?? 54_000,
+    downloadTimes,
   });
-  assert.equal(plan.expiresAtMs, start + 600_000);
-  const paused = await run(plan.jobId);
-  assert.equal(posts[15].at - start, 570_000);
-  assert.equal(posts.length, 16);
-  assert.equal(paused.state, 'paused');
-  assert.equal(paused.reasonCode, 'QUOTE_EXPIRED');
-  assert.equal(paused.doneSegments, 16);
-  assert.match(paused.errorMessage, /第 17 段/);
+  const deadlines = [];
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    deadlines.push(ms);
+    return timeout(ms);
+  });
+  const final = await run(plan.jobId);
+  assert.equal(deadlines.filter((ms) => ms === 600_000).length, 23);
+  assert.equal(final.state, 'succeeded', final.errorMessage);
+  assert.equal(final.recordedCount, 23);
+  assert.ok(final.mixRev);
+  assert.equal(posts.length, 23);
+  assert.ok(posts[8].at < plan.expiresAtMs && posts[9].at > plan.expiresAtMs);
   const rows = db.prepare('SELECT * FROM requests ORDER BY ordinal').all();
-  assert.equal(rows[15].finished_at - start, 608_000);
-  assert.ok(rows.slice(0, 16).every((r) => r.state === 'ready'));
-  assert.equal(rows.length, 19);
-  assert.ok(rows.slice(16).every((r) => r.state === 'cancelled' && r.started_at === null));
+  assert.equal(rows.length, 23);
+  assert.ok(rows.every((r) => r.state === 'ready'));
+  assert.equal(rows[14].headers_ms, 186_898);
+  assert.equal(rows[14].finished_at - rows[14].started_at, 197_077);
+  const quotes = db.prepare('SELECT approved_at,expires_at FROM quotes').all();
+  assert.equal(quotes.length, 1);
+  assert.equal(quotes[0].approved_at, start);
+  assert.equal(quotes[0].expires_at, plan.expiresAtMs);
+});
+
+it('P0 第 3 段异常回执保留请求号，取消未发送段，续作零自动重发', async (t) => {
+  const { db, plan, run, posts, resume } = await setupTimedProduction(t, {
+    segmentCount: 23,
+    duration: (n) => [90_800, 74_100, 38_600][n - 1],
+    afterPost: (n) => (n === 3 ? { status: 200, body: { request_id: 'req-third', output: 'invalid' } } : undefined),
+  });
+  const result = await run(plan.jobId);
+  assert.equal(result.state, 'failed');
+  assert.match(result.errorMessage, /已保留 2 段录音.*HTTP 200.*待核账.*后续 20 段未发送/);
+  const rows = db.prepare('SELECT * FROM requests ORDER BY ordinal').all();
+  assert.equal(rows.filter((r) => r.state === 'ready').length, 2);
+  assert.equal(rows[2].state, 'unknown');
+  assert.equal(rows[2].provider_request_id, 'req-third');
+  assert.equal(rows[2].error_code, 'HTTP_200_INVALID_SCHEMA');
+  assert.ok(rows.slice(3).every((r) => r.state === 'cancelled' && r.started_at === null));
+  await resume();
+  assert.equal(posts.length, 3);
+});
+
+it('P0 跨期后主动停止，续作需重新确认且只发缺段', async (t) => {
+  const { plan, db, run, posts, advance, resume, episodes, locator } = await setupTimedProduction(t, {
+    afterPost: (n) => {
+      if (n === 1) assert.equal(episodes.stopProductionJob({ ...locator, jobId: plan.jobId }), true);
+    },
+  });
+  advance(580_000);
+  const stopped = await run(plan.jobId);
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.recordedCount, 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM requests WHERE state='cancelled'").get().n, 1);
   const renewed = await resume();
   assert.equal(renewed.action, 'replan_required');
-  assert.equal(renewed.plan.ok, true);
-  assert.equal(renewed.plan.episode.reuseSegments.length, 16);
-  assert.deepEqual(
-    renewed.plan.episode.recordSegments.map((s) => s.segmentId),
-    ['seg17', 'seg18', 'seg19']
-  );
-  assert.equal(renewed.detail.recovery.length, 0);
+  assert.equal(renewed.plan.episode.reuseSegments.length, 1);
   assert.equal(episodes.cancelProductionJob({ ...locator, jobId: renewed.plan.jobId }), true);
-  assert.equal(episodes.getActiveProductionJob(locator.workId, locator.episodeId).doneSegments, 16);
   const again = await resume();
-  assert.equal(again.plan.episode.reuseSegments.length, 16);
-  assert.equal(posts.length, 16);
-  const noConsent = await episodes.confirmProductionJob({
+  const denied = await episodes.confirmProductionJob({
     ...locator,
     jobId: again.plan.jobId,
     approveCost: false,
     consentToUpload: false,
   });
-  assert.equal(noConsent.code, 'CONSENT_REQUIRED');
-  assert.equal(posts.length, 16);
+  assert.equal(denied.code, 'CONSENT_REQUIRED');
+  assert.equal(posts.length, 1);
   const final = await run(again.plan.jobId);
   assert.equal(final.state, 'succeeded');
-  assert.equal(final.reusedCount, 16);
-  assert.equal(final.recordedCount, 3);
-  const report = await episodes.readDirectorReport({ ...locator, mixRev: final.mixRev });
-  assert.match(report, /新录 3 段 · 复用 16 段/);
-  assert.match(report, /本次确认至可播放 114000 ms/);
-  assert.equal(report.match(/复用原录音/g)?.length, 16);
-  assert.equal(posts.length, 19);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM requests WHERE state='ready'").get().n, 19);
-});
-
-it('A3 确认前已消耗的时间不能补回，在途跨期且没有下一段时可以直接混音', async (t) => {
-  const { db, posts, plan, run, resume, advance } = await setupTimedProduction(t);
-  advance(562_000);
-  const paused = await run(plan.jobId);
-  assert.equal(paused.reasonCode, 'QUOTE_EXPIRED');
-  assert.equal(posts.length, 1);
-  assert.equal(db.prepare('SELECT expires_at FROM quotes').get().expires_at, plan.expiresAtMs);
-  const renewed = await resume();
-  advance(599_000);
-  const finished = await run(renewed.plan.jobId);
-  assert.equal(finished.state, 'succeeded');
-  assert.equal(finished.recordedCount, 1);
-  assert.equal(finished.reusedCount, 1);
+  assert.equal(final.recordedCount, 1);
+  assert.equal(final.reusedCount, 1);
   assert.equal(posts.length, 2);
 });
 
-it('A3 音效子报价先过期时不自动续签，已完成音效保留，只重新确认剩下的音效和人声', async (t) => {
-  const { plan, run, resume, advance, posts, db } = await setupTimedProduction(t, {
+it('P0 确认前到期必须重新报价，零请求', async (t) => {
+  const { plan, posts, confirm, advance } = await setupTimedProduction(t);
+  advance(600_000);
+  assert.equal((await confirm(plan.jobId)).code, 'QUOTE_EXPIRED');
+  assert.equal(posts.length, 0);
+});
+
+it('P0 已确认的两项音效跨期，可继续同一制作范围，未重新签发子报价', async (t) => {
+  const { plan, run, advance, posts, db } = await setupTimedProduction(t, {
     cueLabels: [
       { label: '清脆的敲门声', lineId: 'L1' },
       { label: '远处的雷声', lineId: 'L2' },
     ],
+    offset: -700_000,
   });
   advance(270_000);
-  const paused = await run(plan.jobId);
-  assert.equal(paused.reasonCode, 'QUOTE_EXPIRED');
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].vocal, false);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM generation_jobs WHERE kind='sfx'").get().n, 2);
-  assert.equal(paused.effects[0].state, 'attached');
-  assert.equal(paused.effects[1].state, 'cancelled');
-  const renewed = await resume();
-  assert.equal(renewed.plan.effects.newRequestCount, 1);
-  assert.equal(renewed.plan.episode.recordSegments.length, 2);
-  assert.equal(posts.length, 1);
-  assert.equal((await run(renewed.plan.jobId)).state, 'succeeded');
+  const final = await run(plan.jobId);
+  assert.equal(final.state, 'succeeded', final.errorMessage);
   assert.deepEqual(
     posts.map((p) => p.vocal),
     [false, false, true, true]
   );
+  const jobs = db.prepare("SELECT approved_at FROM generation_jobs WHERE kind='sfx'").all();
+  assert.equal(jobs.length, 2);
+  assert.ok(jobs.every((j) => j.approved_at === posts[0].at));
 });
 
 for (const change of ['换音色', '改词', '切换业务空间', '撤销参考音授权']) {
-  it('A3 重新报价后' + change + '，不允许旧授权发出新请求', async (t) => {
-    const { plan, run, resume, advance, posts, db, works, locator, settings, linId, vAlt, confirm } =
-      await setupTimedProduction(t);
+  it('P0 已确认后' + change + '，跨期前后均不得继续发送', async (t) => {
+    const { plan, run, advance, posts, db } = await setupTimedProduction(t, {
+      afterPost: async (n, { works, workId, episodeId, settings, linId, vAlt }) => {
+        if (n !== 1) return;
+        const locator = { workId, episodeId };
+        if (change === '换音色') {
+          await works.bindCharacterVoice({ workId: locator.workId, characterId: linId, voiceId: vAlt.voiceId });
+        } else if (change === '改词') {
+          const {
+            readEpisodeDetailInternal,
+            insertPublishedScriptInTx,
+          } = require('../../dist/modules/episodes/snapshot.js');
+          const detail = await readEpisodeDetailInternal(db, locator.workId, locator.episodeId);
+          detail.lines[1].body = '你说他几点回来？';
+          detail.lines[1].sources[0].relation = 'adapt';
+          transaction(db, () =>
+            insertPublishedScriptInTx(db, {
+              ...locator,
+              ...detail,
+              sourceRev: 1,
+              bookRev: 0,
+              mode: 'script',
+            })
+          );
+        } else if (change === '切换业务空间') {
+          await settings.apply({
+            type: 'saveSpeech',
+            draft: { workspaceId: 'ws-changed', apiKey: 'sk-r2-test', proxyMode: 'direct', customProxyUrl: '' },
+          });
+        } else {
+          db.prepare('UPDATE voice_refs SET revoked_at=? WHERE voice_id=?').run(
+            Date.now(),
+            db.prepare('SELECT voice_id FROM characters WHERE work_id=? AND id=?').get(workId, linId).voice_id
+          );
+        }
+      },
+    });
     advance(580_000);
-    assert.equal((await run(plan.jobId)).state, 'paused');
-    const renewed = await resume();
-    assert.equal(renewed.plan.episode.reuseSegments.length, 1);
-    if (change === '换音色') {
-      await works.bindCharacterVoice({ workId: locator.workId, characterId: linId, voiceId: vAlt.voiceId });
-    } else if (change === '改词') {
-      const {
-        readEpisodeDetailInternal,
-        insertPublishedScriptInTx,
-      } = require('../../dist/modules/episodes/snapshot.js');
-      const detail = await readEpisodeDetailInternal(db, locator.workId, locator.episodeId);
-      detail.lines[1].body = '你说他几点回来？';
-      detail.lines[1].sources[0].relation = 'adapt';
-      transaction(db, () =>
-        insertPublishedScriptInTx(db, {
-          ...locator,
-          ...detail,
-          sourceRev: 1,
-          bookRev: 0,
-          mode: 'script',
-        })
-      );
-    } else if (change === '切换业务空间') {
-      await settings.apply({
-        type: 'saveSpeech',
-        draft: { workspaceId: 'ws-changed', apiKey: 'sk-r2-test', proxyMode: 'direct', customProxyUrl: '' },
-      });
-    } else {
-      db.prepare('UPDATE voice_refs SET revoked_at=? WHERE voice_id=?').run(
-        Date.now(),
-        renewed.detail.work.characters.find((c) => c.id === linId).voiceId
-      );
-    }
-    const rejected = await confirm(renewed.plan.jobId);
-    assert.equal(rejected.ok, false);
-    assert.equal(rejected.code, change === '切换业务空间' ? 'WORKSPACE_CHANGED' : 'STALE');
+    const rejected = await run(plan.jobId);
+    assert.equal(rejected.state, 'scope_changed', rejected.errorMessage);
     assert.equal(posts.length, 1);
     assert.equal(db.prepare("SELECT count(*) AS n FROM requests WHERE state='ready'").get().n, 1);
     assert.equal(db.prepare("SELECT count(*) AS n FROM requests WHERE state='unknown'").get().n, 0);
@@ -1476,26 +1548,20 @@ it('A3 音效报价已过期时，确认整集不会替用户生成新的音效�
   assert.equal(db.prepare("SELECT count(*) AS n FROM generation_jobs WHERE kind='sfx'").get().n, 1);
 });
 
-it('A3 音效用时计入整集有效期，已保存的音效不再计费', async (t) => {
-  const { db, posts, plan, run, resume, advance } = await setupTimedProduction(t, {
+it('P0 音效完成后人声跨期，保留原报价时间和音效', async (t) => {
+  const { db, posts, plan, run, advance } = await setupTimedProduction(t, {
     cueLabels: [{ label: '窗外雨声', lineId: 'L1' }],
     duration: 160_000,
     segmentCount: 4,
   });
   advance(150_000);
-  const paused = await run(plan.jobId);
-  assert.equal(paused.reasonCode, 'QUOTE_EXPIRED');
-  assert.equal(paused.doneSegments, 2);
+  const final = await run(plan.jobId);
+  assert.equal(final.state, 'succeeded', final.errorMessage);
   assert.deepEqual(
     posts.map((p) => p.vocal),
-    [false, true, true]
+    [false, true, true, true, true]
   );
   assert.equal(db.prepare('SELECT expires_at FROM quotes').get().expires_at, plan.expiresAtMs);
-  const renewed = await resume();
-  assert.equal(renewed.plan.effects.newRequestCount, 0);
-  assert.equal(renewed.plan.episode.recordSegments.length, 2);
-  assert.equal(renewed.plan.episode.reuseSegments.length, 2);
-  assert.equal(posts.length, 3);
 });
 
 for (const interrupted of [false, true]) {
@@ -2114,4 +2180,232 @@ it('B2 只读旁白对照使用第二个真实槽位，合并保留映射、停�
   assert.equal(compare(lines), null);
   assert.equal(sent.length, 1);
   assert.deepEqual(read(), before);
+});
+
+it('P1 试制首段成功即锁定。v4 迁移保留千问选角、回执和录音，重启不可解锁', async (t) => {
+  const { db, dir, episodes, workId, episodeId, run, works } = await setupTimedProduction(t);
+  const trial = await episodes.planProductionJob({
+    workId,
+    episodeId,
+    baseScriptRev: 1,
+    scope: 'trial',
+    segmentId: 'seg1',
+  });
+  assert.equal(trial.ok, true);
+  assert.equal((await works.get(workId)).speechEngineLocked, false);
+  assert.equal((await run(trial.jobId)).state, 'succeeded');
+  assert.equal((await works.get(workId)).speechEngineLocked, true);
+  const original = db.prepare('SELECT request_id,asset_id FROM recordings').get();
+  assert.ok(original);
+  restoreV4Schema(db);
+  closeDatabase();
+  initializeDatabase(dir);
+  const upgraded = getDatabase();
+  const row = upgraded.prepare('SELECT speech_engine,speech_engine_locked FROM works WHERE id=?').get(workId);
+  assert.equal(row.speech_engine, 'qwen');
+  assert.equal(row.speech_engine_locked, 1);
+  assert.equal(upgraded.prepare("SELECT count(*) n FROM voices WHERE speech_engine<>'qwen'").get().n, 0);
+  assert.deepEqual(upgraded.prepare('SELECT request_id,asset_id FROM recordings').get(), original);
+  assert.throws(() => upgraded.prepare('UPDATE works SET speech_engine_locked=0 WHERE id=?').run(workId), /首段录音/);
+  upgraded.prepare('UPDATE characters SET voice_id=NULL WHERE work_id=?').run(workId);
+  assert.throws(() => upgraded.prepare("UPDATE works SET speech_engine='ark' WHERE id=?").run(workId), /首段录音/);
+  assert.equal(readdirSync(path.join(dir, 'backups')).filter((n) => n.startsWith('foleystage-v4-')).length, 1);
+  assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+it('P1 v4 迁移中途失败回滚，原版仍可读取', async (t) => {
+  const { db, dir, workId } = await setupFixture(t, { transport: {} });
+  restoreV4Schema(db);
+  db.exec('CREATE TRIGGER lock_recorded_engine AFTER UPDATE ON works BEGIN SELECT 1; END;');
+  closeDatabase();
+  assert.throws(() => initializeDatabase(dir), /lock_recorded_engine/);
+  const original = new DatabaseSync(path.join(dir, 'foleystage.sqlite'), { readOnly: true });
+  try {
+    assert.equal(original.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(original.prepare('SELECT id FROM works WHERE id=?').get(workId).id, workId);
+    assert.ok(
+      !original
+        .prepare('PRAGMA table_info(works)')
+        .all()
+        .some((col) => col.name === 'speech_engine')
+    );
+    assert.ok(
+      !original
+        .prepare('PRAGMA table_info(voices)')
+        .all()
+        .some((col) => col.name === 'speech_engine')
+    );
+    assert.equal(original.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally {
+    original.close();
+  }
+});
+
+it('P1 方舟作品禁止使用旧千问试制、整集与后台制作接口', async (t) => {
+  const { db, episodes, workId, episodeId, posts } = await setupTimedProduction(t);
+  const input = { workId, episodeId, baseScriptRev: 1 };
+  db.prepare('UPDATE characters SET voice_id=NULL WHERE work_id=?').run(workId);
+  db.prepare("UPDATE works SET speech_engine='ark' WHERE id=?").run(workId);
+  for (const result of [
+    await episodes.planSegmentTrial({ ...input, segmentId: 'seg1' }),
+    await episodes.planEpisodeProduce(input),
+    await episodes.planProductionJob({ ...input, scope: 'episode' }),
+  ]) {
+    assert.equal(result.ok, false);
+    assert.match(result.message, /火山方舟/);
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM quotes').get().n, 0);
+  assert.equal(posts.length, 0);
+});
+
+it('P1 整本导入、单集新建都保存作品引擎，追加集无法覆盖', async (t) => {
+  const { episodes, works } = await setupFixture(t, { transport: {} });
+  const manuscriptText = '旁白：这是测试原稿。';
+  const common = { mode: 'script', manuscriptText };
+  await assert.rejects(episodes.createSingle({ ...common, work: { title: '缺少引擎' } }));
+  await assert.rejects(
+    works.importBook({
+      ...common,
+      work: { title: '缺少引擎' },
+      action: 'skip',
+      parts: [{ startOffset: 0, endOffset: manuscriptText.length, title: '测试', excluded: false }],
+    })
+  );
+  const first = await episodes.createSingle({ ...common, work: { title: '单集', speechEngine: 'ark' } });
+  const book = await works.importBook({
+    ...common,
+    work: { title: '整本', speechEngine: 'ark', outlineMd: '# 故事档案\n门外有风。' },
+    action: 'skip',
+    parts: [{ startOffset: 0, endOffset: manuscriptText.length, title: '测试', excluded: false }],
+  });
+  const copy = await works.configureEngine({ action: 'copy', workId: book.workId, engine: 'qwen' });
+  assert.equal(copy.outlineMd, (await works.get(book.workId)).outlineMd);
+  assert.equal(copy.manuscriptCount, 1);
+  assert.equal(copy.hasPendingManuscript, true);
+  assert.equal(copy.speechEngine, 'qwen');
+  for (const { workId } of [first, book]) {
+    assert.equal((await works.get(workId)).speechEngine, 'ark');
+    await episodes.createSingle({ ...common, workId, episodeTitle: '追加' });
+    await assert.rejects(episodes.createSingle({ ...common, workId, speechEngine: 'qwen' }));
+    assert.equal((await works.get(workId)).speechEngine, 'ark');
+  }
+});
+
+it('P1 回执未知时，即使角色已解绑也不能换引擎或重复发起', async (t) => {
+  const { db, workId, run, plan, posts } = await setupTimedProduction(t, {
+    afterPost: () => ({ status: 200, body: {} }),
+  });
+  await run(plan.jobId);
+  assert.equal(db.prepare("SELECT count(*) n FROM requests WHERE state='unknown'").get().n, 1);
+  db.prepare('UPDATE characters SET voice_id=NULL WHERE work_id=?').run(workId);
+  assert.throws(() => db.prepare("UPDATE works SET speech_engine='ark' WHERE id=?").run(workId), /在途录音/);
+  assert.equal(posts.length, 1);
+});
+
+it('P1a 改选核对绑定，取消旧制作方案且不发送请求', async (t) => {
+  const { works, workId, posts, plan, confirm, db } = await setupTimedProduction(t, {
+    cueLabels: [{ label: '敲门声', lineId: 'L1' }],
+  });
+  const work = await works.get(workId);
+  const bindings = work.characters
+    .filter((role) => role.voiceId)
+    .map((role) => ({ characterId: role.id, voiceId: role.voiceId }));
+  assert.ok(bindings.length);
+  const input = { action: 'change', workId, from: 'qwen', engine: 'ark', bindings };
+  await assert.rejects(works.configureEngine({ ...input, bindings: [] }), /角色绑定/);
+  assert.equal((await works.get(workId)).speechEngine, 'qwen');
+  const updated = await works.configureEngine(input);
+  assert.equal(updated.speechEngine, 'ark');
+  assert.ok(updated.characters.every((c) => !c.voiceId));
+  assert.equal(db.prepare('SELECT state FROM production_runs WHERE id=?').get(plan.jobId).state, 'cancelled');
+  assert.equal(
+    db.prepare('SELECT state FROM production_run_effects WHERE run_id=?').get(plan.jobId).state,
+    'cancelled'
+  );
+  assert.equal(db.prepare("SELECT state FROM generation_jobs WHERE kind='sfx'").get().state, 'cancelled');
+  assert.equal((await confirm(plan.jobId)).ok, false);
+  assert.equal(posts.length, 0);
+});
+
+it('P1a 录制后锁定，副本只继承创作资料，原作录音与绑定不变', async (t) => {
+  const { works, workId, episodeId, episodes, plan, run, posts, db } = await setupTimedProduction(t, {
+    segmentCount: 2,
+    cueLabels: [{ label: '敲门声', lineId: 'L1' }],
+  });
+  assert.equal((await run(plan.jobId)).state, 'succeeded');
+  const original = await episodes.get(workId, episodeId);
+  await assert.rejects(
+    works.configureEngine({ action: 'change', workId, from: 'qwen', engine: 'ark', bindings: [] }),
+    /锁定/
+  );
+  const copy = await works.configureEngine({ action: 'copy', workId, engine: 'ark' });
+  assert.notEqual(copy.id, workId);
+  assert.equal(copy.speechEngine, 'ark');
+  assert.equal(copy.speechEngineLocked, false);
+  assert.ok(copy.characters.every((c) => !c.voiceId));
+  const detail = await episodes.get(copy.id, episodeId);
+  assert.ok(detail.lines.length);
+  assert.deepEqual(
+    detail.lines.map((l) => l.body),
+    original.lines.map((l) => l.body)
+  );
+  assert.deepEqual(
+    detail.segments.map((s) => s.reason),
+    original.segments.map((s) => s.reason)
+  );
+  for (const table of ['quotes', 'production_runs', 'mixes']) {
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM ' + table + ' WHERE work_id=?').get(copy.id).n, 0);
+  }
+  assert.equal((await works.get(workId)).speechEngineLocked, true);
+  assert.ok((await works.get(workId)).characters.some((c) => c.voiceId));
+  assert.equal(detail.soundCues[0].label, original.soundCues[0].label);
+  assert.equal(detail.soundCues[0].decision, 'pending');
+  assert.equal(original.soundCues[0].decision, 'matched');
+  assert.equal(posts.length, 3);
+});
+
+it('P1a 回执未知期间禁止改选或复制', async (t) => {
+  const { works, workId, plan, run, posts } = await setupTimedProduction(t, {
+    afterPost: () => ({ status: 200, body: {} }),
+  });
+  await run(plan.jobId);
+  await assert.rejects(works.configureEngine({ action: 'copy', workId, engine: 'ark' }), /待核账/);
+  await assert.rejects(
+    works.configureEngine({ action: 'change', workId, from: 'qwen', engine: 'ark', bindings: [] }),
+    /待核账/
+  );
+  assert.equal(posts.length, 1);
+});
+
+it('P3 千问新导演稿试制、返录与整集同段同输入；修改随段声音影响对应请求', async (t) => {
+  const { db, episodes, workId, episodeId, settings, posts } = await setupTimedProduction(t);
+  const { planVocalScope } = require('../../dist/modules/production/vocal-planner.js');
+  const detail = await episodes.get(workId, episodeId);
+  const scene = detail.scenes[0];
+  scene.direction = '深夜旧屋，风声靠近';
+  detail.context.performance = {
+    [scene.id]: {
+      chunkIndex: 0,
+      ending: '在问句后留出呼吸，风声退远',
+      voices: detail.work.characters.map((c) => ({ characterId: c.id, description: '说话轻而慢' })),
+      beats: detail.lines.map((line, i) => ({ sourceIds: [i + 1], lineIds: [line.id] })),
+    },
+  };
+  const plan = (opts) => planVocalScope(db, settings, detail, opts);
+  const episode = await plan({ scope: 'episode' });
+  assert.ok(episode.ok, episode.message);
+  for (const job of episode.plannedJobs) {
+    for (const forceRerecord of [false, true]) {
+      const trial = await plan({ scope: 'trial', segmentId: job.segmentId, forceRerecord });
+      assert.deepEqual(trial.plannedJobs, [job]);
+      assert.equal(trial.trial.compiledPreview, job.compiledInput.textPrompt);
+      assert.match(trial.trial.compiledPreview, /@voice1/);
+      assert.doesNotMatch(trial.trial.compiledPreview, /录制干声|speaker:|@音频/);
+    }
+  }
+  detail.segments[0].sceneSound = '第一句后风声立刻停下。';
+  const edited = await plan({ scope: 'episode' });
+  assert.notEqual(edited.plannedJobs[0].inputHash, episode.plannedJobs[0].inputHash);
+  assert.equal(edited.plannedJobs[1].inputHash, episode.plannedJobs[1].inputHash);
+  assert.equal(posts.length, 0);
 });

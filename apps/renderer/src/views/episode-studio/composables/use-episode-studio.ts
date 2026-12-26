@@ -1,12 +1,11 @@
 import { useAudioPlayer } from '@/composables';
-import { useAppStore, useAssetLibraryStore, useVoiceLibraryStore } from '@/stores';
+import { useAppStore, useVoiceLibraryStore } from '@/stores';
 import type { EpisodeLine, EpisodeSegment, EpisodeStudioDetail } from '@foleystage/shared';
 import type { UseEpisodeStudioReturn } from '@/types';
 import { useStudioDirector } from './use-studio-director';
 import { useStudioPrepare } from './use-studio-prepare';
 import { useStudioProduction } from './use-studio-production';
 import { useStudioScriptEdit } from './use-studio-script-edit';
-import { useStudioSoundCues } from './use-studio-sound-cues';
 
 /**
  * 单集导演台编排层：装配准备流程、剧本核对编辑、声音安排、AI 导演对话与试制/整集制作五大子 composable，
@@ -19,7 +18,6 @@ export const useEpisodeStudio = (
   const router = useRouter();
   const appStore = useAppStore();
   const voiceStore = useVoiceLibraryStore();
-  const assetStore = useAssetLibraryStore();
   const player = useAudioPlayer();
 
   const detail = initialDetail;
@@ -59,22 +57,6 @@ export const useEpisodeStudio = (
     onReload,
   });
 
-  const soundCues = useStudioSoundCues({
-    detail,
-    work,
-    episode,
-    lines,
-    lineIndexById: scriptEdit.lineIndexById,
-    scrollRef,
-    current,
-    quoted,
-    range,
-    isMutating,
-    undoTargetRev,
-    player,
-    locate: scriptEdit.locate,
-  });
-
   const director = useStudioDirector({
     detail,
     work,
@@ -97,7 +79,6 @@ export const useEpisodeStudio = (
     segments,
     lineIndexById: scriptEdit.lineIndexById,
     issues: scriptEdit.issues,
-    scheduledEffects: soundCues.scheduledEffects,
     dialog,
     isMutating,
     undoTargetRev,
@@ -105,8 +86,6 @@ export const useEpisodeStudio = (
     player,
     onReload,
     locate: scriptEdit.locate,
-    showCue: soundCues.showCue,
-    focusSound: soundCues.focusSound,
   });
 
   const prepare = useStudioPrepare({
@@ -133,7 +112,6 @@ export const useEpisodeStudio = (
   onMounted(() => {
     player.closePlayer();
     void voiceStore.ensureLoaded();
-    void assetStore.ensureLoaded();
 
     unsubscribeProgress = prepare.subscribePrepareProgress();
     unsubscribeDirectorProgress = director.subscribeDirectorProgress();
@@ -188,19 +166,9 @@ export const useEpisodeStudio = (
     mixAudioElapsedSec: production.mixAudioElapsedSec,
     mixAudioDurationSec: production.mixAudioDurationSec,
     segmentHeads: scriptEdit.segmentHeads,
-    soundSummary: soundCues.soundSummary,
-    pendingSounds: soundCues.pendingSounds,
-    pendingEffects: soundCues.pendingEffects,
-    scheduledEffects: soundCues.scheduledEffects,
-    focusedCueId: soundCues.focusedCueId,
-    focusSound: soundCues.focusSound,
-    setSoundChoice: soundCues.setSoundChoice,
-    cuePosition: soundCues.cuePosition,
     goToSounds: production.goToSounds,
     effectBatch: production.effectBatch,
     stopEffects: production.stopEffects,
-    cuesByLineIndex: soundCues.cuesByLineIndex,
-    cueEndIndex: soundCues.cueEndIndex,
     currentSceneIndex: scriptEdit.currentSceneIndex,
     currentSceneNotes: scriptEdit.currentSceneNotes,
     formattedScriptText: scriptEdit.formattedScriptText,
@@ -226,7 +194,6 @@ export const useEpisodeStudio = (
     proposalImpactLabel: director.proposalImpactLabel,
     proposalManualChanges: director.proposalManualChanges,
     canUndoDirector: director.canUndoDirector,
-    mixEditor: soundCues.mixEditor,
     sceneSegment: scriptEdit.sceneSegment,
     sceneSoundDraft: scriptEdit.sceneSoundDraft,
     trialState: production.trialState,
@@ -254,7 +221,6 @@ export const useEpisodeStudio = (
     confirmDelivery: scriptEdit.confirmDelivery,
     handleBindVoice: scriptEdit.handleBindVoice,
     handleCastUpdated: scriptEdit.handleCastUpdated,
-    handlePreviewCue: soundCues.handlePreviewCue,
     handleGeneratePrecheck: production.handleGeneratePrecheck,
     handleRefreshProducePlan: production.handleRefreshProducePlan,
     handleSkipPendingCuesInProduce: production.handleSkipPendingCuesInProduce,
@@ -277,10 +243,6 @@ export const useEpisodeStudio = (
     handleDiscardProposal: director.handleDiscardProposal,
     handleAcceptProposal: director.handleAcceptProposal,
     handleUndoDirector: director.handleUndoDirector,
-    openMixEditor: soundCues.openMixEditor,
-    closeMixEditor: soundCues.closeMixEditor,
-    handleSaveMixCue: soundCues.handleSaveMixCue,
-    handleRemoveMixCue: soundCues.handleRemoveMixCue,
     handleToggleSegmentBreak: scriptEdit.handleToggleSegmentBreak,
     openSceneSoundDialog: scriptEdit.openSceneSoundDialog,
     handleSaveSceneSound: scriptEdit.handleSaveSceneSound,

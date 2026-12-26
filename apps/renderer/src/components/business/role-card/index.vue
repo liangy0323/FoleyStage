@@ -49,7 +49,7 @@
         {{ hasBoundVoice ? '更换' : '选择音色' }}
       </button>
       <button
-        v-if="!hasBoundVoice"
+        v-if="!hasBoundVoice && props.engine !== 'ark'"
         type="button"
         class="role-card__voice"
         :disabled="props.busy"
@@ -67,12 +67,16 @@ import { toast, useAudioPlayer } from '@/composables';
 import { speechError } from '@/services/modules/desktop-voice';
 import { useVoiceLibraryStore } from '@/stores';
 import type { WorkCharacterSummary } from '@foleystage/shared';
+import type { VoiceActorOption } from '@/types';
 import { projectAvatar } from '@/utils';
 
 /**
  * 作品角色卡片入参
  */
 interface Props {
+  /** 角色只能使用本作品引擎下的音色。 */
+  engine?: import('@foleystage/shared').SpeechEngine;
+
   /**
    * 角色持久化摘要（含旁白与普通角色）
    */
@@ -131,7 +135,7 @@ const player = useAudioPlayer();
 const isPreviewLoading = ref(false);
 let previewSeq = 0;
 
-const hasBoundVoice = computed<boolean>(() => Boolean(props.role.voiceSource !== 'preset' && props.role.voiceId && props.role.voiceName));
+const hasBoundVoice = computed<boolean>(() => Boolean(props.role.voiceId && props.role.voiceName));
 const boundVoiceLabel = computed<string>(() => {
   if (!props.role.voiceId) return '';
   return voiceStore.getVoiceById(props.role.voiceId)?.label ?? props.role.voiceName ?? '';
@@ -162,7 +166,19 @@ const handlePreview = async (): Promise<void> => {
     if (!voiceStore.ready || !voiceStore.getVoiceById(voiceId)) {
       await voiceStore.loadCatalog();
     }
-    const voice = voiceStore.getVoiceById(voiceId);
+    const voice: VoiceActorOption | undefined =
+      voiceStore.getVoiceById(voiceId) ??
+      (props.engine !== 'ark' && props.role.voiceSource === 'preset'
+        ? {
+            id: voiceId,
+            source: 'preset',
+            label: boundVoiceLabel.value,
+            provider: '百炼千问',
+            style: '历史绑定 · 仅试听',
+            previewOnly: true,
+            gender: props.role.gender ?? 'neutral',
+          }
+        : undefined);
     if (!voice) {
       toast.info('音色已不可用，请重新选择');
       return;
@@ -183,7 +199,7 @@ const handlePreview = async (): Promise<void> => {
       title: voice.label,
       subtitle: meta?.previewText || voice.style,
       badge: '角色试听',
-      coverUrl: meta?.coverUrl || projectAvatar(voice.id),
+      coverUrl: voice.avatarUrl || meta?.coverUrl || projectAvatar(voice.id),
       duration: meta?.previewDurationSec ?? 0,
       audioUrl,
       releaseOnClose: voiceUrlOwned,

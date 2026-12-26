@@ -13,7 +13,9 @@ export const readWorkCharactersContext = (db: DatabaseSync, workId: string): Cha
     aliasesByChar.set(cid, list);
   }
   return db
-    .prepare('SELECT id, name, role_type, story_profile, voice_id FROM characters WHERE work_id = ? ORDER BY rowid ASC')
+    .prepare(
+      'SELECT id, name, role_type, story_profile, voice_id,gender,age_band FROM characters WHERE work_id = ? ORDER BY rowid ASC'
+    )
     .all(workId)
     .map((row) => {
       const id = String(row.id);
@@ -21,6 +23,8 @@ export const readWorkCharactersContext = (db: DatabaseSync, workId: string): Cha
         id,
         name: String(row.name),
         roleType: String(row.role_type),
+        gender: row.gender ? String(row.gender) : undefined,
+        ageBand: row.age_band ? String(row.age_band) : undefined,
         storyProfile: String(row.story_profile ?? ''),
         aliases: aliasesByChar.get(id) ?? [],
         voiceId: row.voice_id === null ? null : String(row.voice_id),

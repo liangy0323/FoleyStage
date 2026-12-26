@@ -27,7 +27,8 @@
       <div class="export-dialog__summary">
         <strong>{{ props.workTitle }} · 第 {{ props.episodeIndex }} 集 {{ props.episodeTitle }}</strong>
         <p class="u-tabular">
-          当前导出混音版本 {{ props.mixRev }} · 总时长 {{ formatAudioDuration(Math.max(1, Math.round(props.durationMs / 1000))) }} · 纯本地渲染交付，不新增语音请求
+          当前导出混音版本 {{ props.mixRev }} · 总时长
+          {{ formatAudioDuration(Math.max(1, Math.round(props.durationMs / 1000))) }} · 纯本地渲染交付，不新增语音请求
         </p>
       </div>
 
@@ -155,6 +156,7 @@ interface Props {
   episodeTitle: string;
   mixRev: number;
   durationMs: number;
+  sceneAudio: boolean;
   history: EpisodeExportSummary[];
 }
 
@@ -169,8 +171,8 @@ const emits = defineEmits<Emits>();
 
 const settingsStore = useSettingsStore();
 
-const format = ref<EpisodeExportFormat>(settingsStore.snapshot.exportFormat);
-const loudness = ref<EpisodeLoudnessLufs>(settingsStore.snapshot.loudnessTarget);
+const format = ref<EpisodeExportFormat>(props.sceneAudio ? 'wav' : settingsStore.snapshot.exportFormat);
+const loudness = ref<EpisodeLoudnessLufs>(props.sceneAudio ? null : settingsStore.snapshot.loudnessTarget);
 const withLrc = ref<boolean>(settingsStore.snapshot.withLrc);
 const baseName = ref<string>(`${props.workTitle}-第${props.episodeIndex}集-${props.episodeTitle}`);
 const defaultDir = (): string => {
@@ -219,7 +221,7 @@ const formatOptions: readonly SegmentedOption<EpisodeExportFormat>[] = [
   { label: 'WAV', value: 'wav' },
   { label: 'MP3 320', value: 'mp3_320' },
   { label: 'FLAC', value: 'flac' },
-  { label: '分轨包', value: 'stems' },
+  ...(props.sceneAudio ? [] : [{ label: '分轨包', value: 'stems' as const }]),
 ];
 
 const loudnessOptions: readonly SegmentedOption<'-16' | '-14' | 'raw'>[] = [

@@ -3,7 +3,6 @@ import { mkdir, readFile, realpath, stat, writeFile, link, unlink } from 'node:f
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { sha, SpeechError } from '@/infrastructure/audio';
-import { builtinRoot } from './builtin-catalog';
 
 const within = (root: string, file: string): string => {
   const relative = path.relative(root, file);
@@ -56,10 +55,9 @@ export const readMedia = async (
   const entry = db.prepare('SELECT relative_path,sha256 FROM assets WHERE id=? AND kind=?').get(id, kind);
   if (!entry) throw new SpeechError('未找到本地音频。');
   const relative = String(entry.relative_path);
-  const file =
-    id.startsWith('builtin:') && relative.startsWith('builtin/')
-      ? await locate(builtinRoot, relative.slice('builtin/'.length))
-      : await locate(assetRootOf(db, id, root), relative);
+  if (id.startsWith('builtin:') && relative.startsWith('builtin/'))
+    throw new SpeechError('旧版内置轨未随新版分发。请回听或导出旧母带，原录音仍保留。');
+  const file = await locate(assetRootOf(db, id, root), relative);
   const info = await stat(file);
   if (!info.isFile() || info.size > mediaLimit(kind, relative)) throw new SpeechError('音频文件不可用。');
   const data = await readFile(file);

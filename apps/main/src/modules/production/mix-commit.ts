@@ -4,7 +4,8 @@ import { formatLocalDateKey, transaction } from '@/infrastructure/database';
 import { readAudio, storeAudio } from '@/infrastructure/storage';
 import { rootOf, WorkError } from '@/modules/works/shared';
 import type { DecodedStereoPcm, MixPlanDocument } from '@/types';
-import { buildMixPlan, decodeAudioToStereo48k, MIX_RENDERER_VERSION, renderMixPlanToAudio } from './mixer';
+import { waveInfo } from '@/infrastructure/audio';
+import { buildMixPlan, decodeAudioToStereo48k, allocateStereoWav, renderMixPlanToAudio } from './mixer';
 import { hashJson } from './schemas';
 
 /**
@@ -19,9 +20,6 @@ export const renderAudio = async (
   plan: MixPlanDocument;
   rendered: {
     masterWav: Buffer;
-    speechTrack: Float32Array;
-    sfxTrack: Float32Array;
-    bgmTrack: Float32Array;
   };
 }> => {
   const workId = detail.work.id;
@@ -93,6 +91,29 @@ export const renderAudio = async (
     cueAssetDurations,
   });
 
+  // 同场景生成已包含声场与停顿。直接复制 PCM 帧，不做浮点往返或逐段毫秒取整。
+  if (detail.context?.performance && !plan.cues.length) {
+    const chunks: Buffer[] = [];
+    let frames = 0;
+    for (const sp of plan.speech) {
+      const raw = await readAudio(db, root, sp.assetId);
+      const { rate, bits, channels, dataStart, size } = waveInfo(raw);
+      if (rate !== 48000 || bits !== 16 || channels !== 2)
+        throw new WorkError('场景录音需要 48 kHz 双声道 16 位 WAV，请核对源文件。');
+      chunks.push(raw.subarray(dataStart, dataStart + size));
+      sp.startFrame = frames;
+      sp.startMs = Math.round(frames / 48);
+      frames += size / 4;
+      sp.endFrame = frames;
+      sp.endMs = Math.round(frames / 48);
+    }
+    plan.rendererVersion = 'scene-pcm-v1';
+    plan.durationMs = Math.round(frames / 48);
+    const masterWav = allocateStereoWav(frames * 4);
+    let offset = 44;
+    for (const chunk of chunks) offset += chunk.copy(masterWav, offset);
+    return { nextMixRev, plan, rendered: { masterWav } };
+  }
   const rendered = await renderMixPlanToAudio(plan, loadDecoded);
   return { nextMixRev, plan, rendered };
 };
@@ -146,7 +167,7 @@ export const renderAndCommitMix = async (
       renderHash,
       masterAssetId,
       plan.durationMs,
-      MIX_RENDERER_VERSION,
+      plan.rendererVersion,
       ts
     );
 

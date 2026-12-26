@@ -153,15 +153,6 @@ export interface UseEpisodeStudioReturn {
   mixAudioElapsedSec: Ref<number>;
   mixAudioDurationSec: ComputedRef<number>;
   segmentHeads: ComputedRef<Map<number, SegmentHeadView>>;
-  soundSummary: ComputedRef<{ effects: number; segments: number }>;
-  cuesByLineIndex: ComputedRef<Map<number, EpisodeSoundCue[]>>;
-  pendingSounds: ComputedRef<EpisodeSoundCue[]>;
-  pendingEffects: ComputedRef<EpisodeSoundCue[]>;
-  scheduledEffects: ComputedRef<EpisodeSoundCue[]>;
-  focusedCueId: Ref<string>;
-  cuePosition: ComputedRef<number>;
-  focusSound: (step: number) => void;
-  setSoundChoice: (cues: EpisodeSoundCue[], remove?: boolean) => Promise<void>;
   goToSounds: () => Promise<void>;
   effectBatch: Ref<{
     count: number;
@@ -172,7 +163,6 @@ export interface UseEpisodeStudioReturn {
     task: string;
   }>;
   stopEffects: () => void;
-  cueEndIndex: (cue: EpisodeSoundCue) => number;
   currentSceneIndex: ComputedRef<number>;
   currentSceneNotes: ComputedRef<string[]>;
   formattedScriptText: ComputedRef<string>;
@@ -198,7 +188,6 @@ export interface UseEpisodeStudioReturn {
   proposalImpactLabel: ComputedRef<string>;
   proposalManualChanges: ComputedRef<DirectorLineChange[]>;
   canUndoDirector: ComputedRef<boolean>;
-  mixEditor: Ref<StudioMixEditorState | null>;
   sceneSegment: Ref<SegmentHeadView | null>;
   sceneSoundDraft: Ref<string>;
   trialState: Ref<StudioTrialState | null>;
@@ -226,7 +215,6 @@ export interface UseEpisodeStudioReturn {
   confirmDelivery: (direction: string) => Promise<void>;
   handleBindVoice: (characterId: string, voice: VoiceActorOption) => Promise<void>;
   handleCastUpdated: () => Promise<void>;
-  handlePreviewCue: (cue: EpisodeSoundCue) => Promise<void>;
   handleGeneratePrecheck: () => Promise<void>;
   handleRefreshProducePlan: () => Promise<void>;
   handleSkipPendingCuesInProduce: () => Promise<void>;
@@ -237,7 +225,10 @@ export interface UseEpisodeStudioReturn {
   handleDismissResumableJob: () => void;
   handleToggleMixPlay: () => Promise<void>;
   handleSeekMix: (seconds: number) => void;
-  handleRecovery: (action: 'restore' | 'download' | 'acknowledge', requestId?: string) => Promise<void>;
+  handleRecovery: (
+    action: 'adopt' | 'discard' | 'restore' | 'download' | 'acknowledge',
+    requestId?: string
+  ) => Promise<void>;
   handleSelectMixVersion: (mixRev: number) => void;
   handleExportCompleted: (detail: EpisodeStudioDetail) => Promise<void>;
   handleStopPrepare: () => Promise<void>;
@@ -249,10 +240,6 @@ export interface UseEpisodeStudioReturn {
   handleDiscardProposal: () => void;
   handleAcceptProposal: () => Promise<void>;
   handleUndoDirector: () => Promise<void>;
-  openMixEditor: (kind: 'sfx' | 'bgm', startIndex?: number, cue?: EpisodeSoundCue) => void;
-  closeMixEditor: () => void;
-  handleSaveMixCue: (payload: MixDialogSavePayload) => Promise<void>;
-  handleRemoveMixCue: () => Promise<void>;
   handleToggleSegmentBreak: (fitLimits?: boolean) => Promise<void>;
   openSceneSoundDialog: (seg: SegmentHeadView) => void;
   handleSaveSceneSound: () => Promise<void>;

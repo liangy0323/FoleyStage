@@ -142,8 +142,8 @@ if (!process.versions.electron) {
           ).run(voiceId, label, PLUS, sex, sampleAssetId);
         }
         const worksService = createWorksService(db);
-        await worksService.create({ title: '停摆的钟', author: '幕声', synopsis: '旧宅雨夜钟声骤响' });
-        await worksService.create({ title: '夜雨茶馆', author: '林青', synopsis: '江南雨夜茶馆旧账' });
+        await worksService.create({ speechEngine: 'qwen', title: '停摆的钟', author: '幕声', synopsis: '旧宅雨夜钟声骤响' });
+        await worksService.create({ speechEngine: 'qwen', title: '夜雨茶馆', author: '林青', synopsis: '江南雨夜茶馆旧账' });
       }
 
       let win;
@@ -395,7 +395,7 @@ if (!process.versions.electron) {
           // 周远：打开音色选择器 -> 使用个人音色 -> 双击「沉稳男声」完成绑定并卡片直听
           const zhouCard = () => find('.role-card', '周远');
           zhouCard().querySelector('button[aria-label="周远选择音色"]').click();
-          await wait(() => find('.voice-picker__tab', '我的音色'), '打开周远音色选择器');
+          await wait(() => find('.voice-picker__tab', '音色设计'), '打开周远音色选择器');
           assertOk(!find('.voice-picker__tab', '内置声音'), '选角不应展示内置声音');
           await wait(() => find('.voice-item', '沉稳男声'), '个人音色列表展示沉稳男声');
           find('.voice-item', '沉稳男声')

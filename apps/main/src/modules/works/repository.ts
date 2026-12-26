@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkDefaultMode, WorkDetail, WorkEpisodeSummary, WorkSummary } from '@foleystage/shared';
 import { ensureWorkBookMdCopy } from '@/modules/books/archive';
 import { listWorkCharacters } from '@/modules/characters';
-import { readImageDataUrl, rootOf, workIdSchema } from './shared';
+import { CURRENT_MIX_REVISION, readImageDataUrl, rootOf, workIdSchema } from './shared';
 
 const formatDurationText = (durationMs: number): string => {
   if (!durationMs || durationMs <= 0) return '';
@@ -22,7 +22,7 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string): WorkEpisodeSummary[
          e.mix_rev,
          e.last_edited_at,
          m.duration_ms,
-         m.script_rev AS mix_script_rev,
+         ${CURRENT_MIX_REVISION} AS mix_script_rev,
          (SELECT s.end_offset - s.start_offset FROM sources s
           WHERE s.work_id = e.work_id AND s.episode_id = e.id
           ORDER BY s.rev DESC LIMIT 1) AS char_count,
@@ -80,6 +80,8 @@ const toWorkSummary = async (db: DatabaseSync, root: string, row: Record<string,
     author: String(row.author ?? ''),
     synopsis: String(row.synopsis ?? ''),
     origin: 'imported',
+    speechEngine: row.speech_engine as WorkSummary['speechEngine'],
+    speechEngineLocked: Boolean(row.speech_engine_locked),
     defaultMode: String(row.default_mode) as WorkDefaultMode,
     coverUrl,
     hasCustomCover: coverAssetId !== null,
@@ -108,6 +110,8 @@ export const listWorks = async (db: DatabaseSync): Promise<WorkSummary[]> => {
          w.synopsis,
          w.origin,
          w.default_mode,
+         w.speech_engine,
+         w.speech_engine_locked,
          w.cover_asset_id,
          w.created_at,
          w.updated_at,
@@ -141,6 +145,8 @@ export const getWorkDetail = async (db: DatabaseSync, rawId: string): Promise<Wo
          w.synopsis,
          w.origin,
          w.default_mode,
+         w.speech_engine,
+         w.speech_engine_locked,
          w.cover_asset_id,
          w.outline_md,
          w.created_at,

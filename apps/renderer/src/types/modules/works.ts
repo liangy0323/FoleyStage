@@ -2,11 +2,36 @@ import type { ComputedRef, Ref } from 'vue';
 import type { RouteLocationRaw } from 'vue-router';
 import type {
   BookPlanPart,
+  ChatModelSettings,
   DraftCastCharacter,
   WorkCharacterRoleType,
+  SpeechEngine,
+  StoryProfile,
   WorkDefaultMode,
   WorkDetail,
 } from '@foleystage/shared';
+
+/** 创建页保留可编辑的结构，切换到选角再返回时不必反向解析档案。 */
+export interface StoryDraft {
+  profile: StoryProfile;
+  reference: string;
+  review: string;
+}
+
+/** 作品创建页的故事档案填写状态与操作。 */
+export interface StoryPrefillController {
+  model: ComputedRef<ChatModelSettings | null>;
+  running: Ref<number>;
+  stopped: Ref<boolean>;
+  error: Ref<string>;
+  locked: ComputedRef<boolean>;
+  previous: Ref<StoryDraft | undefined>;
+  content: ComputedRef<string>;
+  total: ComputedRef<number>;
+  handleImport: (event: Event) => Promise<void>;
+  handleOrganize: () => Promise<void>;
+  handleRestore: () => void;
+}
 
 /**
  * 角色管理新增与编辑弹窗的表单草稿模型
@@ -205,7 +230,9 @@ export interface WorkCreateController {
   /**
    * 联网查书已确认采用的首版故事档案 Markdown（改书名自动清空）
    */
-  adoptedOutlineMd: Ref<string>;
+  storyDraft: Ref<StoryDraft>;
+  adoptedOutlineMd: ComputedRef<string>;
+  storyConfirmed: Ref<boolean>;
 
   /**
    * 入口名称（'整本导入' | '单集制作' | ''）
@@ -247,10 +274,8 @@ export interface WorkCreateController {
    */
   mode: Ref<WorkDefaultMode>;
 
-  /**
-   * 当前单集是否试用按原句编号生成导演稿
-   */
-  compactPlan: Ref<boolean>;
+  /** 全剧共用，创建时不默认选择。 */
+  speechEngine: Ref<SpeechEngine | null>;
 
   /**
    * 是否按整本原稿进入分集确认（false 表示作为一集）

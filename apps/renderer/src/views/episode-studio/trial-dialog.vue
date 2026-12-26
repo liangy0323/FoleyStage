@@ -13,7 +13,7 @@
     <div class="trial-dialog">
       <div v-if="props.state.loading" class="trial-dialog__loading" role="status">
         <base-loading :size="18" />
-        <span>正在核对本段参考音频、授权与编译范围… <task-time /></span>
+        <span>正在核对本段选声、授权与编译范围… <task-time /></span>
       </div>
 
       <template v-else-if="props.state.plan && !props.state.plan.ok">
@@ -22,7 +22,7 @@
           <ul>
             <li v-for="(item, idx) in props.state.plan.issues" :key="idx">{{ item }}</li>
           </ul>
-          <small>本次检查未提交新的合成请求。已有请求的费用请以百炼账单为准。</small>
+          <small>本次检查未提交新的合成请求。已有请求以对应平台账单为准。</small>
         </div>
         <slot />
       </template>
@@ -39,13 +39,14 @@
             句（{{ props.state.plan.lineCount === 1 ? '独录 1 句' : `${props.state.plan.lineCount} 句连录` }}）
           </strong>
           <p v-if="props.state.plan.sceneSound">随段场景声音：{{ props.state.plan.sceneSound }}</p>
-          <p v-else>随段声场：纯净干声（不含环境音、拟音与配乐）</p>
+          <p v-else>随段声音以本段导演指导为准</p>
           <p class="u-tabular">
-            合成引擎：{{ props.state.plan.model }} · 百炼业务空间 {{ props.state.plan.workspaceId }}
+            {{ props.state.plan.engine === 'ark' ? '火山方舟' : '千问 Next' }} · {{ props.state.plan.model }}
+            <template v-if="props.state.plan.workspaceId"> · 百炼业务空间 {{ props.state.plan.workspaceId }}</template>
           </p>
         </div>
 
-        <div class="trial-dialog__refs">
+        <div v-if="props.state.plan.references.length" class="trial-dialog__refs">
           <header>将上传的参考干声（共 {{ props.state.plan.references.length }} 条）</header>
           <ul>
             <li v-for="refItem in props.state.plan.references" :key="refItem.slot">
@@ -60,14 +61,26 @@
         </div>
 
         <div class="trial-dialog__cost">
-          <p v-if="props.state.plan.reused">本段已有试制录音，可复用人声，无需再次录制。</p>
+          <p v-if="props.state.plan.reused">本段已有可复用录音，无需再次录制。</p>
           <template v-else>
             <p v-if="props.state.segment.recording">
-              重新试制会生成一版新表演，成功后替换本段录音。取消或失败会保留原录音。
+              重新试制会生成一版新表演。场景试制需回听后点击「采用」才会替换原录音，取消或失败保留原录音。
             </p>
             <p>
-              计费披露：本次仅向阿里云百炼发起 <strong>1 次</strong>单段试制请求（不录制其他段）。千问 Next
-              实际金额以百炼平台实时账单为准，本地不虚构估价。
+              本次新录 <strong>1 段</strong>，每段一次请求。
+              <template v-if="props.state.plan.engine === 'ark'"
+                >火山按返回时长计费，¥{{ VOICE_RATES.arkYuanPerMinute }} / 分钟。{{
+                  props.state.plan.estimatedMicros === null
+                    ? '暂无法估价'
+                    : '预计 ¥' + (props.state.plan.estimatedMicros / 1000000).toFixed(2)
+                }}。仅发送剧本与音色编号。</template
+              >
+              <template v-else
+                >千问每百万 Token 输入 ¥{{ VOICE_RATES.nextInputYuanPerMillion }}、输出 ¥{{
+                  VOICE_RATES.nextOutputYuanPerMillion
+                }}。本次暂无法估算，实际用量待回执确认。</template
+              >
+              复用免费，最终费用以平台账单为准。
             </p>
             <small class="u-tabular">
               报价有效至 {{ formatExpiry(props.state.plan.expiresAtMs) }}；取消不会发起任何云端请求。
@@ -92,19 +105,28 @@
           >
           <label v-if="!props.state.plan.reused">
             <input v-model="consentToUpload" type="checkbox" :disabled="props.state.submitting" />
-            <span>我已获得参考干声的使用与上传授权</span>
+            <span>{{
+              props.state.plan.engine === 'ark'
+                ? '我同意向火山发送本次剧本和内置音色编号'
+                : '我已获得参考干声的使用与上传授权'
+            }}</span>
           </label>
           <label v-if="!props.state.plan.reused || effects.requests">
             <input v-model="approveCost" type="checkbox" :disabled="props.state.submitting" />
-            <span>确认按量付费 · 人声 {{ props.state.plan.reused ? 0 : 1 }} 次 · 音效 {{ effects.requests }} 次</span>
+            <span
+              >确认按量付费 · 人声 {{ props.state.plan.reused ? 0 : 1 }} 次<template v-if="effects.requests">
+                · 音效 {{ effects.requests }} 次</template
+              ></span
+            >
           </label>
           <small v-if="effects.message" role="status"
-            >{{ effects.message }} <task-time :key="effects.task" v-if="effects.task" :task-id="effects.task" fallback="正在处理音效"
+            >{{ effects.message }}
+            <task-time :key="effects.task" v-if="effects.task" :task-id="effects.task" fallback="正在处理音效"
           /></small>
           <small v-else-if="isExpired">报价已过期，请重新获取报价</small>
 
           <small v-else-if="!canSubmit && !props.state.submitting && (!props.state.plan.reused || effects.requests)">{{
-            !props.state.plan.reused && !consentToUpload ? '请确认参考干声授权' : '请确认本次付费范围'
+            !props.state.plan.reused && !consentToUpload ? '请确认剧本与选声授权' : '请确认本次付费范围'
           }}</small>
         </div>
         <div class="confirm-actions">
@@ -172,6 +194,7 @@
 </template>
 
 <script setup lang="ts">
+import { VOICE_RATES } from '@foleystage/shared';
 import TaskTime from '@/components/business/task-time.vue';
 import type { StudioTrialState } from '@/types';
 

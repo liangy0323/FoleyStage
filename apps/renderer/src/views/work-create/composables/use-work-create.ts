@@ -1,8 +1,9 @@
 import { toast, useCoverImage } from '@/composables';
 import { extractWorkErrorMessage, getWorksService } from '@/services';
 import { useWorkbenchStore } from '@/stores';
-import type { BookPlanPart, DraftCastCharacter, WorkDefaultMode, WorkDetail } from '@foleystage/shared';
-import type { ParsedManuscript, WorkCreateController, WorkCreateEntry } from '@/types';
+import { formatStoryProfile } from '@foleystage/shared';
+import type { BookPlanPart, DraftCastCharacter, SpeechEngine, WorkDefaultMode, WorkDetail } from '@foleystage/shared';
+import type { ParsedManuscript, StoryDraft, WorkCreateController, WorkCreateEntry } from '@/types';
 import {
   COVER_PRESETS,
   detectWorkDefaultMode,
@@ -36,7 +37,19 @@ export const useWorkCreate = (): WorkCreateController => {
   const reviewingCast = ref(false);
   const reviewingBook = ref(false);
   const bookParts = ref<BookPlanPart[]>([]);
-  const adoptedOutlineMd = ref('');
+  const storyDraft = ref<StoryDraft>({
+    profile: { summary: '', tone: '', people: [], notes: '' },
+    reference: '',
+    review: '',
+  });
+  const adoptedOutlineMd = computed(() => {
+    if (existingWork.value) return '';
+    return (
+      formatStoryProfile(storyDraft.value.profile, storyDraft.value.reference) ||
+      '故事背景与人物关系暂未设定，按当前原稿核对，不推断未知信息。'
+    );
+  });
+  const storyConfirmed = ref(false);
   const adoptedForTitle = ref('');
 
   const dramaId = computed<string>(() => (typeof route.params.dramaId === 'string' ? route.params.dramaId.trim() : ''));
@@ -54,9 +67,8 @@ export const useWorkCreate = (): WorkCreateController => {
   const raw = ref('');
   const fileName = ref('');
   const suggestedTitle = ref('');
+  const speechEngine = ref<SpeechEngine | null>(null);
   const mode = ref<WorkDefaultMode>('adapt');
-  const compactPlan = ref(false);
-  const planQuery = computed(() => (compactPlan.value && mode.value !== 'script' ? { plan: 'compact' } : {}));
   const split = ref(false);
   const editingSplit = ref(false);
   const editingMode = ref(false);
@@ -73,9 +85,18 @@ export const useWorkCreate = (): WorkCreateController => {
   const parsed = computed<ParsedManuscript>(() => readManuscript(raw.value));
   const single = computed<boolean>(() => (existingWork.value ? hasText.value : hasText.value && !split.value));
 
+  watch(
+    [raw, title, author, adoptedOutlineMd, synopsis, dramaId],
+    () => {
+      storyConfirmed.value = false;
+    },
+    { flush: 'sync' }
+  );
   const canCreateEmpty = computed<boolean>(
     () =>
       !existingWork.value &&
+      storyConfirmed.value &&
+      !!speechEngine.value &&
       !hasText.value &&
       !isReadingFile.value &&
       !isSubmitting.value &&
@@ -87,12 +108,14 @@ export const useWorkCreate = (): WorkCreateController => {
     if (isReadingFile.value || isSubmitting.value || isCoverLoading.value || isLoadingWork.value) return false;
     if (!hasText.value) return false;
     if (existingWork.value) return true;
-    return single.value && title.value.trim().length > 0;
+    return storyConfirmed.value && !!speechEngine.value && single.value && title.value.trim().length > 0;
   });
 
   const canOpenBookReview = computed<boolean>(
     () =>
       !existingWork.value &&
+      storyConfirmed.value &&
+      !!speechEngine.value &&
       hasText.value &&
       split.value &&
       !isReadingFile.value &&
@@ -111,6 +134,7 @@ export const useWorkCreate = (): WorkCreateController => {
     dramaId,
     async (id) => {
       const seq = ++workLoadSeq;
+      speechEngine.value = null;
       reviewingCast.value = false;
       reviewingBook.value = false;
       bookParts.value = [];
@@ -141,17 +165,19 @@ export const useWorkCreate = (): WorkCreateController => {
   );
 
   let autoSummary = '';
+  let autoReference = '';
   const identity = () => JSON.stringify([title.value.trim(), author.value.trim()]);
   watch(identity, (key) => {
     if (adoptedForTitle.value && key !== adoptedForTitle.value) {
       if (synopsis.value === autoSummary) synopsis.value = '';
       autoSummary = '';
-      adoptedOutlineMd.value = '';
+      if (storyDraft.value.reference === autoReference) storyDraft.value.reference = '';
+      autoReference = '';
       adoptedForTitle.value = '';
     }
   });
 
-  watch([title, episodeTitle, author, synopsis, cover, mode, raw, adoptedOutlineMd], () => {
+  watch([title, episodeTitle, author, synopsis, cover, mode, speechEngine, raw, adoptedOutlineMd], () => {
     pendingOperationId = '';
     if (errorMessage.value) errorMessage.value = '';
   });
@@ -248,7 +274,11 @@ export const useWorkCreate = (): WorkCreateController => {
       autoSummary = summary.trim();
       synopsis.value = summary.trim();
     }
-    adoptedOutlineMd.value = outlineMd.trim() || summary.trim();
+    const previous = storyDraft.value.reference;
+    const source = outlineMd.trim() || summary.trim();
+    storyDraft.value.reference = previous === autoReference ? source : [previous, source].filter(Boolean).join('\n\n');
+    autoReference = source;
+    storyConfirmed.value = false;
     adoptedForTitle.value = identity();
   };
 
@@ -270,7 +300,7 @@ export const useWorkCreate = (): WorkCreateController => {
   };
 
   const handleCreateEmpty = async (): Promise<void> => {
-    if (!canCreateEmpty.value) return;
+    if (!canCreateEmpty.value || !speechEngine.value) return;
     const trimmedTitle = title.value.trim();
     if (!trimmedTitle) {
       errorMessage.value = '请填写作品名称。';
@@ -289,6 +319,7 @@ export const useWorkCreate = (): WorkCreateController => {
         title: trimmedTitle,
         author: author.value.trim(),
         synopsis: synopsis.value.trim(),
+        speechEngine: speechEngine.value,
         defaultMode: mode.value,
         cover: coverBytes,
         ...(adoptedOutlineMd.value ? { outlineMd: adoptedOutlineMd.value } : {}),
@@ -318,8 +349,12 @@ export const useWorkCreate = (): WorkCreateController => {
     reviewingBook.value = true;
   };
 
-  const handleImportBook = async (action: 'skip' | 'first' | 'confirm', cast?: DraftCastCharacter[], opening?: string): Promise<void> => {
-    if (isSubmitting.value || !hasText.value) return;
+  const handleImportBook = async (
+    action: 'skip' | 'first' | 'confirm',
+    cast?: DraftCastCharacter[],
+    opening?: string
+  ): Promise<void> => {
+    if (!storyConfirmed.value || isSubmitting.value || !hasText.value || !speechEngine.value) return;
     const trimmedWorkTitle = title.value.trim();
     if (!trimmedWorkTitle) {
       errorMessage.value = '请填写作品名称。';
@@ -340,6 +375,7 @@ export const useWorkCreate = (): WorkCreateController => {
           title: trimmedWorkTitle,
           author: author.value.trim(),
           synopsis: synopsis.value.trim(),
+          speechEngine: speechEngine.value,
           defaultMode: mode.value,
           cover: coverBytes,
           outlineMd: adoptedOutlineMd.value || opening || undefined,
@@ -409,12 +445,12 @@ export const useWorkCreate = (): WorkCreateController => {
         reviewingCast.value = false;
         await router.replace({
           name: 'episode',
-          query: planQuery.value,
           params: { dramaId: created.workId, episodeId: created.episodeId },
         });
         return;
       }
 
+      if (!speechEngine.value || !storyConfirmed.value) return;
       const trimmedWorkTitle = title.value.trim();
       if (!trimmedWorkTitle) {
         errorMessage.value = '请填写作品名称。';
@@ -433,6 +469,7 @@ export const useWorkCreate = (): WorkCreateController => {
           title: trimmedWorkTitle,
           author: author.value.trim(),
           synopsis: synopsis.value.trim(),
+          speechEngine: speechEngine.value,
           defaultMode: mode.value,
           cover: coverBytes,
           ...(adoptedOutlineMd.value ? { outlineMd: adoptedOutlineMd.value } : {}),
@@ -450,7 +487,6 @@ export const useWorkCreate = (): WorkCreateController => {
       cover.value = '';
       await router.replace({
         name: 'episode',
-        query: planQuery.value,
         params: { dramaId: created.workId, episodeId: created.episodeId },
       });
     } catch (error) {
@@ -475,6 +511,8 @@ export const useWorkCreate = (): WorkCreateController => {
     reviewingBook,
     bookParts,
     adoptedOutlineMd,
+    storyDraft,
+    storyConfirmed,
     entry,
     title,
     episodeTitle,
@@ -483,7 +521,7 @@ export const useWorkCreate = (): WorkCreateController => {
     raw,
     fileName,
     mode,
-    compactPlan,
+    speechEngine,
     split,
     parsed,
     hasText,

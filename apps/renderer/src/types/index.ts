@@ -1,4 +1,3 @@
-export * from './modules/assets';
 export * from './modules/audio-recorder';
 export * from './modules/episodes';
 export * from './modules/render';

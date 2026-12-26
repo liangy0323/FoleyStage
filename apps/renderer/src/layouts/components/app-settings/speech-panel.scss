@@ -62,6 +62,27 @@
     gap: 8px;
   }
 
+  &__guide {
+    font-size: var(--font-size-md);
+    line-height: 1.75;
+    color: var(--text-secondary);
+
+    summary {
+      cursor: pointer;
+      width: fit-content;
+    }
+
+    a,
+    summary:hover {
+      color: var(--color-primary);
+    }
+
+    ol {
+      padding-left: 20px;
+      margin: 10px 0 0;
+    }
+  }
+
   &__state,
   &__hint {
     color: var(--text-secondary);

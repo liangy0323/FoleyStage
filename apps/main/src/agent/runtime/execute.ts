@@ -17,7 +17,8 @@ export const executeTask = async (
   read: (input: ReadInput, signal: AbortSignal) => Promise<string>
 ): Promise<void> => {
   const signal = AbortSignal.any([userSignal, AbortSignal.timeout(task.budget.timeout)]);
-  const provider = openProvider(task.connection);
+  const performance = task.kind === 'prepare' && task.planFormat === 'performance';
+  const provider = openProvider(task.connection, performance);
   const resolvedPrompt = resolvePromptForTask(task.kind, { planFormat: task.planFormat });
   const system = resolvedPrompt.systemPrompt;
   const messages: ModelMessage[] = [{ role: 'user', content: task.context }];
@@ -54,7 +55,7 @@ export const executeTask = async (
       summarizing = summary;
       if (summary && (!tools || !evidence)) return emit({ type: 'error', code: 'BUDGET' });
       const estimate = Buffer.byteLength(JSON.stringify(messages)) + 1024;
-      const maxCap = maxOutputTokensForKind(task.kind);
+      const maxCap = maxOutputTokensForKind(task.kind, task.planFormat);
       const cap = Math.min(maxCap, remaining - estimate);
       if (cap < 256) return emit({ type: 'error', code: 'BUDGET' });
       const answerLimit = maxAnswerLengthForKind(task.kind);

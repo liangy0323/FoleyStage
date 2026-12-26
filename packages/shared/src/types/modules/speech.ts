@@ -93,7 +93,7 @@ export interface SpeechAPI {
   history: () => Promise<SpeechJob[]>;
   recover: (jobId: string) => Promise<SpeechJob>;
   sample: (target: { voiceId: string } | { jobId: string }) => Promise<Uint8Array>;
-  downloadSfx: (target: { jobId: string; name?: string }) => Promise<boolean>;
+
   save: (candidate: SpeechSave) => Promise<string>;
   cleanupCandidates: (jobIds: readonly string[]) => Promise<SpeechCandidateCleanupResult>;
 }

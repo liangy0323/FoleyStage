@@ -17,3 +17,14 @@ export interface SpeechConnection extends ServiceProxy {
   apiKey: string;
   proxyUrl: string | null;
 }
+
+/** 主进程内部使用的北京配音连接。方舟密钥每次替换后重新划分本地授权范围。 */
+export type RecordingConnection =
+  | (SpeechConnection & { engine: 'qwen'; service: 'bailian'; accountScope: string })
+  | (ServiceProxy & {
+      engine: 'ark';
+      service: 'volcengine-ark';
+      accountScope: string;
+      apiKey: string;
+      proxyUrl: string | null;
+    });

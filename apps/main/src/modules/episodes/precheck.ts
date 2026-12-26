@@ -25,10 +25,12 @@ export const precheckEpisodeGenerate = async (
     };
   }
 
-  const currentWorkspace = db.prepare('SELECT workspace_id FROM preferences WHERE id = 1').get()?.workspace_id;
+  const engine = detail.work.speechEngine;
+  const currentWorkspace =
+    engine === 'qwen' ? db.prepare('SELECT workspace_id FROM preferences WHERE id = 1').get()?.workspace_id : null;
   const voiceRows = db
-    .prepare('SELECT id, kind, workspace_id, archived_at FROM voices')
-    .all()
+    .prepare('SELECT id, kind, workspace_id, archived_at FROM voices WHERE speech_engine=?')
+    .all(engine)
     .map((row) => ({
       id: String(row.id),
       kind: String(row.kind),

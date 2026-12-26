@@ -1,3 +1,5 @@
+import { CURRENT_MIX_REVISION } from '@/modules/works/shared';
+import { SPEECH_REFERENCE_LIMITS } from '@foleystage/shared';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   EpisodeDirectorContext,
@@ -51,6 +53,9 @@ export const readScriptSnapshotByRev = (
           ? parsedCtx.acceptedDirections.filter((v: unknown) => typeof v === 'string')
           : undefined,
         intro: typeof parsedCtx.intro === 'string' ? parsedCtx.intro : '',
+        ...(parsedCtx.performance && typeof parsedCtx.performance === 'object'
+          ? { performance: parsedCtx.performance }
+          : {}),
         sceneNotes: parsedCtx.sceneNotes && typeof parsedCtx.sceneNotes === 'object' ? parsedCtx.sceneNotes : {},
       };
     } catch {
@@ -153,7 +158,8 @@ export const readScriptSnapshotByRev = (
     });
 
   const posById = new Map(lines.map((line) => [line.id, line.position]));
-  const recordingsBySeg = readSegmentRecordingsMap(db, workId, episodeId, scriptRev);
+  const candidates = new Map<string, NonNullable<EpisodeSegment['recording']>>();
+  const recordingsBySeg = readSegmentRecordingsMap(db, workId, episodeId, scriptRev, candidates);
   const segments: EpisodeSegment[] = db
     .prepare(
       `SELECT id, first_line, last_line, reason, carry_in, scene_sound, locked_before, estimated_ms
@@ -182,6 +188,7 @@ export const readScriptSnapshotByRev = (
         lockedBefore: Number(row.locked_before) === 1,
         estimatedMs: row.estimated_ms === null ? null : Number(row.estimated_ms),
         recording: recordingsBySeg.get(segId) ?? null,
+        candidate: candidates.get(segId),
       };
     })
     .sort((a, b) => a.firstPosition - b.firstPosition);
@@ -250,7 +257,7 @@ export const readEpisodeDetailInternal = async (
     .prepare(
       `SELECT e.id, e.number, e.title, e.mode, e.script_rev, e.mix_rev,
               e.updated_at, e.last_edited_at, e.studio_opened_at,
-              m.script_rev AS mix_script_rev
+              ${CURRENT_MIX_REVISION} AS mix_script_rev
        FROM episodes e
        LEFT JOIN mixes m ON m.work_id = e.work_id AND m.episode_id = e.id AND m.rev = e.mix_rev
        WHERE e.work_id = ? AND e.id = ? AND e.archived_at IS NULL`
@@ -332,12 +339,22 @@ export const readEpisodeDetailInternal = async (
         }
       }
       const reasonCode = runRow.reason_code === null ? null : String(runRow.reason_code);
+      const validation =
+        reasonCode === 'INVALID_OUTPUT'
+          ? db
+              .prepare(
+                `SELECT json_extract(context_meta_json, '$.validation') AS message
+          FROM ai_steps WHERE run_id = ? AND attempt = ? AND error_code = 'INVALID_OUTPUT'
+          AND json_valid(context_meta_json) ORDER BY step_no DESC LIMIT 1`
+              )
+              .get(runId, Number(runRow.attempt))?.message
+          : null;
       pendingPrepareRun = {
         operationId: runId,
         attempt: Number(runRow.attempt),
         state: String(runRow.state) as 'running' | 'paused' | 'failed',
         reasonCode,
-        message: reasonMessage(reasonCode),
+        message: typeof validation === 'string' ? validation : reasonMessage(reasonCode),
         completedChunks,
         totalChunks,
         updatedAtMs: Number(runRow.updated_at),
@@ -350,7 +367,11 @@ export const readEpisodeDetailInternal = async (
   const charById = new Map(work.characters.map((c) => [c.id, c]));
   const voices = new Map(work.characters.map((c) => [c.id, c.voiceId]));
   for (const seg of segments) {
-    const check = planBoundaries(lines.slice(seg.firstPosition - 1, seg.lastPosition), voices);
+    const check = planBoundaries(
+      lines.slice(seg.firstPosition - 1, seg.lastPosition),
+      voices,
+      SPEECH_REFERENCE_LIMITS[work.speechEngine]
+    );
     if (check.reason) seg.limit = { reason: check.reason, cuts: check.cuts };
   }
   const allLinesReady =
@@ -396,7 +417,7 @@ export const readEpisodeDetailInternal = async (
       .prepare(
         `SELECT r.id, r.provider_request_id, r.state, r.remote_receipt, r.segment_id,
           r.started_at, r.failure_stage, r.error_code, q.script_rev, q.approved_at, s.first_pos, s.last_pos,
-          q.workspace_id = (SELECT workspace_id FROM preferences WHERE id=1) AS same_workspace,
+          (q.engine='ark' OR q.workspace_id = (SELECT workspace_id FROM preferences WHERE id=1)) AS same_workspace,
           (SELECT count(*) FROM segment_ranges x WHERE x.work_id=q.work_id AND x.episode_id=q.episode_id
             AND x.script_rev=q.script_rev AND x.first_pos<=s.first_pos) AS segment_number
          FROM requests r JOIN quotes q ON q.id=r.quote_id
@@ -556,7 +577,10 @@ export const insertPublishedScriptInTx = (db: DatabaseSync, params: PublishScrip
             .prepare('SELECT id, voice_id FROM characters WHERE work_id=?')
             .all(params.workId)
             .map((row) => [String(row.id), row.voice_id == null ? null : String(row.voice_id)])
-        )
+        ),
+        db.prepare('SELECT speech_engine FROM works WHERE id=?').get(params.workId)?.speech_engine === 'ark'
+          ? SPEECH_REFERENCE_LIMITS.ark
+          : undefined
       )
     : params.segments;
   for (const seg of productionSegments) {

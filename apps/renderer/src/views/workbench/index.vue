@@ -114,15 +114,7 @@
               >
                 <img class="studio-overview__icon" :src="item.art" alt="" draggable="false" />
                 <span class="studio-overview__label">{{ item.label }}</span>
-                <span v-if="item.name === 'assets'" class="studio-overview__materials u-tabular">
-                  <span>
-                    BGM <strong>{{ item.bgm }}</strong> 首
-                  </span>
-                  <span>
-                    音效 <strong>{{ item.sfx }}</strong> 条
-                  </span>
-                </span>
-                <span v-else class="studio-overview__count u-tabular">
+                <span class="studio-overview__count u-tabular">
                   <strong>{{ item.value }}</strong
                   >{{ item.unit }}
                 </span>

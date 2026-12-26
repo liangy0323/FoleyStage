@@ -1,3 +1,4 @@
+import { ARK_AVATAR_BASE } from '@foleystage/shared';
 import { pluginSass } from '@rsbuild/plugin-sass';
 import { pluginVue } from '@rsbuild/plugin-vue';
 import { existsSync } from 'node:fs';
@@ -21,7 +22,7 @@ export const getBaseConfig = (mode: RendererEnvMode): RsbuildConfig => {
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: " + ARK_AVATAR_BASE,
     "media-src 'self' data: blob:",
     "font-src 'self' data:",
     "worker-src 'self' blob:",
@@ -34,6 +35,11 @@ export const getBaseConfig = (mode: RendererEnvMode): RsbuildConfig => {
 
   return {
     source: {
+      define: {
+        __HAS_ENGINE_SAMPLES__: JSON.stringify(
+          ['qwen', 'ark'].every((engine) => existsSync(resolve(process.cwd(), 'public/samples', engine + '.mp3')))
+        ),
+      },
       entry: {
         index: resolve(process.cwd(), './src/index.ts'),
       },

@@ -28,6 +28,9 @@ const publicResult = async <T>(run: () => T | Promise<T>): Promise<T> => {
  */
 export const registerSettingsHandlers = (service: SettingsService): void => {
   const test = createConnectionCheck(service);
+  handleRendererRequest(IPC_CHANNELS.SETTINGS_PREFLIGHT_SPEECH, (_win, engine: unknown) =>
+    publicResult(() => service.preflightSpeech(engine))
+  );
   handleRendererRequest(IPC_CHANNELS.SETTINGS_READ, () => publicResult(() => service.read()));
   handleRendererRequest(IPC_CHANNELS.SETTINGS_APPLY, (_win, input: unknown) =>
     publicResult(() => service.apply(input))

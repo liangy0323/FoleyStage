@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from '@rstest/core';
 import { createPinia, setActivePinia } from 'pinia';
+import { createSSRApp } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 
+import { createAppRouter } from '@/router';
 import {
   createDemoWorksService,
   resetVoiceLibraryService,
@@ -29,6 +32,7 @@ import {
   rolePortraits,
   suggestedEpisodeTitle,
 } from '@/utils';
+import { useWorkCreate } from '@/views/work-create/composables/use-work-create';
 
 /**
  * 构造共享同一份隔离作品集合的工作台 + 作品服务适配器，
@@ -36,8 +40,6 @@ import {
  */
 const setupIsolatedServices = (options?: {
   initialWorks?: WorkDetail[];
-  bgmCount?: number;
-  sfxCount?: number;
   voiceCount?: number;
   failFetchWorksOnce?: boolean;
   failDeleteOnce?: boolean;
@@ -73,8 +75,6 @@ const setupIsolatedServices = (options?: {
       const list = await worksService.list();
       return {
         dramaCount: list.length,
-        bgmCount: options?.bgmCount ?? 12,
-        sfxCount: options?.sfxCount ?? 68,
         voiceCount: options?.voiceCount ?? 2,
       };
     },
@@ -121,12 +121,55 @@ describe('S7.1 本地原稿解析、章目识别与制作方式建议', () => {
   });
 
   it('自动识别剧本署名格式并按文件名或文首标题给出建议剧名', () => {
-    expect(detectWorkDefaultMode('声明：本站提供下载 www.test.cn\n《古城》全集\n作者：阿远\n第一章 阁楼\n门在风里开了。')).toBe('adapt');
+    expect(
+      detectWorkDefaultMode('声明：本站提供下载 www.test.cn\n《古城》全集\n作者：阿远\n第一章 阁楼\n门在风里开了。')
+    ).toBe('adapt');
     expect(detectWorkDefaultMode('旁白：门外响了两下。\n林夏：他今晚不回来吗？')).toBe('script');
     expect(detectWorkDefaultMode('暴雨敲打着老宅的窗棂，墙上的摆钟忽然停住了。')).toBe('adapt');
     expect(extractSuggestedWorkTitle('正文内容', '雨夜旧宅.txt')).toBe('雨夜旧宅');
     expect(extractSuggestedWorkTitle('# 停摆的钟\n正文内容', '')).toBe('停摆的钟');
     expect(extractSuggestedWorkTitle('《夜雨茶馆》\n正文内容', '')).toBe('夜雨茶馆');
+  });
+
+  it('小说的动作引语、零星冒号和章节名不会触发按剧本制作', () => {
+    const prose = [
+      '第1章：旧屋',
+      '屋里没有开灯。',
+      '姑娘没收刀，冷冷回了一句：“站住！”',
+      '守夜人拢了拢袖子：“门关了吗？”',
+      '他盯着她：“什么事？”',
+    ];
+    expect(detectWorkDefaultMode(prose.join('\r\n\r\n'))).toBe('adapt');
+    expect(detectWorkDefaultMode('林夏说：“别动。”')).toBe('adapt');
+    expect(detectWorkDefaultMode('巷口静了下来。\n暗号：月落。\n门忽然开了。')).toBe('adapt');
+    expect(detectWorkDefaultMode('第一章：来电\n林夏：\n雨还在下。')).toBe('adapt');
+  });
+
+  it('单行署名、明确的旁白和语气括注，以及以署名对白为主的剧本仍优先识别', () => {
+    expect(detectWorkDefaultMode('第一集 雨夜\r\n\r\n  林夏：“等等！”')).toBe('script');
+    expect(detectWorkDefaultMode('场景：门外\n【脚步声】\n林夏：灯灭了。')).toBe('script');
+    expect(detectWorkDefaultMode('屋内一片寂静。\n旁白：灯灭了。')).toBe('script');
+    expect(detectWorkDefaultMode('门开了。\n林夏（低声）：等等！\n【黑场】')).toBe('script');
+    expect(detectWorkDefaultMode('John: Wait.\n\n脚步声渐远。\n  林夏：等等！')).toBe('script');
+  });
+
+  it('创建页手选制作方式后，继续编辑原稿不会被自动建议覆盖', async () => {
+    let form!: ReturnType<typeof useWorkCreate>;
+    const app = createSSRApp({
+      setup() {
+        form = useWorkCreate();
+        return () => null;
+      },
+    });
+    await renderToString(app.use(createPinia()).use(createAppRouter()));
+    form.handleText('林夏说：“别动。”');
+    expect(form.mode.value).toBe('adapt');
+    form.handleModeChange('script');
+    form.handleText('林夏说：“别动。”\n门开了。');
+    expect(form.mode.value).toBe('script');
+    form.handleModeChange('faithful');
+    form.handleText('旁白：门开了。\n林夏：别动。');
+    expect(form.mode.value).toBe('faithful');
   });
 });
 
@@ -191,13 +234,13 @@ describe('S7.1 作品增删改查与工作台实时联动', () => {
   });
 
   it('作品列表读取失败不伪装为空态，重试后恢复空库且保留全局资产统计', async () => {
-    setupIsolatedServices({ failFetchWorksOnce: true, bgmCount: 12, sfxCount: 68, voiceCount: 3 });
+    setupIsolatedServices({ failFetchWorksOnce: true, voiceCount: 3 });
     const store = useWorkbenchStore();
     await store.loadAll();
 
     expect(store.worksSection.status).toBe('error');
     expect(store.works).toEqual([]);
-    expect(store.stats).toEqual({ dramaCount: 0, bgmCount: 12, sfxCount: 68, voiceCount: 3 });
+    expect(store.stats).toEqual({ dramaCount: 0, voiceCount: 3 });
 
     await store.loadWorks();
     expect(store.worksSection.status).toBe('ready');
@@ -206,7 +249,7 @@ describe('S7.1 作品增删改查与工作台实时联动', () => {
   });
 
   it('创建空作品、同名作品隔离、只读浏览保序、编辑同步、删除失败回滚与删空保全局统计', async () => {
-    const { setFailDeleteOnce } = setupIsolatedServices({ bgmCount: 12, sfxCount: 68, voiceCount: 2 });
+    const { setFailDeleteOnce } = setupIsolatedServices({ voiceCount: 2 });
     const store = useWorkbenchStore();
     await store.loadAll();
 
@@ -214,7 +257,12 @@ describe('S7.1 作品增删改查与工作台实时联动', () => {
     expect(store.recentWorkCards).toEqual([]);
 
     // 1. 创建第一部空作品：独立旁白 + 零集 + 故事档案初态
-    const w1 = await store.createWork({ title: '停摆的钟', author: '幕声', synopsis: '第一部简介' });
+    const w1 = await store.createWork({
+      speechEngine: 'qwen',
+      title: '停摆的钟',
+      author: '幕声',
+      synopsis: '第一部简介',
+    });
     expect(w1.episodeCount).toBe(0);
     expect(w1.characterCount).toBe(1);
     expect(w1.characters[0]).toMatchObject({ id: 'narrator', name: '旁白', roleType: 'narrator', voiceId: null });
@@ -232,9 +280,9 @@ describe('S7.1 作品增删改查与工作台实时联动', () => {
 
     // 2. 再创建两部同名作品，确认首页仅展示最近两部且两部同名按 ID 区分
     await new Promise((resolve) => setTimeout(resolve, 10));
-    const w2 = await store.createWork({ title: '夜雨茶馆', synopsis: '江南雨夜' });
+    const w2 = await store.createWork({ speechEngine: 'qwen', title: '夜雨茶馆', synopsis: '江南雨夜' });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    const w3 = await store.createWork({ title: '夜雨茶馆', synopsis: '北境驿站' });
+    const w3 = await store.createWork({ speechEngine: 'qwen', title: '夜雨茶馆', synopsis: '北境驿站' });
 
     expect(w2.id).not.toBe(w3.id);
     expect(store.stats.dramaCount).toBe(3);
@@ -274,7 +322,7 @@ describe('S7.1 作品增删改查与工作台实时联动', () => {
     await store.deleteWork(w1.id);
     expect(store.works).toEqual([]);
     expect(store.recentWorkCards).toEqual([]);
-    expect(store.stats).toEqual({ dramaCount: 0, bgmCount: 12, sfxCount: 68, voiceCount: 2 });
+    expect(store.stats).toEqual({ dramaCount: 0, voiceCount: 2 });
   });
 });
 
@@ -380,8 +428,8 @@ describe('S7.2 角色与音色绑定、旁白独立维护与删除音色联动',
     await workbenchStore.loadAll();
     await voiceStore.loadCatalog();
 
-    const workA = await workbenchStore.createWork({ title: '停摆的钟' });
-    const workB = await workbenchStore.createWork({ title: '夜雨茶馆' });
+    const workA = await workbenchStore.createWork({ speechEngine: 'qwen', title: '停摆的钟' });
+    const workB = await workbenchStore.createWork({ speechEngine: 'qwen', title: '夜雨茶馆' });
 
     // 两部作品旁白共用固定头像
     expect(rolePortraits(workA.characters).get('narrator')).toBe(NARRATOR_AVATAR);

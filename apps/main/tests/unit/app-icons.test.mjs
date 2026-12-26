@@ -53,8 +53,7 @@ it('主进程 electron-builder 打包图标与 extraResources 均指向真实文
     );
   }
   const builtinRes = pkg.build.extraResources.find((entry) => entry.to === 'assets');
-  assert.ok(builtinRes, 'extraResources 应包含内置音效/配乐资源目录 assets');
-  assert.equal(existsSync(path.resolve(mainRoot, builtinRes.from, 'manifest.json')), true, '缺少内置资源 manifest.json');
+  assert.equal(builtinRes,undefined,'不再随包分发素材目录');
   assert.equal(existsSync(path.join(mainRoot, 'dist/main.js')), true, '缺少主进程构建产物 dist/main.js');
   assert.equal(existsSync(path.join(mainRoot, 'dist/agent/worker.js')), true, '缺少执行子进程产物 dist/agent/worker.js');
   assert.equal(existsSync(path.join(mainRoot, 'database/schema.sql')), true, '缺少数据库结构脚本 database/schema.sql');

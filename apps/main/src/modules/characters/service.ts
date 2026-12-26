@@ -1,3 +1,4 @@
+import { ARK_MODEL, bindPresetInTx, findArkPreset } from '@/modules/voices/ark-presets';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
@@ -7,12 +8,12 @@ import type {
   SaveCharacterInput,
   WorkCharacterRoleType,
   WorkCharacterSummary,
-  WorkCharacterVoiceSource,
 } from '@foleystage/shared';
 import { z } from 'zod';
 import { transaction } from '@/infrastructure/database';
 import { SpeechError } from '@/infrastructure/audio';
 import { storeCharacterAvatar } from '@/infrastructure/storage';
+import { describeVoiceReference } from '@/modules/voices/binding';
 import type { ReclaimableManagedFile } from '@/types';
 import {
   checkRoot,
@@ -60,13 +61,6 @@ const deleteCharacterSchema = z.strictObject({
   characterId: characterIdSchema,
 });
 
-const mapVoiceKindToSource = (kind: unknown): WorkCharacterVoiceSource | null => {
-  if (kind === 'designed') return 'design';
-  if (kind === 'cloned') return 'clone';
-  if (kind === 'builtin') return 'preset';
-  return null;
-};
-
 const normalizeAliases = (raw: readonly string[] | undefined): string[] => {
   if (!raw?.length) return [];
   const unique = new Set<string>();
@@ -77,13 +71,23 @@ const normalizeAliases = (raw: readonly string[] | undefined): string[] => {
   return [...unique];
 };
 
-export const assertBindableVoice = (db: DatabaseSync, voiceId: string): void => {
+export const assertBindableVoice = (db: DatabaseSync, workId: string, voiceId: string): void => {
+  const engine = db.prepare('SELECT speech_engine FROM works WHERE id=?').get(workId)?.speech_engine;
+  const preset = findArkPreset(voiceId);
+  if (preset && engine !== 'ark') throw new WorkError('所选音色与作品配音引擎不匹配，请重新选择。');
+  if (preset) bindPresetInTx(db, preset);
   const voice = db
     .prepare(
-      'SELECT kind FROM voices WHERE id = ? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions) AND archived_at IS NULL'
+      'SELECT kind,speech_engine,remote_id,model FROM voices WHERE id = ? AND id NOT IN (SELECT voice_id FROM voice_cloud_deletions) AND archived_at IS NULL'
     )
     .get(voiceId);
   if (!voice) throw new WorkError('所选音色不存在或已移除，请重新选择。');
+  if (voice.speech_engine !== engine) throw new WorkError('所选音色与作品配音引擎不匹配，请重新选择。');
+  if (voice.kind === 'builtin' && voice.speech_engine === 'ark') {
+    if (voice.model !== ARK_MODEL || !preset || voice.remote_id !== preset.speaker)
+      throw new WorkError('火山内置音色版本不匹配，请重新选声。');
+    return;
+  }
   if (voice.kind === 'builtin') throw new WorkError('该旧版音色已停用，请选择我的音色或音色克隆。');
   const ref = db.prepare('SELECT revoked_at FROM voice_refs WHERE voice_id=? ORDER BY rowid DESC LIMIT 1').get(voiceId);
   if (ref && ref.revoked_at !== null) {
@@ -119,6 +123,7 @@ export const listWorkCharacters = async (
          c.avatar_asset_id,
          c.voice_id,
          v.name AS voice_name,
+         v.speech_engine,
          (SELECT revoked_at IS NULL FROM voice_refs WHERE voice_id = c.voice_id ORDER BY rowid DESC LIMIT 1) AS ref_available,
          v.kind AS voice_kind
        FROM characters c
@@ -137,6 +142,9 @@ export const listWorkCharacters = async (
       roleType !== 'narrator' && character.avatar_asset_id ? String(character.avatar_asset_id) : null;
     const avatarUrl = avatarAssetId ? await readImageDataUrl(db, root, avatarAssetId) : undefined;
     const activeVoiceId = character.voice_id && character.voice_name ? String(character.voice_id) : null;
+    const voiceReference = activeVoiceId
+      ? describeVoiceReference(character.speech_engine, character.voice_kind)
+      : undefined;
     const gender =
       character.gender === 'male' || character.gender === 'female' || character.gender === 'neutral'
         ? character.gender
@@ -171,9 +179,11 @@ export const listWorkCharacters = async (
       hasCustomAvatar: avatarAssetId !== null,
       voiceId: activeVoiceId,
       voicePreviewOnly:
-        character.ref_available === 0 || (character.voice_kind === 'builtin' && character.ref_available !== 1),
+        character.speech_engine !== 'ark' &&
+        (character.ref_available === 0 || (character.voice_kind === 'builtin' && character.ref_available !== 1)),
       voiceName: activeVoiceId ? String(character.voice_name) : null,
-      voiceSource: activeVoiceId ? mapVoiceKindToSource(character.voice_kind) : null,
+      voiceSource: voiceReference?.source ?? null,
+      ...(voiceReference ? { voiceReference } : {}),
     });
   }
   return characters;
@@ -366,7 +376,7 @@ export const bindWorkCharacterVoice = (db: DatabaseSync, rawInput: BindCharacter
     }
 
     if (input.voiceId !== null) {
-      assertBindableVoice(db, input.voiceId);
+      assertBindableVoice(db, input.workId, input.voiceId);
     }
 
     const prevVoiceId = character.voice_id === null ? null : String(character.voice_id);
@@ -460,7 +470,7 @@ export const applyDraftCastInTx = (
     };
     const aliases = [...new Set((role.aliases ?? []).map((a) => a.trim()).filter(Boolean))];
     const voiceId = role.voiceId || null;
-    if (voiceId) assertBindableVoice(db, voiceId);
+    if (voiceId) assertBindableVoice(db, workId, voiceId);
 
     if (role.roleType === 'narrator' || role.id === 'narrator') {
       db.prepare(

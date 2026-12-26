@@ -1,7 +1,6 @@
 import type { CreationActivityEvent, DevFixtureScenario, StudioStatsSnapshot, WorkbenchDramaSummary } from '@/types';
 import { localDateKey } from '@/utils';
 
-import { buildLargeAssetCatalog, createDemoAssetLibraryService, setAssetLibraryService } from './asset-service';
 import { createDemoSettingsService, resetSettingsService, setSettingsService } from './settings-service';
 import { buildLargeVoiceCatalog, createDemoVoiceLibraryService, setVoiceLibraryService } from './voice-service';
 import { createDemoWorkbenchService, setWorkbenchService } from './workbench-service';
@@ -67,7 +66,7 @@ export const buildSingleWorkFixture = (
       episodes: [],
     },
   ],
-  stats: { dramaCount: 1, bgmCount: 3, sfxCount: 8, voiceCount: 1 },
+  stats: { dramaCount: 1, voiceCount: 1 },
 });
 
 /**
@@ -151,7 +150,7 @@ export const buildMultiWorksFixture = (
       ],
     },
   ],
-  stats: { dramaCount: 3, bgmCount: 12, sfxCount: 28, voiceCount: 6 },
+  stats: { dramaCount: 3, voiceCount: 6 },
   events: buildDemoActivityEvents(new Date(now)),
 });
 
@@ -164,7 +163,6 @@ export const applyDevFixtureScenario = async (
     reloadWorkbench: () => Promise<void>;
     reloadSettings?: () => Promise<boolean>;
     reloadVoices?: () => Promise<void>;
-    reloadAssets?: () => Promise<void>;
     resetSettings: () => void;
     seedSingleModel: () => Promise<void>;
     seedMultiModels: () => Promise<void>;
@@ -172,10 +170,9 @@ export const applyDevFixtureScenario = async (
 ): Promise<void> => {
   handlers.resetSettings();
   setVoiceLibraryService(createDemoVoiceLibraryService());
-  setAssetLibraryService(createDemoAssetLibraryService());
 
   const syncAll = async (): Promise<void> => {
-    await Promise.all([handlers.reloadSettings?.(), handlers.reloadVoices?.(), handlers.reloadAssets?.()]);
+    await Promise.all([handlers.reloadSettings?.(), handlers.reloadVoices?.()]);
     await handlers.reloadWorkbench();
   };
 
@@ -218,7 +215,7 @@ export const applyDevFixtureScenario = async (
     setWorkbenchService(
       createDemoWorkbenchService({
         works: [],
-        stats: { dramaCount: 0, bgmCount: 5, sfxCount: 14, voiceCount: 3 },
+        stats: { dramaCount: 0, voiceCount: 3 },
         activity: { events: [], isDemoData: false },
       })
     );
@@ -239,7 +236,7 @@ export const applyDevFixtureScenario = async (
     setSettingsService(createDemoSettingsService());
     await handlers.reloadSettings?.();
     await handlers.seedSingleModel();
-    await Promise.all([handlers.reloadVoices?.(), handlers.reloadAssets?.()]);
+    await Promise.all([handlers.reloadVoices?.()]);
     await handlers.reloadWorkbench();
     return;
   }
@@ -256,7 +253,7 @@ export const applyDevFixtureScenario = async (
     setSettingsService(createDemoSettingsService());
     await handlers.reloadSettings?.();
     await handlers.seedMultiModels();
-    await Promise.all([handlers.reloadVoices?.(), handlers.reloadAssets?.()]);
+    await Promise.all([handlers.reloadVoices?.()]);
     await handlers.reloadWorkbench();
     return;
   }
@@ -301,19 +298,5 @@ export const applyDevFixtureScenario = async (
     resetSettingsService();
     await syncAll();
     return;
-  }
-
-  if (scenario === 'assets-108' || scenario === 'asset-append-error') {
-    const largeAssets = buildLargeAssetCatalog(85, 46);
-    setAssetLibraryService(
-      createDemoAssetLibraryService({
-        sfxItems: largeAssets.sfxItems,
-        bgmItems: largeAssets.bgmItems,
-        failOnceAppend: scenario === 'asset-append-error',
-      })
-    );
-    setWorkbenchService(createDemoWorkbenchService());
-    resetSettingsService();
-    await syncAll();
   }
 };

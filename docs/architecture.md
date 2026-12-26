@@ -11,7 +11,7 @@
 ```text
 FoleyStage/
 ├── packages/
-│   ├── shared/                           跨进程共享类型、常量、IPC 通道契约（104 条唯一通道）、纯校验工具
+│   ├── shared/                           跨进程共享类型、常量、IPC 通道契约（107 条唯一通道）、纯校验工具
 │   │   └── src/
 │   │       ├── constants/modules/ipc.ts  唯一 IPC 通道定义
 │   │       ├── types/modules/            跨进程命令、结果、事件与错误类型
@@ -33,7 +33,7 @@ FoleyStage/
 │   │           └── use-studio-production.ts    后台制作任务薄订阅、切页重连、试听与导出交互（1,069 行）
 │   └── main/                             Electron 主进程与独立 Agent UtilityProcess
 │       ├── database/
-│       │   ├── schema.sql                SQLite 业务表与不可变/计费安全触发器（PRAGMA user_version = 3）
+│       │   ├── schema.sql                SQLite 业务表与不可变/计费安全触发器（PRAGMA user_version = 4）
 │       │   └── settings.sql              模型配置、思考档位与语音配置表
 │       ├── src/
 │       │   ├── main.ts                   应用入口（单实例锁与 bootstrap 启动）
@@ -44,7 +44,7 @@ FoleyStage/
 │       │   │   ├── books/                整本导入、阅读目录、公开书目检索、book.md 副本与故事档案讨论
 │       │   │   ├── characters/           作品角色、唯一旁白、别名校验、音色绑定与 acting_memory 读取
 │       │   │   ├── voices/               千问音色设计/克隆/试镜/音效生成、五态恢复与云端安全删除
-│       │   │   ├── assets/               内置基础包、外部素材导入、素材库筛选与工作台统计
+│       │   │   ├── assets/               个人音色、作品与工作台统计
 │       │   │   ├── episodes/             单集建集、剧本版本读写、不可变发布、台词/分段/声音编辑与复检
 │       │   │   ├── director/             角色提取、5 步断点剧本准备、AI 导演对话/提案/采纳/撤销
 │       │   │   ├── production/           统一后台制作流水线、Next 提示词编译、试制、整集配音、48kHz 混音与导出
@@ -58,7 +58,7 @@ FoleyStage/
 │       │   │   └── guards/               任务输出上限与默认预算守卫
 │       │   ├── infrastructure/
 │       │   │   ├── jobs/                 进程内 JobRegistry（单调序号/归属取消）与 taskStatus 推送
-│       │   │   ├── database/             node:sqlite 单例连接、短事务封装、v1→v2→v3 带备份迁移与中断恢复
+│       │   │   ├── database/             node:sqlite 单例连接、短事务封装、v1→v2→v3→v4→v5 带备份迁移与中断恢复
 │       │   │   ├── audio/                FFmpeg 路径解析、WAV 流式头校正、波形采样与响度测量
 │       │   │   ├── storage/              受管音频/图片 SHA-256 原子落盘与孤儿文件清理
 │       │   │   ├── logging/              内存环形脱敏诊断日志（强制剥离密钥/正文/音频）
@@ -76,17 +76,17 @@ FoleyStage/
 
 ## 2. 核心模块职责
 
-| 模块 | 核心职责 | 数据归属 |
-| --- | --- | --- |
-| `modules/works` | 作品生命周期、最近创作排序（只读浏览不改排序）、封面管理、按作品 ID 隔离的永久删除 | `works`、`activity` |
-| `modules/books` | 整本原稿切分与阅读计划、公开书目检索（仅传书名与作者）、`book.md` 同步、故事档案多轮 AI 编剧讨论与采纳 | `manuscripts`、`reading_plan`、`story_notes`、`conversation(scope='story')` |
-| `modules/characters` | 每部作品唯一独立旁白、角色增删改与别名管理、音色绑定授权校验、已确认演播记忆读取 | `characters`、`character_aliases`、`character_voice_advice`、`acting_memory` |
-| `modules/voices` | 百炼千问音色设计（含性别/年龄规范融合与冲突拦截）、克隆、试镜、独立音效生成、五态恢复、「换一个」多候选与云端删除 | `voices`、`voice_refs`、`generation_jobs`、`billing_records`、`voice_cloud_deletions`、`job_cloud_deletions` |
-| `modules/assets` | 内置基础素材包、本地外部音效/配乐导入、素材目录分页筛选与工作台统计 | `library_items`、`assets`、`asset_roots` |
-| `modules/episodes` | 单集入库、剧本不可变版本快照读写与原子发布、台词/说话人/拆段/声音安排编辑、配音前复检 | `episodes`、`sources`、`scripts`、`scenes`、`lines`、`line_sources`、`segments`、`sound_cues` |
-| `modules/director` | 角色候选与旁白建议提取、5 步断点可恢复单集剧本准备、AI 导演讨论、局部提案校验与乐观锁采纳/撤销 | `ai_runs`、`ai_steps`、`episode_drafts`、`conversation(scope='director')` |
+| 模块                 | 核心职责                                                                                                                        | 数据归属                                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `modules/works`      | 作品生命周期、最近创作排序（只读浏览不改排序）、封面管理、按作品 ID 隔离的永久删除                                              | `works`、`activity`                                                                                                                                   |
+| `modules/books`      | 整本原稿切分与阅读计划、公开书目检索（仅传书名与作者）、`book.md` 同步、故事档案多轮 AI 编剧讨论与采纳                          | `manuscripts`、`reading_plan`、`story_notes`、`conversation(scope='story')`                                                                           |
+| `modules/characters` | 每部作品唯一独立旁白、角色增删改与别名管理、音色绑定授权校验、已确认演播记忆读取                                                | `characters`、`character_aliases`、`character_voice_advice`、`acting_memory`                                                                          |
+| `modules/voices`     | 百炼千问音色设计（含性别/年龄规范融合与冲突拦截）、克隆、试镜、独立音效生成、五态恢复、「换一个」多候选与云端删除               | `voices`、`voice_refs`、`generation_jobs`、`billing_records`、`voice_cloud_deletions`、`job_cloud_deletions`                                          |
+| `modules/assets`     | 音色与作品查询、创作足迹和工作台统计                                                                                            | `works`、`voices`、`activity`                                                                                                                         |
+| `modules/episodes`   | 单集入库、剧本不可变版本快照读写与原子发布、台词/说话人/拆段/声音安排编辑、配音前复检                                           | `episodes`、`sources`、`scripts`、`scenes`、`lines`、`line_sources`、`segments`、`sound_cues`                                                         |
+| `modules/director`   | 角色候选与旁白建议提取、5 步断点可恢复单集剧本准备、AI 导演讨论、局部提案校验与乐观锁采纳/撤销                                  | `ai_runs`、`ai_steps`、`episode_drafts`、`conversation(scope='director')`                                                                             |
 | `modules/production` | 单段试制、整集制作、局部返录、纯混音的统一后台执行，Next 提示词编译、参考干声核验、48kHz 多轨混音、历史恢复与成片/分轨/LRC 导出 | `production_runs`、`production_run_effects`、`quotes`、`requests`、`request_refs`、`request_lines`、`recordings`、`segment_picks`、`mixes`、`exports` |
-| `modules/settings` | 聊天模型与思考强度管理、百炼语音空间与系统级密钥加密、全局/独立代理策略、工作目录切换与本地存储维护 | `preferences`、`chat_models`、`model_efforts` |
+| `modules/settings`   | 聊天模型与思考强度管理、千问和方舟配置与系统级密钥加密、全局/独立代理策略、工作目录切换与本地存储维护                           | `preferences`、`chat_models`、`model_efforts`、`ark_speech_settings`、`settings_secrets`                                                              |
 
 ---
 
@@ -118,19 +118,19 @@ flowchart TD
 
 ## 4. Electron 各进程职责边界
 
-| 进程 | 职责 | 严格禁止事项 |
-| --- | --- | --- |
-| **Renderer（沙箱化渲染进程）** | 页面交互、表单校验提示、流式进度展示、音频回放与用户显式授权确认 | 禁止持有 API Key、禁止直接联网调用厂商、禁止前端编排多步计费制作流程、禁止页面卸载时强停已确认的后台制作任务 |
-| **Preload（桥接层）** | 通过 `contextBridge` 仅暴露 `packages/shared` 声明的 104 条受控通道与事件订阅包装 | 禁止暴露 Node.js 原生模块或任意 IPC 通道 |
-| **Main（主进程）** | 唯一 SQLite 写入口、密钥系统级加解密、资产目录管理、所有计费范围与授权核验、后台制作流水线与任务状态广播 | 禁止把明文密钥、签名下载链接或完整原稿写入诊断日志 |
-| **Agent UtilityProcess（独立工作进程）** | 懒启动执行单轮 Vercel AI SDK Core `streamText` 流式模型请求，按白名单向上回传 `thinking / delta / read / receipt / complete / error` 事件 | 无本地数据库写入权与磁盘写权限；工具读取必须发 `read` 请求经主进程校验作用域与页码 |
+| 进程                                     | 职责                                                                                                                                      | 严格禁止事项                                                                                                 |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Renderer（沙箱化渲染进程）**           | 页面交互、表单校验提示、流式进度展示、音频回放与用户显式授权确认                                                                          | 禁止持有 API Key、禁止直接联网调用厂商、禁止前端编排多步计费制作流程、禁止页面卸载时强停已确认的后台制作任务 |
+| **Preload（桥接层）**                    | 通过 `contextBridge` 仅暴露 `packages/shared` 声明的 107 条受控通道与事件订阅包装                                                         | 禁止暴露 Node.js 原生模块或任意 IPC 通道                                                                     |
+| **Main（主进程）**                       | 唯一 SQLite 写入口、密钥系统级加解密、资产目录管理、所有计费范围与授权核验、后台制作流水线与任务状态广播                                  | 禁止把明文密钥、签名下载链接或完整原稿写入诊断日志                                                           |
+| **Agent UtilityProcess（独立工作进程）** | 懒启动执行单轮 Vercel AI SDK Core `streamText` 流式模型请求，按白名单向上回传 `thinking / delta / read / receipt / complete / error` 事件 | 无本地数据库写入权与磁盘写权限；工具读取必须发 `read` 请求经主进程校验作用域与页码                           |
 
 ---
 
 ## 5. AI Agent 执行链路
 
 1. **业务入口发起**：`AgentService`（用于 `discussion` / `voice_prompt`）或 `modules/director` / `modules/books`（用于 `cleanup` / `cast` / `prepare` / `director` / `research` / `story`）调用 `agent/context` 组装当轮上下文。
-2. **显式任务载荷**：主进程构造 `AgentTask`，显式传递 `kind`、可选 `planFormat`（`'full' | 'indexed_script' | 'compact'`）与 `promptVersion`，以及当轮单次 `connection` 和 `budget`。
+2. **显式任务载荷**：主进程构造 `AgentTask`，显式传递 `kind`、可选 `planFormat`（`'performance' | 'full' | 'indexed_script' | 'compact'`）与 `promptVersion`，以及当轮单次 `connection` 和 `budget`。
 3. **独立进程执行**：`agent/runtime/worker.ts` 接收 `start` 后调用 `executeTask`。系统提示词完全经 `resolvePromptForTask(task.kind, { planFormat })` 解析，**绝不通过检查 JSON 字符串前缀推断业务模式**。
 4. **流式反馈与受控工具**：通过 `openProvider` 适配多厂商与思考强度；推理分片触发 `thinking`，正文分片触发 `delta`；仅 `discussion` 挂载受控只读工具 `readWork` 并受步数/去重/页数守卫。
 5. **观测与脱敏落盘**：主进程在 `ai_steps` 持久化 `prompt_version`、`first_response_ms`（首个思考或正文分片耗时）、脱敏 `context_meta_json` 以及真实 `input_tokens / output_tokens / total_tokens`（供应商未返回时严格存 `NULL`，绝不写 `0`），并向 `infrastructure/logging` 写入脱敏耗时事件。
@@ -138,6 +138,14 @@ flowchart TD
 ---
 
 ## 6. 上下文按需组装与预算裁剪
+
+### 单集表演规划
+
+新任务由 `modules/director/performance-plan.ts` 编号并保留原稿偏移。开场验收后把表演组、声源、演法和收尾交给余稿规划，短稿可一次完成。上下文结合已确认的故事档案、角色与表演记忆，按作品引擎提供声源上限，不携带本地音效库。模型显式指定声源，按编号回填正文。舞台说明只作导演提示。旧任务按 `ai_runs.base_json` 的原协议恢复。
+
+发布时沿用场景、台词、触发关系与连录段表。脚本的 `context_json.performance` 以场景 ID 记录规划块、声源描述、表演组与收尾，原句编号在块内有效，发布后的台词 ID 用于关联剧本。随段声音保存在连录段，默认没有独立音轨任务。
+
+### 通用上下文
 
 位于 `apps/main/src/agent/context/`：
 
@@ -160,16 +168,16 @@ flowchart TD
 
 位于 `apps/main/src/agent/prompts/`，每个真实存在的业务任务对应独立文件，统一实现 `PromptSpec<TInput, TOutput, TOptions>`：
 
-| 文件 | 任务种类 | 版本标识 | 说明 |
-| --- | --- | --- | --- |
-| `manuscript-clean.ts` | `cleanup` | `manuscript-clean@1.0.0` | 复核可疑站点水印/广告候选行号，严格保护正文与对话 |
-| `book-outline.ts` | `research` / `story` / `discussion` | `book-outline.{research,story,discussion}@1.0.0` | 公开书目核验整理、故事档案编剧修订、大纲只读工具讨论 |
-| `character-extract.ts` | `cast` | `character-extract@1.0.0` | 提取出场角色与独立旁白声线建议（未知性别/年龄填 `null`） |
-| `voice-design.ts` | `voice_prompt` | `voice-design@1.0.0` | 生成 500 字内可听辨声线描述，不写人物小传 |
-| `episode-plan.ts` | `prepare` | `episode-plan@2.1.0:{full,indexed_script}`、`episode-plan@2.2.0:compact` | 默认完整规划，署名剧本走行号协议。单集可试用原句引用，主进程按本块 UTF-16 位置验证并还原，保留说话人和表演关系 |
-| `performance-guide.ts` | 共享规范 | `performance-guide@1.1.0` | 演播指导核心规则与空泛指导校验器（`isWeakDirection`） |
-| `sound-design.ts` | 共享规范 | `sound-design@1.0.0` | 声音安排规则、`soundCueOutputSchema`、锚点与素材 ID 校验 |
-| `director-chat.ts` | `director` | `director-chat@1.0.0` | 严格区分 `discuss` 讨论与 `propose` 局部演法/独立声音提案 |
+| 文件                   | 任务种类                            | 版本标识                                         | 说明                                                                                  |
+| ---------------------- | ----------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `manuscript-clean.ts`  | `cleanup`                           | `manuscript-clean@1.0.0`                         | 复核可疑站点水印/广告候选行号，严格保护正文与对话                                     |
+| `book-outline.ts`      | `research` / `story` / `discussion` | `book-outline.{research,story,discussion}@1.0.0` | 公开书目核验整理、故事档案编剧修订、大纲只读工具讨论                                  |
+| `character-extract.ts` | `cast`                              | `character-extract@1.0.0`                        | 提取出场角色与独立旁白声线建议（未知性别/年龄填 `null`）                              |
+| `voice-design.ts`      | `voice_prompt`                      | `voice-design@1.0.0`                             | 生成 500 字内可听辨声线描述，不写人物小传                                             |
+| `episode-plan.ts`      | `prepare`                           | `episode-plan@3.0.0:performance`                 | 默认按场规划，按原句 ID 回填与核验。旧版 full、indexed_script 和 compact 仅供历史回放 |
+| `performance-guide.ts` | 共享规范                            | `performance-guide@1.1.0`                        | 演播指导核心规则与空泛指导校验器（`isWeakDirection`）                                 |
+| `sound-design.ts`      | 共享规范                            | `sound-design@2.0.0`                             | 新稿只做随段声音指导，保留历史独立音轨的校验                                          |
+| `director-chat.ts`     | `director`                          | `director-chat@1.0.0`                            | 严格区分 `discuss` 讨论与 `propose` 局部演法/独立声音提案                             |
 
 ---
 
@@ -182,13 +190,17 @@ flowchart TD
    - `production_runs` 通过部分唯一索引 `production_runs_active` 强制同一单集同时只允许一条处于 `running_sfx | verifying_scope | running_speech | mixing` 的活跃制作任务。
    - 整集制作成功时，`production_runs.manifest_json.result` 记录实际混音版本和本地混音起点，与成功状态一起保存，不参与授权范围计算。版本报告按作品、单集、剧本版本和混音版本读取本轮 `approved_at` 至 `finished_at` 的耗时，按请求所属报价区分新录与复用。历史任务缺少版本关联时不推算耗时。
    - 页面卸载（`onBeforeUnmount`）仅退订前端事件监听器，**绝不中止后台已确认的制作任务**；用户切回页面时通过 `getActiveProductionJob(workId, episodeId)` 获取快照并依据单调 `seq` 续接事件流。
-   - 整集与单段人声沿用用户确认的原报价期限（默认 600 秒）。待生成音效还受自身 300 秒报价期限约束。派发前到期则暂停为 `paused / QUOTE_EXPIRED`，保留已完成项和在途结果，未发请求取消。重新规划和确认只针对剩余制作范围。
+   - 人声报价 600 秒、独立音效报价 300 秒，均须在确认时有效。已确认的同一制作单按冻结范围派发，保留原截止时间。派发前检查任务状态、业务空间、剧本版本、角色绑定及原声授权。停止、范围变化或重启后不沿用旧授权自动发新请求。
    - 用户点击「停止后续制作」仅置 `stopping` 并拦截尚未提交的新计费请求，已发出的请求继续等待回执落盘。
    - 应用异常退出重启时，`initializeDatabase` 自动调用 `recoverInterruptedTasks`：将活跃 `production_runs` 置为 `paused (PROCESS_EXIT)`，将 `sending` 中的 `generation_jobs / requests / production_run_effects` 置为 `unknown`，**绝不自动重发计费请求**。
 
 ---
 
 ## 9. 单段试制、局部返录与整集合成共享流程
+
+音色库将个人音色与火山 2.0 目录分开返回。角色选声按作品引擎过滤，主进程在绑定事务内复核来源并保存所选预置项。制作时按作品选角顺序编译引用。试听索引与预置目录独立，清理试听缓存不影响角色绑定。
+
+`planVocalScope` 只读预检作品选定的配音引擎。`compileScenePrompt` 按角色 ID 和表演组回填原句，保留场内声音安排。`audio-request.ts` 分别构造千问和方舟请求。方舟按整部作品的选角顺序筛出本段角色，引用编号不随说话先后改变。`planRunScope` 汇总作品引擎、账号范围和版本，正式制作经 `run-manager.ts` 复核授权后分别派发。`planAuthorizedScope` 仅服务旧版千问接口。新场景中的声音随段生成，试制须确认采用。无独立轨时按实际采样帧拼接，成片由独立播放器按剧本版本回听。下图保留旧任务恢复路径。
 
 位于 `apps/main/src/modules/production/`（核心入口 `run-manager.ts`、`effect-planner.ts`、`vocal-planner.ts`、`scope-hash.ts`、`prompt-compiler.ts`）：
 
@@ -202,7 +214,7 @@ flowchart LR
   Speech --> Mix["6. 48kHz 离线混音与落盘<br/>(mixing -> succeeded)"]
 ```
 
-- **参考音槽位精确映射**：`compileNextSegmentPrompt` 优先按稳定 `characterId` 绑定 `@voice1..3`（避免同名角色导致的错误映射，实际串声仍须听验），单段严格受 3 种参考音色与 120 秒上限校验约束。
+- **参考音槽位精确映射**：千问旧稿的 `compileNextSegmentPrompt` 优先按稳定 `characterId` 绑定 `@voice1..3`（避免同名角色导致的错误映射，实际串声仍须听验），单段严格受 3 种参考音色与 120 秒上限校验约束。
 - **范围指纹解耦**：`computeVocalScopeHash` 与 `computeApprovedScopeHash` 将「授权音效挂接引起的预期 `script_rev` 推进」与「外部修改角色音色/台词/拆段」彻底分离；前者自动无缝进入配音无需二次弹窗，后者立即暂停在 `scope_changed`。
 - **费用与复用铁律**：已有可用录音（`compatible_takes` 且角色绑定未变）自动复用；已生成音效自动入库并跨段/整集复用；回执已到但下载中断（`received`）恢复时仅发起 `GET` 下载续传；`unknown` 态阻断自动重发。
 
@@ -223,7 +235,7 @@ flowchart LR
 位于 `packages/shared/src/voice-design.ts`、`apps/main/src/modules/voices/` 与 `apps/renderer/src/components/business/voice-design-dialog/`：
 
 - **性别与年龄规范融合**：`compileVoiceDesignPrompt` 将下拉选择的性别与听感年龄自然融入百炼 `voice_prompt`（绝不提交百炼不支持的 `gender`/`age` 参数），`detectVoicePromptConflict` 前置拦截明显矛盾；音色名称不参与生成与去重；修改性别或年龄立即令旧候选失效。
-- **超时与异常分级**　建连 15 秒，响应体停顿 95 秒。音色设计、试听、独立音效与下载保留 95 秒响应头限制。单段试制与整集人声显式传入 `purpose: 'recording'`，响应头由 POST 的 180 秒总期限约束，下载另有 120 秒总期限。明确建连失败可重新确认，发包后结果未知须核账，已有回执时只重试下载。详见[人声请求](../apps/main/src/modules/production/recordings.ts)。
+- **超时与异常分级**　建连 15 秒，响应体停顿 95 秒。音色设计、试听、独立音效与下载保留 95 秒响应头限制。单段试制与整集人声显式传入 `purpose: 'recording'`，POST 等待响应头和读取响应体合计最多 600 秒，下载另有 120 秒总期限。明确建连失败可重新确认，发包后结果未知须核账，已有回执时只重试下载。详见[人声请求](../apps/main/src/modules/production/recordings.ts)。
 - **真实分阶段反馈**：依次推送「正在提交音色设计 → 正在等待千问生成 → 正在获取试听音频 → 正在保存试听结果」及真实等待时长（零虚假百分比）。
 - **五态精准恢复与解除 `unknown` 死锁**：
   1. 明确失败（`failed`）→「重新生成」；
@@ -238,9 +250,12 @@ flowchart LR
 ## 11. SQLite 数据库与文件存储职责
 
 - **数据库迁移机制（`infrastructure/database/`）**：
-  - 当前 schema 版本为 `PRAGMA user_version = 3`（`application_id = 0x464f4c59`）。
+  - 当前 schema 版本为 `PRAGMA user_version = 4`（`application_id = 0x464f4c59`）。
   - 打开旧版 `v1` 数据库时，先验证基础安全触发器并在事务外用 `VACUUM INTO` 自动备份至 `<userData>/backups/foleystage-v1-<timestamp>.sqlite`（滚动保留最近 3 份），随后单事务增量创建 `production_runs`、`production_run_effects`、`job_cloud_deletions`、`production_runs_active` 与 `ai_steps` 三列观测字段（`prompt_version`、`first_response_ms`、`context_meta_json`），老作品、老音色、老录音与账单记录 100% 兼容保留。
   - [v3 迁移](../apps/main/src/infrastructure/database/migrations/v3-recording-timings.ts)在 `requests` 追加首次请求起止、失败阶段、错误码与等待、响应头、下载和保存耗时。v2 升级前备份，v1 连续升级沿用本次 v1 备份。存量记录的新增字段为 NULL。等待回执包含等待响应头的时间，两者不相加。续传不改写首次请求耗时。
+  - [v4 迁移](../apps/main/src/infrastructure/database/index.ts)在备份后用新库同源定义更新 `guard_send` 和 `job_send`，保留原报价、授权时间和回执。既有 v1、v2 连续升级只做一次起始版本备份。
+  - 新建作品必须显式传入配音引擎。作品空间通过 `works:configure-engine` 提交改选或复制，主进程核对绑定、锁定和在途任务。旧报价不可跨平台复用。复制只传递创作资料，不复制付费权限和录音。
+  - v5 在同一事务内补齐作品、音色平台和首段成功锁定状态。旧库统一按千问解释，保留所有历史录音和回执。配音凭据通过 `settings:preflight-speech` 按引擎做本地检查，页面不接收密钥或凭据标识。方舟正式制作开放前，旧版制作单与参考音通道仅接受千问作品。
 - **受管资产存储（`infrastructure/storage/`）**：
   - 所有音频与图片按 SHA-256 去重原子落盘于 `<workRoot>` 并登记在 `assets` 表；作品级 `book.md` 存放在 `<workRoot>/projects/<workId>/book.md` 作为数据库权威稿的可重建磁盘副本；孤儿文件仅在确认数据库零引用后回收。
 
