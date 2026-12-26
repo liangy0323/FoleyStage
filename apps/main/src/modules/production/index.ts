@@ -19,5 +19,5 @@ export {
   readSegmentRecordingsMap,
 } from './recordings';
 export { readLatestResumableProductionRun, readProductionRunSnapshotFromDb } from './run-manager';
-export { fitSegments, MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS, planBoundaries } from './segment-limits';
+export { fitSegments, planBoundaries } from './segment-limits';
 export { createEpisodeProductionService } from './service';

@@ -1,6 +1,6 @@
 import type { EpisodeStudioDetail, SpeechEngine } from '@foleystage/shared';
 import type { VocalRole } from '@/types';
-import { MAX_NEXT_REFS } from './segment-limits';
+import { sceneAdapters } from './scene-adapters';
 
 /**
  * 组织单句演播指导，只引用触发者和动作，不把已经录过的原句或独立音效塞进朗读文本。
@@ -84,7 +84,7 @@ export const compileNextSegmentPrompt = (params: {
   }
   const lineParagraphs = params.lines.map((line, index) => {
     const slot = line.characterId ? slotsById.get(line.characterId) : slotsByName.get(line.characterName);
-    if (!slot || slot > MAX_NEXT_REFS) throw new Error('缺少角色的参考音色映射');
+    if (!slot || slot > sceneAdapters.qwen.policy.maxRefs) throw new Error('缺少角色的参考音色映射');
     const body = spokenBody(line.body);
     const previous = params.lines[index - 1];
     const carryNarration =
@@ -118,18 +118,14 @@ export function compileScenePrompt(
     throw new Error('原句顺序或正文缺失，请核对剧本。');
   if (roles.length && (roles.length !== used.size || [...used].some((id) => !id || !byId.has(id))))
     throw new Error('本段角色与选角不一致。');
-  const tag = (slot: number) => (engine === 'ark' ? '@音频' : '@voice') + slot;
+  const adapter = sceneAdapters[engine];
   const safe = (value: string) =>
     value
       .replace(/@(voice|音频)(?=\s*\d)/giu, '＠$1')
       .replace(/[\r\n]+/gu, ' ')
       .trim();
   const out: string[] = [];
-  if (roles.length)
-    out.push(
-      roles.map((r) => safe(r.characterName) + '固定使用 ' + tag(r.slot) + ' 的音色').join('，') +
-        '。所有发声者保持各自的音色，按下文演绎。'
-    );
+  if (roles.length) out.push(adapter.cast(roles.map((r) => ({ name: safe(r.characterName), slot: r.slot }))));
   if (segment.carryIn) out.push(safe(segment.carryIn));
   let i = 0;
   while (i < lines.length) {
@@ -147,7 +143,9 @@ export function compileScenePrompt(
         return [role.id, safe(role.name)];
       })
     );
-    const opening = scene.direction?.trim() ?? '';
+    // 连录续段保留各自的选角和演法，避免再次触发本场开头的动作。
+    const continuing = !i && segment.carryIn && detail.lines[segment.firstPosition - 2]?.sceneId === sceneId;
+    const opening = continuing ? '' : (scene.direction?.trim() ?? '');
     if (opening) out.push(safe(opening));
     if (!i && segment.sceneSound?.trim()) out.push(safe(segment.sceneSound));
     // 旧开场将声源描述和说话人写进演法，新稿则单独列出声源。
@@ -165,7 +163,6 @@ export function compileScenePrompt(
       const id = line.characterId!;
       const name = roster.get(id)!;
       const ref = byId.get(id);
-      const label = ref ? name + '（' + tag(ref.slot) + '）' : name;
       let direction = safe(actingDirection(detail, line, i === lines.length - 1)).replace(/[，。；：:]+$/u, '');
       if (inline && direction.startsWith(name)) direction = direction.slice(name.length);
       else direction = '，' + direction;
@@ -185,7 +182,7 @@ export function compileScenePrompt(
       ) {
         bodies.push(lines[i++].body);
       }
-      out.push(label + direction + '：“' + safe(bodies.join('')).replace(/[“”]/gu, '') + '”');
+      out.push(adapter.speech(name, ref?.slot, direction, safe(bodies.join('')).replace(/[“”]/gu, '')));
     }
     if (score?.ending && detail.lines[segment.firstPosition - 1 + i]?.sceneId !== sceneId) out.push(safe(score.ending));
   }

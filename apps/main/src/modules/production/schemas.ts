@@ -1,14 +1,12 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
-export const ADAPTER_VERSION = 3;
-
-/** 方舟尚未接入正式录音，任何制作入口都不得回退至千问。 */
+/** 旧版千问接口禁止代发方舟请求，方舟作品必须走统一制作入口。 */
 export const arkRecordingUnavailable = {
   ok: false as const,
   code: 'PRECHECK' as const,
-  message: '火山方舟录音尚未开放，本次未提交配音请求。',
-  issues: ['火山方舟录音尚未开放，本次未提交配音请求。'],
+  message: '此入口仅适用于千问，请从作品的制作页启动火山方舟录音。',
+  issues: ['此入口仅适用于千问，请从作品的制作页启动火山方舟录音。'],
   firstIssueLineId: null,
 };
 

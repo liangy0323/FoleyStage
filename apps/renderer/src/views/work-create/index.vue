@@ -90,11 +90,18 @@
               @update:model-value="handleModeUpdate"
             />
           </div>
-          <small v-if="hasText" class="u-tabular">{{ raw.length.toLocaleString() }} 字</small>
+          <small v-if="hasText" class="u-tabular"
+            >{{ previewOnly ? '仅预览开头 · 全文 ' : '' }}{{ raw.length.toLocaleString() }} 字</small
+          >
+          <base-button v-if="previewOnly" size="sm" :disabled="isSubmitting || isReadingFile" @click="handleText('')"
+            >清空原稿</base-button
+          >
         </div>
 
         <textarea
-          :value="raw"
+          :value="preview"
+          :readonly="previewOnly"
+          @paste="handleManuscriptPaste"
           :disabled="isReadingFile || isSubmitting"
           aria-label="单集原稿"
           placeholder="粘贴本集小说原文或剧本，原稿将独立保留。"
@@ -126,7 +133,9 @@
             @drop.prevent="handleDrop"
           >
             <textarea
-              :value="raw"
+              :value="preview"
+              :readonly="previewOnly"
+              @paste="handleManuscriptPaste"
               :disabled="isReadingFile || isSubmitting"
               aria-label="原稿正文"
               :placeholder="
@@ -142,6 +151,7 @@
                 {{ fileName ? '更换文件' : '选择文件' }}
               </base-button>
               <small>{{ fileName || 'TXT / MD' }}</small>
+              <small v-if="previewOnly">仅预览开头 · 已保留全文</small>
               <small v-if="hasText" class="u-tabular">{{ raw.length.toLocaleString() }} 字</small>
             </div>
           </div>
@@ -200,12 +210,12 @@
 
         <story-review
           v-model="storyDraft"
-          :synopsis="synopsis"
+          v-model:synopsis="synopsis"
           v-model:confirmed="storyConfirmed"
           :title="title"
-          :author="author"
+          v-model:author="author"
           :raw="raw"
-          :busy="isSubmitting"
+          :busy="isSubmitting || isReadingFile"
         />
         <speech-engine-picker v-if="storyConfirmed" v-model="speechEngine" :disabled="isSubmitting" />
 
@@ -213,29 +223,10 @@
           <summary>
             <base-icon icon="ChevronRight" :size="16" aria-hidden="true" />
             更多作品信息
-            <small>
-              {{ storyConfirmed ? '已确认首版故事档案 · 作者、封面与简介' : '作者、封面、简介与联网搜索' }}
-            </small>
+            <small> 封面与简介 </small>
           </summary>
           <div class="work-create__info">
             <div class="work-fields">
-              <header>
-                <h2>作品资料</h2>
-                <base-button size="sm" :disabled="isSubmitting || researching" @click="handleOpenResearch">
-                  <base-icon icon="Globe" :size="14" aria-hidden="true" />联网搜索
-                </base-button>
-              </header>
-              <label>
-                作者
-                <base-input
-                  v-model="author"
-                  maxlength="120"
-                  :disabled="isSubmitting"
-                  aria-label="作者"
-                  placeholder="输入原作者姓名（选填）"
-                  clearable
-                />
-              </label>
               <label class="work-fields__intro">
                 作品简介
                 <textarea
@@ -332,105 +323,19 @@
         </template>
       </footer>
     </main>
-
-    <base-dialog
-      v-model="researchOpen"
-      :title="missingAuthor ? '补充作者信息' : '核对作品资料'"
-      align-center
-      :width="520"
-    >
-      <div v-if="missingAuthor" class="work-fields">
-        <p>缺少作者信息，可能搜到同名小说。补充作者后再搜索会更准确；仅发送书名与作者，绝不上传原稿。</p>
-        <base-input
-          v-model="researchAuthorDraft"
-          maxlength="120"
-          aria-label="补充作者姓名"
-          placeholder="请输入作者姓名"
-          @keydown.enter.prevent="handleConfirmAuthorAndSearch"
-        />
-      </div>
-      <div v-else-if="researching" class="work-fields" role="status">
-        <div style="display: flex; align-items: center; gap: 10px; padding: 14px 0">
-          <base-loading :size="16" />
-          <task-time :task-id="researchOp" :key="researchOp" fallback="正在检索公开书目（不上传原稿）" />
-        </div>
-      </div>
-      <div v-else-if="researchError" class="work-fields" role="alert">
-        <p>{{ researchError }}</p>
-        <small>可以关闭弹窗继续手动建剧，或配置模型后重试。</small>
-      </div>
-      <div v-else-if="researchResult" class="work-fields">
-        <strong>《{{ title.trim() }}》 · {{ author.trim() }}</strong>
-        <template v-if="researchResult.found">
-          <p>{{ researchResult.summary }}</p>
-          <pre
-            v-if="researchResult.outlineMd"
-            style="
-              white-space: pre-wrap;
-              max-height: 200px;
-              overflow: auto;
-              padding: 10px 12px;
-              border-radius: 8px;
-              background: var(--bg-field);
-              font-size: 13px;
-              line-height: 1.6;
-            "
-            >{{ researchResult.outlineMd }}</pre
-          >
-          <small>{{ researchResult.sourceNote || '确认采用后将作为第一版故事档案，且不覆盖已手填简介。' }}</small>
-        </template>
-        <template v-else>
-          <p>
-            {{
-              researchResult.sourceNote ||
-              '未找到可靠公开资料，不编造剧情。你可以继续建剧，导入原稿后自动建立故事档案。'
-            }}
-          </p>
-        </template>
-      </div>
-      <template #footer>
-        <base-button @click="researchOpen = false">取消</base-button>
-        <base-button
-          v-if="missingAuthor"
-          variant="primary"
-          :disabled="!researchAuthorDraft.trim()"
-          @click="handleConfirmAuthorAndSearch"
-        >
-          开始搜索
-        </base-button>
-        <base-button v-else-if="researchErrorCode === 'CONFIG'" variant="primary" @click="handleOpenModelSettings">
-          前往配置模型
-        </base-button>
-        <base-button v-else-if="researchError" variant="primary" @click="runResearch"> 重试搜索 </base-button>
-        <base-button
-          v-else-if="researchResult && researchResult.found"
-          variant="primary"
-          @click="handleConfirmAdoptResearch"
-        >
-          确认采用
-        </base-button>
-      </template>
-    </base-dialog>
   </base-page>
 </template>
 
 <script setup lang="ts">
-import TaskTime from '@/components/business/task-time.vue';
 import StoryReview from './story-review.vue';
 import SpeechEnginePicker from '@/components/business/speech-engine-picker/index.vue';
 import BookReview from '@/components/business/book-review/index.vue';
 import CoverPicker from '@/components/business/cover-picker/index.vue';
 import RoleReview from '@/components/business/role-review/index.vue';
-import { toast } from '@/composables';
-import { extractWorkErrorMessage, getWorksService } from '@/services';
-import { useAppStore, useSettingsStore } from '@/stores';
 import type { WorkDefaultMode } from '@foleystage/shared';
 import type { SegmentedOption } from '@/types';
 
 import { useWorkCreate } from './composables/use-work-create';
-
-const appStore = useAppStore();
-const settingsStore = useSettingsStore();
 
 const {
   existingWork,
@@ -475,20 +380,23 @@ const {
   handleCreateSingleEpisode,
   handleOpenBookReview,
   handleImportBook,
-  handleAdoptResearch,
 } = useWorkCreate();
+
+// 不让浏览器对整本长篇排版或执行拼写检查，分集和提交始终使用完整原稿。
+const editableLimit = 50000;
+const previewOnly = computed(() => raw.value.length > editableLimit);
+const preview = computed(() => (previewOnly.value ? raw.value.slice(0, 6000) : raw.value));
+const handleManuscriptPaste = (event: ClipboardEvent): void => {
+  const input = event.target;
+  if (!(input instanceof HTMLTextAreaElement) || input.readOnly || input.disabled) return;
+  const text = event.clipboardData?.getData('text/plain');
+  if (!text || input.value.length + text.length <= editableLimit) return;
+  event.preventDefault();
+  handleText(input.value.slice(0, input.selectionStart) + text + input.value.slice(input.selectionEnd));
+};
 
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput');
 const dragging = ref(false);
-
-const researchOpen = ref(false);
-const missingAuthor = ref(false);
-const researchAuthorDraft = ref('');
-const researchOp = ref('');
-const researching = ref(false);
-const researchError = ref('');
-const researchErrorCode = ref('');
-const researchResult = ref<{ found: boolean; summary: string; outlineMd: string; sourceNote: string } | null>(null);
 
 const modeDescriptions: Record<WorkDefaultMode, string> = {
   script: '保留角色署名、台词和已有演播指导。',
@@ -540,93 +448,6 @@ const handleTitleEnter = (event: KeyboardEvent): void => {
   if (hasText.value || !canCreateEmpty.value) return;
   event.preventDefault();
   void handleCreateEmpty();
-};
-
-let searchId = 0;
-watch(
-  [title, author, researchOpen],
-  () => {
-    searchId++;
-    researching.value = false;
-    researchResult.value = null;
-  },
-  { flush: 'sync' }
-);
-
-const runResearch = async (): Promise<void> => {
-  const id = ++searchId;
-  researchOp.value = crypto.randomUUID();
-  researching.value = true;
-  researchError.value = '';
-  researchErrorCode.value = '';
-  researchResult.value = null;
-  try {
-    const active = settingsStore.activeModel;
-    const res = await getWorksService().researchBook({
-      operationId: researchOp.value,
-      title: title.value.trim(),
-      author: author.value.trim(),
-      providerId: active?.id,
-      model: active?.model,
-      effort: active?.effort ?? null,
-    });
-    if (id !== searchId) return;
-    if (!res.ok) {
-      researchErrorCode.value = res.code;
-      researchError.value = res.message;
-      return;
-    }
-    researchResult.value = {
-      found: res.found,
-      summary: res.summary,
-      outlineMd: res.outlineMd,
-      sourceNote: res.sourceNote,
-    };
-  } catch (error) {
-    if (id !== searchId) return;
-    researchError.value = extractWorkErrorMessage(error, '联网搜索失败，请重试或手动填写作品资料。');
-  } finally {
-    if (id === searchId) researching.value = false;
-  }
-};
-
-const handleOpenResearch = (): void => {
-  if (!title.value.trim()) {
-    toast.info('请先填写作品名称');
-    return;
-  }
-  researchError.value = '';
-  researchErrorCode.value = '';
-  researchResult.value = null;
-  if (!author.value.trim()) {
-    missingAuthor.value = true;
-    researchAuthorDraft.value = '';
-    researchOpen.value = true;
-    return;
-  }
-  missingAuthor.value = false;
-  researchOpen.value = true;
-  void runResearch();
-};
-
-const handleConfirmAuthorAndSearch = (): void => {
-  if (!researchAuthorDraft.value.trim()) return;
-  author.value = researchAuthorDraft.value.trim();
-  missingAuthor.value = false;
-  void runResearch();
-};
-
-const handleConfirmAdoptResearch = (): void => {
-  if (!researchResult.value || !researchResult.value.found) return;
-  const { summary, outlineMd, sourceNote } = researchResult.value;
-  handleAdoptResearch(summary, [outlineMd || summary, sourceNote].join('\n\n'));
-  researchOpen.value = false;
-  toast.success('已采用作品资料，建剧时将带入第一版故事档案');
-};
-
-const handleOpenModelSettings = (): void => {
-  researchOpen.value = false;
-  appStore.openSettings('models');
 };
 </script>
 

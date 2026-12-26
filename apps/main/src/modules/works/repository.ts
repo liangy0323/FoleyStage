@@ -11,7 +11,7 @@ const formatDurationText = (durationMs: number): string => {
   return [Math.floor(totalSec / 60), totalSec % 60].map((value) => String(value).padStart(2, '0')).join(':');
 };
 
-const readWorkEpisodes = (db: DatabaseSync, workId: string): WorkEpisodeSummary[] => {
+const readWorkEpisodes = (db: DatabaseSync, workId: string, includeExcerpts: boolean): WorkEpisodeSummary[] => {
   const rows = db
     .prepare(
       `SELECT
@@ -23,34 +23,25 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string): WorkEpisodeSummary[
          e.last_edited_at,
          m.duration_ms,
          ${CURRENT_MIX_REVISION} AS mix_script_rev,
-         (SELECT s.end_offset - s.start_offset FROM sources s
-          WHERE s.work_id = e.work_id AND s.episode_id = e.id
-          ORDER BY s.rev DESC LIMIT 1) AS char_count,
-         (SELECT substr(ms.body, s.start_offset + 1, min(1800, s.end_offset - s.start_offset))
-          FROM sources s
-          JOIN manuscripts ms ON ms.work_id = s.work_id AND ms.id = s.manuscript_id
-          WHERE s.work_id = e.work_id AND s.episode_id = e.id
-          ORDER BY s.rev DESC LIMIT 1) AS raw_excerpt
+         s.end_offset - s.start_offset AS char_count,
+         s.manuscript_id, s.start_offset
        FROM episodes e
+       LEFT JOIN sources s ON s.work_id=e.work_id AND s.episode_id=e.id AND s.rev=(
+         SELECT max(latest.rev) FROM sources latest WHERE latest.work_id=e.work_id AND latest.episode_id=e.id
+       )
        LEFT JOIN mixes m ON m.work_id = e.work_id AND m.episode_id = e.id AND m.rev = e.mix_rev
        WHERE e.archived_at IS NULL AND e.work_id = ?
        ORDER BY (e.last_edited_at IS NULL) ASC, e.last_edited_at DESC, e.number DESC`
     )
     .all(workId);
 
-  return rows.map((row): WorkEpisodeSummary => {
+  const episodes = rows.map((row): WorkEpisodeSummary => {
     const durationMs = Number(row.duration_ms ?? 0);
     const scriptRev = row.script_rev === null ? null : Number(row.script_rev);
     const mixRev = row.mix_rev === null ? null : Number(row.mix_rev);
     const mixScriptRev = row.mix_script_rev === null ? null : Number(row.mix_script_rev);
     const status =
       scriptRev === null ? 'planned' : mixRev === null ? 'draft' : mixScriptRev === scriptRev ? 'ready' : 'changed';
-    const excerpt = productionText(String(row.raw_excerpt ?? ''))
-      .replace(/^\s*(?:#+\s*)?第[\d零〇一二三四五六七八九十百千万两\s]+[章节回集卷][^\r\n]*[\r\n]+/u, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 140);
-
     return {
       id: String(row.id),
       index: Number(row.number),
@@ -63,14 +54,46 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string): WorkEpisodeSummary[
       mixRev,
       status,
       charCount: Number(row.char_count ?? 0),
-      excerpt,
     };
   });
+
+  // 工作台和侧栏只需要分集元数据，不能为了刷新列表去读所有作品的原稿。
+  if (!includeExcerpts) return episodes;
+
+  // 同一原稿只读取一次。分集偏移是 UTF-16，不能用按码点计数的 SQLite substr。
+  const groups = new Map<string, number[]>();
+  rows.forEach((row, index) => {
+    if (row.manuscript_id === null) return;
+    const id = String(row.manuscript_id);
+    const indices = groups.get(id);
+    if (indices) indices.push(index);
+    else groups.set(id, [index]);
+  });
+  const readBody = db.prepare('SELECT body FROM manuscripts WHERE work_id=? AND id=?');
+  for (const [id, indices] of groups) {
+    const body = String(readBody.get(workId, id)?.body ?? '');
+    for (const index of indices) {
+      const start = Number(rows[index].start_offset);
+      const excerpt = body.slice(start, start + Math.min(1800, Number(rows[index].char_count)));
+      episodes[index].excerpt = productionText(excerpt)
+        .replace(/^\s*(?:(?:-{6,}|={6,}|正文)\s+)+/u, '')
+        .replace(/^\s*(?:#+\s*)?第[\d零〇一二三四五六七八九十百千万两\s]+[章节回集卷][^\r\n]*[\r\n]+/u, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 140);
+    }
+  }
+  return episodes;
 };
 
-const toWorkSummary = async (db: DatabaseSync, root: string, row: Record<string, unknown>): Promise<WorkSummary> => {
+const toWorkSummary = async (
+  db: DatabaseSync,
+  root: string,
+  row: Record<string, unknown>,
+  includeExcerpts = false
+): Promise<WorkSummary> => {
   const id = String(row.id);
-  const episodes = readWorkEpisodes(db, id);
+  const episodes = readWorkEpisodes(db, id, includeExcerpts);
   const coverAssetId = row.cover_asset_id ? String(row.cover_asset_id) : null;
   const coverUrl = coverAssetId ? await readImageDataUrl(db, root, coverAssetId) : undefined;
 
@@ -162,7 +185,7 @@ export const getWorkDetail = async (db: DatabaseSync, rawId: string): Promise<Wo
 
   if (!row) return null;
 
-  const summary = await toWorkSummary(db, root, row);
+  const summary = await toWorkSummary(db, root, row, true);
   const characters = await listWorkCharacters(db, id, root);
   const totalDurationMs = summary.episodes.reduce((sum, ep) => sum + ep.durationMs, 0);
   const outlineMd = row.outline_md === null ? null : String(row.outline_md);

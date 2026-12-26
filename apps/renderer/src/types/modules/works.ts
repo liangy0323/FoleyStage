@@ -22,12 +22,21 @@ export interface StoryDraft {
 export interface StoryPrefillController {
   model: ComputedRef<ChatModelSettings | null>;
   running: Ref<number>;
+  searching: Ref<boolean>;
+  taskId: Ref<string>;
+  resultSource: Ref<{ summary: string; url: string } | undefined>;
+  feedback: Ref<string>;
+  handleSearch: () => Promise<void>;
+  handleStop: () => void;
   stopped: Ref<boolean>;
   error: Ref<string>;
   locked: ComputedRef<boolean>;
   previous: Ref<StoryDraft | undefined>;
   content: ComputedRef<string>;
   total: ComputedRef<number>;
+  fullText: Ref<boolean>;
+  longBook: ComputedRef<boolean>;
+  sampled: ComputedRef<boolean>;
   handleImport: (event: Event) => Promise<void>;
   handleOrganize: () => Promise<void>;
   handleRestore: () => void;
@@ -405,9 +414,4 @@ export interface WorkCreateController {
     cast?: DraftCastCharacter[],
     opening?: string
   ) => Promise<void>;
-
-  /**
-   * 采用联网查书核对后的简介与首版故事档案（不覆盖作者已手填简介）
-   */
-  handleAdoptResearch: (summary: string, outlineMd: string) => void;
 }

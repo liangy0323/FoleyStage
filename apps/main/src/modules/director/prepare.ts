@@ -1,5 +1,6 @@
 import { stepUsageJson } from '@/agent/runtime/step-usage';
-import { cleanManuscript, getThinkingCapability, SPEECH_REFERENCE_LIMITS } from '@foleystage/shared';
+import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
+import { cleanManuscript, getThinkingCapability } from '@foleystage/shared';
 import type {
   EpisodeDirectorContext,
   EpisodePrepareProgress,
@@ -201,7 +202,7 @@ export const runPrepareEpisode = async (
   let cleanBody = cleanManuscript(episodeBody).text;
   // 已明确指定旧协议的历史请求和旧检查点仍按原协议回放。
   let performance = parsed.data.compactPlan === undefined;
-  const maxVoices = workRow.speech_engine === 'ark' ? SPEECH_REFERENCE_LIMITS.ark : SPEECH_REFERENCE_LIMITS.qwen;
+  const policy = workRow.speech_engine === 'ark' ? RECORDING_POLICIES.ark : RECORDING_POLICIES.qwen;
   // 高思考时推理与正文共用输出额度。按实测的续段消耗预留空间，避免大段超限后整段重发。
   const capability = getThinkingCapability(config.provider, config.model);
   const effort = config.effort ?? capability.defaultLevel;
@@ -241,6 +242,7 @@ export const runPrepareEpisode = async (
 
   let staleCheckpoint = false;
   let tailReplanned = false;
+  let correction: { chunkKey: string; step: number; hint: string } | undefined;
   let attempt = 1;
   let stepNo = 0;
   const checkpointChunks = new Map<string, ChunkCheckpointData>();
@@ -284,6 +286,31 @@ export const runPrepareEpisode = async (
             db.prepare('SELECT coalesce(max(step_no), 0) AS n FROM ai_steps WHERE run_id = ?').get(operationId)?.n ?? 0
           );
 
+          // 首段失败时可能还没有草稿。仅在用户主动续做时提示本段的脱敏错误。
+          if (
+            performance &&
+            (existingRun.reason_code === 'INVALID_OUTPUT' || existingRun.reason_code === 'INCOMPLETE_COVERAGE')
+          ) {
+            const failed = db
+              .prepare(
+                `SELECT step_no, chunk_key, json_extract(context_meta_json, '$.validation') AS validation
+               FROM ai_steps WHERE run_id=? AND attempt=? AND phase='plan' AND kind='model'
+               AND state='failed' AND error_code=? ORDER BY step_no DESC LIMIT 1`
+              )
+              .get(operationId, expectedAttempt, existingRun.reason_code);
+            if (failed) {
+              correction = {
+                step: Number(failed.step_no),
+                chunkKey: String(failed.chunk_key),
+                hint:
+                  typeof failed.validation === 'string'
+                    ? failed.validation.slice(0, 160)
+                    : existingRun.reason_code === 'INCOMPLETE_COVERAGE'
+                      ? '原句覆盖不完整'
+                      : '上一次回复格式不完整',
+              };
+            }
+          }
           const draftRow = db
             .prepare('SELECT pending_json FROM episode_drafts WHERE work_id = ? AND episode_id = ?')
             .get(workId, episodeId);
@@ -309,8 +336,8 @@ export const runPrepareEpisode = async (
               for (const [ck, data] of Object.entries(payload.chunks)) {
                 checkpointChunks.set(ck, data);
               }
-              // 旧版本可能留下超长的失败段和极短的尾段。只重排尚未验收的连续尾稿。
               const next = checkpointChunks.size;
+              // 旧版本可能留下超长的失败段和极短的尾段。只重排尚未验收的连续尾稿。
               if (
                 performance &&
                 boundContinuation &&
@@ -522,6 +549,7 @@ export const runPrepareEpisode = async (
 
     const existingCharacters = readWorkCharactersContext(db, workId);
     const knownNames = new Set(existingCharacters.flatMap((c) => [c.name, ...c.aliases]));
+    const voiceByName = new Map(existingCharacters.map((c) => [c.name, c.voiceId]));
     const aliasesByChar = new Map(existingCharacters.map((c) => [c.id, c.aliases]));
     const activeActingMemory = readPerformanceMemoryContext(db, workId);
     const localLibrary = performance ? [] : readAssetCandidatesContext(db, 80);
@@ -570,10 +598,11 @@ export const runPrepareEpisode = async (
       const prevChunk = chunk.index > 0 ? checkpointChunks.get(`chunk-${chunk.index - 1}`) : undefined;
       const previousTail = prevChunk ? buildPreviousTail(prevChunk.parsed.lines, 4) : [];
 
-      const scenePlan = performance ? createPerformancePlan(chunk, mode, maxVoices, knownNames) : null;
+      const scenePlan = performance ? createPerformancePlan(chunk, mode, policy, knownNames, voiceByName) : null;
       if (scenePlan && !scenePlan.rows.length) return pauseOrFail('paused', 'INCOMPLETE_COVERAGE');
       const index = !performance && mode === 'script' ? scriptIndex(chunk.text, knownNames) : null;
       const candidate = compact ? createCompactPlan(chunk, mode) : null;
+      const correcting = correction?.chunkKey === chunk.key ? correction : undefined;
       const builtContext = buildPrepareChunkContext({
         workId,
         episodeId,
@@ -590,8 +619,18 @@ export const runPrepareEpisode = async (
           ? {
               lines: scenePlan.lines,
               ...(scenePlan.stageNotes.length ? { stageNotes: scenePlan.stageNotes } : {}),
-              maxVoices,
+              maxVoices: policy.maxRefs,
               previous: prevChunk ? performanceTail(prevChunk.parsed, chunk.index === 1) : undefined,
+              ...(correcting
+                ? {
+                    correction: {
+                      issue: correcting.hint,
+                      expectedLineCount: scenePlan.rows.length,
+                      required:
+                        '仅重新规划本段。返回顶层 voices 和非空 scenes 数组，每场包含 opening、beats、ending。原句从 1 到 expectedLineCount 逐一覆盖，不重排、漏读或重读。',
+                    },
+                  }
+                : {}),
             }
           : undefined,
         planFormat: scenePlan ? 'performance' : index ? 'indexed_script' : candidate ? 'compact' : 'full',
@@ -634,6 +673,7 @@ export const runPrepareEpisode = async (
           effort: planConfig.effort ?? 'default',
           balanced: useBalanced,
           retryOfStep,
+          correctionOfStep: correcting?.step,
         }),
         stepStart
       );
@@ -726,10 +766,11 @@ export const runPrepareEpisode = async (
       let anchors: AnchoredLineRange[];
       let complete = true;
       let ignoredReplies = 0;
+      let normalizedLayout = false;
       try {
         const json = extractJsonObject(outcome.text, !!scenePlan);
         if (scenePlan) {
-          ({ parsed: parsedChunk, anchors, complete, ignoredReplies } = scenePlan.parse(json));
+          ({ parsed: parsedChunk, anchors, complete, ignoredReplies, normalizedLayout } = scenePlan.parse(json));
         } else if (compactPlan) {
           ({ parsed: parsedChunk, anchors, complete } = compactPlan.parse(json));
         } else {
@@ -833,6 +874,7 @@ export const runPrepareEpisode = async (
             firstLineMs,
             indexed: !!index,
             ignoredReplies,
+            normalizedLayout,
           }),
           stepEnd,
           stepEnd

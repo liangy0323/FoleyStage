@@ -20,15 +20,9 @@ import { rootOf, WorkError } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
 import { renderAndCommitMix } from './mix-commit';
 import { planAuthorizedScope } from './vocal-planner';
+import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import { executeSendingRequest } from './recordings';
-import {
-  ADAPTER_VERSION,
-  cancelQuoteSchema,
-  confirmProduceSchema,
-  hashJson,
-  planProduceSchema,
-  readMixAudioSchema,
-} from './schemas';
+import { cancelQuoteSchema, confirmProduceSchema, hashJson, planProduceSchema, readMixAudioSchema } from './schemas';
 
 export const createProduceActions = (
   db: DatabaseSync,
@@ -434,7 +428,7 @@ export const createProduceActions = (
           refs: Array<{ slot: number; assetId: string; sha256: string; mime: string }>;
         },
       }));
-      if (parsedJobs.some((j) => j.compiled.adapterVersion !== ADAPTER_VERSION)) {
+      if (parsedJobs.some((j) => j.compiled.adapterVersion !== RECORDING_POLICIES.qwen.adapterVersion)) {
         return {
           state: 'expired',
           code: 'STALE',

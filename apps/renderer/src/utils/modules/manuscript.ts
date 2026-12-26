@@ -8,10 +8,32 @@ import type { ManuscriptPart, ParsedManuscript } from '@/types';
 const CHAPTER_HEADING =
   /^[ \t\u3000]*(?:#{1,6}[ \t]+)?第[ \t]*[零〇一二三四五六七八九十百千万两\d]+[ \t]*([章节集回卷])(?:[ \t\u3000·:：、—-][^\r\n]*|(?<=章)[^。；\r\n]{1,36}。?)?[ \t]*\r?$/gmu;
 
+/** 部分 TXT 每章前都有同一种分隔线。先核对目录规律，再接纳卷名前缀、错别字标题与番外。 */
+const separatedChapters = (body: string): ManuscriptPart[] => {
+  const pattern = /^(-{6,}|={6,})[ \t]*\r?\n(?:[ \t]*\r?\n){0,3}[ \t\u3000]*([^\r\n]{1,110})\r?$/gm;
+  const marks: ManuscriptPart[] = [];
+  let separator = '';
+  let recognized = 0;
+  for (const match of body.matchAll(pattern)) {
+    const title = match[2].trim();
+    if (!title || (!marks.length && /^(正文|目录|正文卷)$/.test(title))) continue;
+    separator ||= match[1];
+    if (match[1] !== separator) return [];
+    if (/^(?:[\p{L}\d·]{1,16}[ \t\u3000]+)?第[ \t]*[零〇一二三四五六七八九十百千万两\d]+[ \t]*[章节集回]/u.test(title))
+      recognized++;
+    const previous = marks.at(-1);
+    if (previous) previous.end = match.index;
+    marks.push({ start: previous ? match.index : 0, end: body.length, title });
+  }
+  return recognized >= 3 && recognized >= marks.length * 0.8 ? marks : [];
+};
+
 /**
  * 在本地解析粘贴或导入的原稿，输出连续无重叠的建议分集区间（不调用模型，不改写原文）。
  */
 export const readManuscript = (body: string): ParsedManuscript => {
+  const separated = separatedChapters(body);
+  if (separated.length) return { body, parts: separated };
   const headings = [...body.matchAll(CHAPTER_HEADING)];
   // 章与卷并存时，卷名保留在原文中不单独成集；仅有卷时按卷切分。
   const chapters = headings.filter((match) => match[1] !== '卷');

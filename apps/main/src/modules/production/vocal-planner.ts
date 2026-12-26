@@ -12,8 +12,9 @@ import { SettingsError } from '@/modules/settings';
 import { NEXT } from '@/modules/voices/qwen';
 import { readAudio } from '@/infrastructure/storage';
 import { rootOf } from '@/modules/works/shared';
-import { ARK_MODEL, buildArkRequest } from './audio-request';
-import { SPEECH_REFERENCE_LIMITS, VOICE_RATES } from '@foleystage/shared';
+import { ARK_MODEL, PromptLimitError } from './audio-request';
+import { sceneAdapters } from './scene-adapters';
+import { VOICE_RATES } from '@foleystage/shared';
 import type {
   PlannedVocalSegmentJob,
   ResolvedVoiceReference,
@@ -23,9 +24,9 @@ import type {
 } from '@/types';
 import { actingDirection, compileNextSegmentPrompt, compileScenePrompt } from './prompt-compiler';
 import { resolveAuthorizedVoiceRef } from './references';
-import { arkRecordingUnavailable, ADAPTER_VERSION, hashJson, PENDING_REQUEST_SQL } from './schemas';
+import { arkRecordingUnavailable, hashJson, PENDING_REQUEST_SQL } from './schemas';
 import { computeVocalScopeHash } from './scope-hash';
-import { planBoundaries, MAX_NEXT_REFS, MAX_SEGMENT_ESTIMATED_MS } from './segment-limits';
+import { planBoundaries } from './segment-limits';
 
 /**
  * 纯只读人声范围规划（零数据库写入、零计费请求）：
@@ -135,7 +136,7 @@ export const planVocalScope = async (
     const check = planBoundaries(
       detail.lines.slice(seg.firstPosition - 1, seg.lastPosition),
       voices,
-      SPEECH_REFERENCE_LIMITS[engine]
+      sceneAdapters[engine].policy
     );
     if (check.reason) {
       const message =
@@ -218,15 +219,10 @@ export const planVocalScope = async (
       if (valid && detail.context?.performance && row) {
         const input = JSON.parse(String(row.compiled_input_json)) as PlannedVocalSegmentJob['compiledInput'];
         const refs = ref.all(seg.recording.requestId);
-        const active = new Set(seg.lineIds.map((id) => lineById.get(id)?.characterId));
-        const roles = detail.work.characters
-          .filter((c) => active.has(c.id))
-          .map((c) => ({
-            characterId: c.id,
-            characterName: c.name,
-            voiceId: c.voiceId!,
-            slot: Number(refs.find((r) => r.voice_id === c.voiceId)?.slot),
-          }));
+        const roles = sceneAdapters.qwen.roles(
+          seg.lineIds.map((id) => lineById.get(id)!.characterId!),
+          charById
+        );
         valid =
           input.model === NEXT &&
           input.sampleRate === 48000 &&
@@ -234,7 +230,7 @@ export const planVocalScope = async (
           input.channels === 2 &&
           refs.length === input.refs?.length &&
           refs.every((r, i) => input.refs[i].sha256 === r.sha256 && input.refs[i].voiceVersion === r.voice_version) &&
-          roles.every((r) => r.slot > 0) &&
+          roles.every((r) => refs[r.slot - 1]?.voice_id === r.voiceId && refs[r.slot - 1].slot === r.slot) &&
           compileScenePrompt(detail, seg, roles, 'qwen') === input.textPrompt;
       }
       if (valid) {
@@ -290,12 +286,11 @@ export const planVocalScope = async (
     );
     const plannedJobs: ArkSegmentPlan[] = [];
     for (const { seg, index } of targetSegments) {
-      const ids = new Set(seg.lineIds.map((id) => lineById.get(id)!.characterId));
+      const ids = seg.lineIds.map((id) => lineById.get(id)!.characterId!);
       const speakers: string[] = [];
       const versions: string[] = [];
       const roles: VocalRole[] = [];
-      for (const char of detail.work.characters) {
-        if (!ids.has(char.id)) continue;
+      for (const char of sceneAdapters.ark.castOrder(ids, detail.work.characters)) {
         const voice = preset.get(char.voiceId!, ARK_MODEL);
         if (!voice)
           return fail('REFERENCE', '火山方舟预置音色不可用，请为「' + char.name + '」重新选声。', seg.firstLineId);
@@ -307,7 +302,8 @@ export const planVocalScope = async (
         roles.push({ characterId: char.id, characterName: char.name, voiceId: char.voiceId!, slot: pos + 1 });
       }
       try {
-        const request = buildArkRequest(compileScenePrompt(detail, seg, roles, 'ark'), speakers);
+        const prompt = compileScenePrompt(detail, seg, roles, 'ark');
+        const request = sceneAdapters.ark.buildRequest(prompt, speakers);
         const frozen =
           !forceRerecord && seg.recording
             ? db
@@ -351,7 +347,7 @@ export const planVocalScope = async (
         });
       } catch (err) {
         return fail(
-          'REFERENCE',
+          err instanceof PromptLimitError ? 'LIMIT' : 'REFERENCE',
           '第 ' + (index + 1) + ' 段：' + (err instanceof Error ? err.message : '火山声音脚本无效。'),
           seg.firstLineId
         );
@@ -460,61 +456,40 @@ export const planVocalScope = async (
       continue;
     }
 
-    const estimatedMs = seg.estimatedMs ?? segLines.reduce((sum, l) => sum + Math.max(1200, l.body.length * 240), 0);
-    if (estimatedMs > MAX_SEGMENT_ESTIMATED_MS) {
-      const msg =
-        params.scope === 'trial'
-          ? `本段预估时长约 ${Math.round(estimatedMs / 1000)} 秒，超过千问 Next 单次 120 秒上限，请先在合适位置拆段后再试制。`
-          : `第 ${segIndex + 1} 段（第 ${seg.firstPosition}–${seg.lastPosition} 句）预估时长约 ${Math.round(estimatedMs / 1000)} 秒，超过千问 Next 单次 120 秒上限，请先拆段。`;
-      return { ok: false, code: 'LIMIT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
-    }
-
-    const voiceSlotMap = new Map<string, number>();
-    const roleSlots: Array<{ characterId: string; characterName: string; voiceId: string; slot: number }> = [];
+    const roleSlots = sceneAdapters.qwen.roles(
+      segLines.map((line) => line.characterId!),
+      charById
+    );
+    const voiceSlotMap = new Map(roleSlots.map((role) => [role.voiceId, role.slot]));
     const segResolvedRefs: ResolvedVoiceReference[] = [];
 
-    for (const line of segLines) {
-      const char = charById.get(line.characterId!)!;
-      const voiceId = char.voiceId!;
-      let slot = voiceSlotMap.get(voiceId);
-      if (slot === undefined) {
-        slot = voiceSlotMap.size + 1;
-        if (slot > MAX_NEXT_REFS) {
-          const msg =
-            params.scope === 'trial'
-              ? `本段共需 ${slot} 种不同参考音色，超过千问 Next 单次最多 ${MAX_NEXT_REFS} 条参考上限，请先拆段后再试制。`
-              : `第 ${segIndex + 1} 段（第 ${seg.firstPosition}–${seg.lastPosition} 句）超过千问 Next 单次最多 ${MAX_NEXT_REFS} 条参考音色上限，请先拆段。`;
-          return { ok: false, code: 'LIMIT', message: msg, firstIssueLineId: seg.firstLineId, issues: [msg] };
-        }
-        voiceSlotMap.set(voiceId, slot);
+    for (const { characterId, voiceId, slot } of roleSlots) {
+      if (segResolvedRefs.some((r) => r.slot === slot)) continue;
+      const char = charById.get(characterId)!;
 
-        let resolved = resolvedRefCache.get(voiceId);
-        if (!resolved) {
-          resolved = await resolveAuthorizedVoiceRef(db, root, workspaceId, char.name, voiceId);
-          resolvedRefCache.set(voiceId, resolved);
-        }
-        if (!resolved.ok) {
-          if (resolved.code === 'RIGHTS') rightsFailure = true;
-          if (!refIssues.includes(resolved.message)) refIssues.push(resolved.message);
-        } else {
-          segResolvedRefs.push({ slot, characterId: char.id, characterName: char.name, ...resolved });
-          if (!uniqueDisclosures.has(voiceId)) {
-            uniqueDisclosures.set(voiceId, {
-              slot: params.scope === 'trial' ? slot : uniqueDisclosures.size + 1,
-              characterId: char.id,
-              characterName: char.name,
-              voiceId: resolved.voiceId,
-              voiceName: resolved.voiceName,
-              source: resolved.source,
-              durationMs: resolved.durationMs,
-              bytes: resolved.bytes,
-              rightsRef: resolved.rightsRef,
-            });
-          }
-        }
+      let resolved = resolvedRefCache.get(voiceId);
+      if (!resolved) {
+        resolved = await resolveAuthorizedVoiceRef(db, root, workspaceId, char.name, voiceId);
+        resolvedRefCache.set(voiceId, resolved);
       }
-      if (!roleSlots.some((r) => r.characterId === char.id)) {
-        roleSlots.push({ characterId: char.id, characterName: char.name, voiceId, slot });
+      if (!resolved.ok) {
+        if (resolved.code === 'RIGHTS') rightsFailure = true;
+        if (!refIssues.includes(resolved.message)) refIssues.push(resolved.message);
+      } else {
+        segResolvedRefs.push({ slot, characterId: char.id, characterName: char.name, ...resolved });
+        if (!uniqueDisclosures.has(voiceId)) {
+          uniqueDisclosures.set(voiceId, {
+            slot: params.scope === 'trial' ? slot : uniqueDisclosures.size + 1,
+            characterId: char.id,
+            characterName: char.name,
+            voiceId: resolved.voiceId,
+            voiceName: resolved.voiceName,
+            source: resolved.source,
+            durationMs: resolved.durationMs,
+            bytes: resolved.bytes,
+            rightsRef: resolved.rightsRef,
+          });
+        }
       }
     }
 
@@ -548,9 +523,22 @@ export const planVocalScope = async (
           })),
         });
 
+    try {
+      sceneAdapters.qwen.validate(textPrompt, segResolvedRefs.length);
+    } catch (error) {
+      const message =
+        '第 ' + (segIndex + 1) + ' 段：' + (error instanceof Error ? error.message : '千问声音脚本无效。');
+      return {
+        ok: false,
+        code: error instanceof PromptLimitError ? 'LIMIT' : 'REFERENCE',
+        message,
+        firstIssueLineId: seg.firstLineId,
+        issues: [message],
+      };
+    }
     const compiledInput = {
       schemaVersion: 1 as const,
-      adapterVersion: ADAPTER_VERSION,
+      adapterVersion: sceneAdapters.qwen.policy.adapterVersion,
       model: NEXT,
       workspaceId,
       workId,
@@ -581,7 +569,9 @@ export const planVocalScope = async (
     };
     const inputHash = hashJson(compiledInput);
 
-    const inFlight = db.prepare(PENDING_REQUEST_SQL).get(inputHash, workId, episodeId, seg.id, ADAPTER_VERSION);
+    const inFlight = db
+      .prepare(PENDING_REQUEST_SQL)
+      .get(inputHash, workId, episodeId, seg.id, sceneAdapters.qwen.policy.adapterVersion);
     if (inFlight && needsRecording.has(seg.id)) {
       const msg =
         inFlight.state === 'unknown'
@@ -749,7 +739,7 @@ export async function planRunScope(...args: Parameters<typeof planVocalScope>): 
       refs: [],
       compiledInput: {
         schemaVersion: 1,
-        adapterVersion: ADAPTER_VERSION,
+        adapterVersion: sceneAdapters.ark.policy.adapterVersion,
         model: plan.model,
         workspaceId: '',
         workId: detail.work.id,

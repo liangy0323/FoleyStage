@@ -121,6 +121,7 @@ export interface PerformancePlan {
     anchors: AnchoredLineRange[];
     complete: boolean;
     ignoredReplies: number;
+    normalizedLayout: boolean;
   };
 }
 
@@ -635,6 +636,16 @@ export interface EpisodesMainService {
 export interface ExportControl {
   signal: AbortSignal;
   onCommit: () => void;
+}
+
+/** 每个引擎独立演进。时长是录前估值，不作为实际音频的裁切依据。 */
+export interface RecordingPolicy {
+  readonly adapterVersion: number;
+  readonly maxRefs: number;
+  readonly maxEstimatedMs: number;
+  readonly maxPromptChars: number;
+  readonly replyPenalty: number;
+  readonly sentenceBonus: number;
 }
 
 export type ProductionLine = Pick<EpisodeLine, 'id' | 'position' | 'body' | 'gapAfterMs' | 'characterId' | 'triggers'>;

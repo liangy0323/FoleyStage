@@ -220,6 +220,7 @@ const desktopWorksService: WorksAPI = {
   async researchBook(input: ResearchBookInput): Promise<ResearchBookResult> {
     try {
       return await desktopBridge().works.researchBook({
+        ...(input.lookupOnly ? { lookupOnly: true } : {}),
         ...(input.manuscript ? { manuscript: { ...input.manuscript } } : {}),
         operationId: String(input.operationId),
         title: String(input.title),

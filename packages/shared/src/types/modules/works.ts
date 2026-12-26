@@ -565,6 +565,8 @@ export interface ApplyCastInput {
  * 联网查书入参（严格仅传书名与作者，绝不上传原稿正文）
  */
 export interface ResearchBookInput {
+  /** 仅取核对过的公开简介，创建页随后用同一套故事档案表单整理。 */
+  lookupOnly?: boolean;
   /** 提供原稿时只提交给用户选定的模型，不走公开书目检索。 */
   manuscript?: { text: string; outline: string; part: number; total: number };
   operationId: string;
@@ -607,7 +609,7 @@ export type ResearchBookResult =
     }
   | {
       ok: false;
-      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'VALIDATION';
+      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'VALIDATION';
       message: string;
     };
 
@@ -657,7 +659,7 @@ export type StoryDiscussResult =
     }
   | {
       state: 'cancelled' | 'failed' | 'stale';
-      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'STALE';
+      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'STALE';
       message: string;
       usage: AgentUsage;
     };

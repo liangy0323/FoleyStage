@@ -15,48 +15,95 @@
     </header>
 
     <template v-if="!confirmed">
-      <div class="story-review__assistant">
-        <div aria-live="polite">
+      <div v-if="searching || running" class="story-review__progress" role="status" aria-live="polite">
+        <base-loading :size="20" />
+        <div>
           <strong>{{
-            running
-              ? '正在整理资料 · ' + running + ' / ' + total
-              : previous
-                ? 'AI 已填写，请核对人物和关系'
-                : '让 AI 帮你梳理故事和人物'
+            stopped
+              ? '正在停止'
+              : searching
+                ? '正在联网查找《' + title + '》'
+                : resultSource
+                  ? '已找到公开简介，AI 正在填写大纲'
+                  : 'AI 正在整理故事档案 · ' + running + ' / ' + total
           }}</strong>
-          <p v-if="running">{{ stopped ? '本段结束后停止，保留原有内容。' : '正在核对人物身份、称呼和关系…' }}</p>
-          <p v-else-if="!total">先粘贴原稿或导入大纲，也可以直接手填。人物关系会影响选声和对戏。</p>
-          <p v-else-if="!title.trim()">请先在上方填写作品名称。</p>
-          <p v-else-if="!model?.configured">配置聊天模型后即可自动填写，也可以直接手填。</p>
+          <p v-if="stopped">正在等待当前请求结束，不再提交下一步。</p>
           <p v-else>
-            {{ previous ? '重新填写会' : '点击后会' }}把原稿和已有资料发给 {{ model.label }}，预计调用
-            {{ total }} 次，可能计费。
+            <task-time
+              :task-id="taskId"
+              :pulse="taskId"
+              :fallback="searching ? '正在核对书名和作者' : '等待 ' + model?.label + ' 返回梗概和人物关系'"
+            />
           </p>
         </div>
-        <base-button v-if="running" size="sm" :disabled="stopped" @click="stopped = true">停止填写</base-button>
-        <base-button
-          v-else-if="!model?.configured && total"
-          size="sm"
-          :disabled="locked"
-          @click="app.openSettings('models')"
-          >配置模型</base-button
-        >
-        <base-button
-          v-else
-          :variant="previous ? 'secondary' : 'primary'"
-          size="sm"
-          :disabled="locked || !total || !title.trim() || tooLong"
-          @click="handleOrganize"
-        >
-          <base-icon icon="Sparkles" :size="15" />{{ previous ? '重新填写' : 'AI 帮我填写' }}
-        </base-button>
+        <base-button size="sm" :disabled="stopped" @click="handleStop">{{ stopped ? '停止中' : '停止' }}</base-button>
       </div>
+      <div v-else class="story-review__assistant">
+        <div class="story-review__method">
+          <strong><base-icon icon="Globe" :size="16" />联网查书</strong>
+          <p>按书名和作者查找，AI 根据公开简介补全空白，不上传原稿。</p>
+          <div class="story-review__actions">
+            <base-input
+              :model-value="author"
+              maxlength="120"
+              aria-label="作者"
+              placeholder="原作者姓名（联网必填）"
+              :disabled="locked"
+              clearable
+              @update:model-value="emits('update:author', $event)"
+              @keydown.enter.prevent="handleAuthorEnter"
+            />
+            <base-button
+              :variant="author.trim() ? 'primary' : 'secondary'"
+              :disabled="locked || !model?.configured || !title.trim() || !author.trim() || tooLong"
+              @click="handleSearch"
+            >
+              联网搜索并填写
+            </base-button>
+          </div>
+        </div>
+        <div class="story-review__method">
+          <strong><base-icon icon="Sparkles" :size="16" />从原稿整理</strong>
+          <p v-if="!total">粘贴原稿、填写简介或导入已有大纲后，AI 可整理故事和人物。</p>
+          <p v-else>
+            将{{ sampled ? '原稿选段和已有资料' : raw.trim() ? '原稿和已有资料' : '已有资料' }}发给模型，预计调用
+            {{ total }} 次。
+          </p>
+          <div class="story-review__actions">
+            <label v-if="longBook" class="story-review__scope">
+              <input v-model="fullText" type="checkbox" :disabled="locked" />
+              逐段读全文（费用更高）
+            </label>
+            <base-button
+              :variant="author.trim() ? 'secondary' : 'primary'"
+              :disabled="locked || !model?.configured || !total || !title.trim() || tooLong"
+              @click="handleOrganize"
+            >
+              {{ previous ? '重新整理' : 'AI 帮我填写' }}
+            </base-button>
+          </div>
+        </div>
+        <div class="story-review__hint">
+          <p v-if="!model?.configured">配置聊天模型后可使用 AI，也可以直接手填。</p>
+          <p v-else-if="!title.trim()">请先填写上方的作品名称。</p>
+          <p v-else>{{ model.label }} · 联网匹配后自动调用 1 次，AI 填写可能计费。</p>
+          <base-button v-if="!model?.configured" size="sm" :disabled="locked" @click="app.openSettings('models')"
+            >配置模型</base-button
+          >
+        </div>
+      </div>
+      <p v-if="feedback" role="status" class="story-review__feedback">{{ feedback }}</p>
+      <details v-if="resultSource && !running" class="story-review__evidence">
+        <summary>查看公开简介与来源</summary>
+        <p>{{ resultSource.summary }}</p>
+        <p>{{ resultSource.url }}</p>
+      </details>
       <p v-if="error || tooLong" class="story-review__error" role="alert">
         {{ tooLong ? '故事档案合计不能超过 20 万字，请精简后再确认。' : error }}
       </p>
       <div v-if="draft.review || previous" class="story-review__row">
         <p v-if="draft.review"><strong>待确认</strong> {{ draft.review }}</p>
-        <p v-else>未提及的信息可以暂时留空。</p>
+        <p v-else-if="!feedback">未提及的信息可以暂时留空。</p>
         <base-button v-if="previous" variant="ghost" size="xs" :disabled="locked" @click="handleRestore"
           >还原填写前的内容</base-button
         >
@@ -170,6 +217,7 @@
 </template>
 
 <script setup lang="ts">
+import TaskTime from '@/components/business/task-time.vue';
 import { useAppStore } from '@/stores';
 import type { StoryDraft } from '@/types';
 import { useStoryPrefill } from './composables/use-story-prefill';
@@ -187,7 +235,12 @@ interface Props {
   busy: boolean;
 }
 
+interface Emits {
+  'update:author': [value: string];
+  'update:synopsis': [value: string];
+}
 const props = defineProps<Props>();
+const emits = defineEmits<Emits>();
 const app = useAppStore();
 const draft = defineModel<StoryDraft>({ required: true });
 const confirmed = defineModel<boolean>('confirmed', { required: true });
@@ -195,18 +248,31 @@ const input = ref<HTMLInputElement>();
 const {
   model,
   running,
+  taskId,
+  searching,
+  resultSource,
+  feedback,
+  handleSearch,
+  handleStop,
   stopped,
   error,
   locked,
   previous,
   content,
   total,
+  fullText,
+  longBook,
+  sampled,
   handleImport,
   handleOrganize,
   handleRestore,
-} = useStoryPrefill(props, draft);
+} = useStoryPrefill(props, draft, (value) => emits('update:synopsis', value));
 const tooLong = computed(() => content.value.length > 200000);
 const peopleCount = computed(() => draft.value.profile.people.filter((person) => person.name.trim()).length);
+
+const handleAuthorEnter = (event: KeyboardEvent) => {
+  if (!event.isComposing && event.keyCode !== 229 && !tooLong.value) void handleSearch();
+};
 
 const handleAddPerson = () => {
   draft.value.profile.people.push({ name: '', gender: '', age: '', relation: '', evidence: '' });

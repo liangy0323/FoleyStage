@@ -2931,13 +2931,14 @@ it('B1.2 固定两块原稿，分别在 full 和 compact 内只改变 DeepSeek �
   }
 });
 
+const { RECORDING_POLICIES } = require('../../dist/utils/modules/recording-policies.js');
 const {
   createPerformancePlan,
   performanceChunks,
   performancePreview,
 } = require('../../dist/modules/director/performance-plan.js');
 
-async function setupPerformance(t, manuscriptText, handler, mode = 'faithful') {
+async function setupPerformance(t, manuscriptText, handler, mode = 'faithful', speechEngine = 'ark') {
   const db = setupDb(t).open();
   const settings = new SettingsService(db, plainCodec);
   const requests = [];
@@ -2954,7 +2955,7 @@ async function setupPerformance(t, manuscriptText, handler, mode = 'faithful') {
   });
   const service = createEpisodesService(db, settings, { launchWorker: createInProcessWorkerLauncher() });
   const { workId, episodeId } = await service.createSingle({
-    work: { speechEngine: 'ark', title: '导演回放', defaultMode: mode },
+    work: { speechEngine, title: '导演回放', defaultMode: mode },
     mode,
     manuscriptText,
   });
@@ -3485,7 +3486,7 @@ it('P2 动作引语不走署名短协议，已知角色和明确的剧本署名�
   const text = '他皱眉："等等。"\n老船长低声道：『别出声。』';
   assert.equal(scriptIndex(text), null);
   assert.equal(detectManuscriptKind(text), 'prose');
-  const plan = createPerformancePlan(performanceChunks(text, 12)[0], 'script', 6);
+  const plan = createPerformancePlan(performanceChunks(text, 12)[0], 'script', RECORDING_POLICIES.ark);
   assert.deepEqual(
     plan.rows.map((r) => r.text),
     ['他皱眉：', '"等等。"', '老船长低声道：', '『别出声。』']
@@ -3494,7 +3495,7 @@ it('P2 动作引语不走署名短协议，已知角色和明确的剧本署名�
   const cast = new Set(['北方守夜人']);
   const signed = '北方守夜人：“等我。”\n林夏：好。';
   assert.equal(scriptIndex(signed, cast).size, 2);
-  const p = createPerformancePlan(performanceChunks(signed, 0)[0], 'script', 6, cast);
+  const p = createPerformancePlan(performanceChunks(signed, 0)[0], 'script', RECORDING_POLICIES.ark, cast);
   assert.deepEqual(
     p.rows.map((r) => r.speaker),
     ['北方守夜人', '林夏']
@@ -3537,9 +3538,239 @@ it('P2 插入旁白后的同人续说和跨场引用不阻断发布，真正的�
   assert.match(await service.readDirectorReport({ workId, episodeId }), /已忽略 2 条无效接话标注/u);
 });
 
+it('适配器隔离：同一场戏各自计算音色、时长和切点，不修改导演稿', () => {
+  const text = ['甲', '乙', '丙', '丁', '戊', '丁'].map((name, i) => name + '：第' + i + '句话。').join('\n');
+  const chunk = performanceChunks(text, 0)[0];
+  const beats = ['甲', '乙', '丙', '丁', '戊', '丁'].map((name, i) => [i + 1, name, '放轻声音说']);
+  beats[2].push({ replyTo: 2 });
+  beats[4].push({ replyTo: 4 });
+  beats[5].push({ replyTo: 5 });
+  const raw = {
+    voices: Object.fromEntries(beats.map(([, name]) => [name, '近讲，吐字清楚'])),
+    scenes: [{ opening: '门外有人走来', sound: '敲门声', beats, ending: '脚步渐远' }],
+  };
+  const before = structuredClone(raw);
+  const parse = (policy, voices) => createPerformancePlan(chunk, 'script', policy, undefined, voices).parse(raw).parsed;
+  const { qwen, ark } = RECORDING_POLICIES;
+  const preset = parse(ark);
+  assert.equal(preset.segments.length, 1);
+  const ref = parse(qwen);
+  assert.deepEqual(
+    ref.segments.map((s) => s.lineIds),
+    [
+      ['L1', 'L2', 'L3'],
+      ['L4', 'L5', 'L6'],
+    ]
+  );
+  assert.deepEqual(ref.lines, preset.lines);
+  assert.deepEqual(ref.performance, preset.performance);
+  assert.equal(
+    parse(
+      qwen,
+      new Map([
+        ['甲', 'a'],
+        ['乙', 'a'],
+        ['丙', 'a'],
+      ])
+    ).segments.length,
+    1
+  );
+  const tight = parse({ ...qwen, maxEstimatedMs: 2400 });
+  assert.equal(tight.segments.length, 3);
+  assert.deepEqual(
+    tight.segments.map((s) => s.sceneSound),
+    ['敲门声', null, null]
+  );
+  assert.throws(() => parse({ ...qwen, maxEstimatedMs: 1000 }), /单句/);
+  assert.deepEqual(parse(ark), preset);
+  assert.deepEqual(raw, before);
+});
+
+it('适配器隔离：千问按出声顺序引用、试制与整集请求相同，乱序角色表仍可复用', async (t) => {
+  const { db, service, workId, episodeId, prepare } = await setupPerformance(
+    t,
+    '甲：谁在门外？\n乙：是我。\n甲：进来吧。',
+    () => ({
+      voices: { 甲: '轻声', 乙: '低沉' },
+      scenes: [
+        {
+          opening: '屋内近景',
+          sound: '门外敲门',
+          beats: [
+            [1, '甲', '轻声询问'],
+            [2, '乙', '隔门回应', { replyTo: 1 }],
+            [3, '甲', '轻声应允', { replyTo: 2 }],
+          ],
+          ending: '开门声渐远',
+        },
+      ],
+    }),
+    'script',
+    'qwen'
+  );
+  assert.equal((await prepare()).state, 'succeeded');
+  const { allocateStereoWav } = require('../../dist/modules/production/mixer.js');
+  const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
+  const { PLUS } = require('../../dist/modules/voices/qwen.js');
+  const { planVocalScope } = require('../../dist/modules/production/vocal-planner.js');
+  const { createEpisodeProductionService } = require('../../dist/modules/production/service.js');
+  const settings = new SettingsService(db, plainCodec);
+  await settings.apply({
+    type: 'saveSpeech',
+    draft: { workspaceId: 'ws-adapter', apiKey: 'sk-local-test', proxyMode: 'direct', customProxyUrl: '' },
+  });
+  const root = db.prepare('SELECT work_root FROM preferences').get().work_root;
+  const work = createWorksService(db);
+  const wav = allocateStereoWav(192000);
+  const samples = [];
+  for (const [i, name] of ['甲', '乙'].entries()) {
+    const voiceId = 'speaker-' + i;
+    const sample = Buffer.from(wav);
+    sample.writeInt16LE(100 + i, 44);
+    samples.push('data:audio/wav;base64,' + sample.toString('base64'));
+    const sampleId = await storeAudio(db, root, 'voices', sample, 'wav');
+    const jobId = 'job-' + i;
+    db.prepare(
+      `INSERT INTO generation_jobs(id,kind,workspace_id,model,input_hash,manifest_json,result_asset_id,receipt_json,created_at,expires_at)
+      VALUES (?,'design','ws-adapter',?,?,'{"schemaVersion":1}',?,'{"durationMs":1000}',1,unixepoch()*1000+60000)`
+    ).run(jobId, PLUS, jobId, sampleId);
+    db.prepare("UPDATE generation_jobs SET approved_at=2,state='sending' WHERE id=?").run(jobId);
+    db.prepare("UPDATE generation_jobs SET state='received',provider_request_id=? WHERE id=?").run(jobId, jobId);
+    db.prepare("UPDATE generation_jobs SET state='ready',remote_id=? WHERE id=?").run(voiceId, jobId);
+    db.prepare(
+      `INSERT INTO voices(id,kind,name,model,remote_id,version,workspace_id,job_id,gender,age_band,style,original_prompt,preview_text,sample_asset_id,created_at)
+      VALUES (?,'designed',?,?,?,'1','ws-adapter',?,'neutral','young','清晰','自然清晰中文声线','门外有人，他已经等了你很久，你要去见他吗？',?,5000)`
+    ).run(voiceId, name, PLUS, voiceId, jobId, sampleId);
+    const characterId = db.prepare('select id from characters where work_id=? and name=?').get(workId, name).id;
+    await work.bindCharacterVoice({ workId, characterId, voiceId });
+  }
+  const readDetail = async () => {
+    const d = await service.get(workId, episodeId);
+    d.work.characters.sort((a, b) => Number(b.name === '乙') - Number(a.name === '乙'));
+    return d;
+  };
+  const detail = await readDetail();
+  const args = { workId, episodeId, baseScriptRev: detail.episode.scriptRev, scope: 'episode' };
+  const plan = await planVocalScope(db, settings, detail, args);
+  assert.ok(plan.ok, plan.message);
+  const job = plan.plannedJobs[0];
+  assert.deepEqual(
+    job.segLines.map((l) => l.slot),
+    [1, 2, 1]
+  );
+  assert.equal(job.compiledInput.adapterVersion, 3);
+  const trial = await planVocalScope(db, settings, detail, {
+    scope: 'trial',
+    segmentId: job.segmentId,
+    forceRerecord: true,
+  });
+  assert.deepEqual(trial.plannedJobs, [job]);
+  const long = structuredClone(detail);
+  long.scenes[0].direction = '长'.repeat(10001);
+  assert.equal((await planVocalScope(db, settings, long, args)).code, 'LIMIT');
+  const posts = [];
+  const manager = createEpisodeProductionService(db, settings, {
+    readDetail,
+    codec: plainCodec,
+    speechTransport: {
+      async post(_config, action, body) {
+        posts.push(body);
+        return {
+          status: 200,
+          body: {
+            request_id: 'local',
+            output: {
+              finish_reason: 'stop',
+              audio: {
+                url: 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/local.wav',
+                expires_at: Math.floor(Date.now() / 1000) + 1800,
+              },
+            },
+            usage: { duration: 1 },
+          },
+        };
+      },
+      async download() {
+        return wav;
+      },
+    },
+  });
+  t.after(() => manager.dispose());
+  const quote = await manager.planProductionJob(args);
+  assert.ok(quote.ok, quote.message);
+  const confirmed = await manager.confirmProductionJob({
+    workId,
+    episodeId,
+    jobId: quote.jobId,
+    approveCost: true,
+    consentToUpload: true,
+  });
+  assert.ok(confirmed.ok, confirmed.message);
+  for (let i = 0; i < 300; i++) {
+    const { state, message } = manager.getProductionJob(quote.jobId);
+    if (['succeeded', 'failed', 'scope_changed', 'stopped'].includes(state)) {
+      assert.equal(state, 'succeeded', message);
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(manager.getProductionJob(quote.jobId).state, 'succeeded');
+  assert.equal(posts.length, 1);
+  const { seed, ...input } = posts[0].input;
+  assert.ok(Number.isInteger(seed));
+  assert.equal(input.text_prompt, job.compiledInput.textPrompt);
+  assert.deepEqual(
+    input.references.map((r) => (r.audio_data === samples[0] ? 0 : r.audio_data === samples[1] ? 1 : -1)),
+    [0, 1]
+  );
+  const reuse = await planVocalScope(db, settings, await readDetail(), args);
+  assert.equal(reuse.plannedJobs.length, 0);
+  assert.equal(reuse.reusedLineCount, 3);
+  assert.equal(
+    createHash('sha256')
+      .update(JSON.stringify({ model: posts[0].model, input }))
+      .digest('hex'),
+    '3902ff58cfc887fb3125544f579ef9183d639a241463209ddfbfe17b9342b8b4'
+  );
+});
+
+it('P2 千问四人同场只拆连录段，保护问答，开场音效与收尾各一次，下一场前情不串位', async (t) => {
+  const { compileScenePrompt } = require('../../dist/modules/production/prompt-compiler.js');
+  const { performanceTail } = require('../../dist/modules/director/performance-plan.js');
+  const text = '甲：听见了吗？\n乙：听见了。\n丙：谁在外面？\n丁：是我。\n甲：开门。';
+  const plan = {
+    voices: { 甲: '沙哑', 乙: '低沉', 丙: '清亮', 丁: '浑厚' },
+    scenes: [
+      { opening: '门外敲了两下', sound: '铃响一次', beats: [
+        [1, '甲', '压低声音询问'], [2, '乙', '放轻声音回答', { replyTo: 1 }],
+        [3, '丙', '提高声音发问'], [4, '丁', '贴着门低声答', { replyTo: 3 }],
+      ], ending: '脚步声停住' },
+      { opening: '灯亮起来', sound: '开关轻响', beats: [[5, '甲', '放缓语速，语气肯定']], ending: '尾音落下' }
+    ],
+  };
+  const { parsed } = createPerformancePlan(performanceChunks(text, 0)[0], 'script', RECORDING_POLICIES.qwen).parse(plan);
+  assert.equal(performanceTail(parsed).sound, '开关轻响');
+  const { service, workId, episodeId, requests, prepare } = await setupPerformance(t, text, () => plan, 'script', 'qwen');
+  const done = await prepare();
+  assert.equal(done.state, 'succeeded', JSON.stringify(done));
+  assert.equal(requests.length, 1);
+  const detail = await service.get(workId, episodeId);
+  const { lines, segments, scenes } = detail;
+  assert.equal(scenes.length, 2);
+  assert.deepEqual(segments.map(s => [s.firstPosition, s.lastPosition]), [[1,2], [3,4], [5,5]]);
+  assert.equal(lines[1].triggers[0].targetLineId, lines[0].id);
+  assert.equal(lines[3].triggers[0].targetLineId, lines[2].id);
+  const [a,b,c] = segments.map(s => compileScenePrompt(detail, s, [], 'qwen'));
+  assert.match(a, /门外敲了两下[\s\S]*铃响一次/u);
+  assert.doesNotMatch(a, /脚步声停住/u);
+  assert.match(b, /承接上段[\s\S]*脚步声停住/u);
+  assert.doesNotMatch(b, /门外敲了两下|铃响一次/u);
+  assert.match(c, /开关轻响/u);
+});
+
 it('P2 逐项验证原句、设备、改编、接话与两家声源容量，未闭合的流式组不显示', () => {
   const [chunk] = performanceChunks('车里的导航提示：“已经偏航。”\n“知道了。”\n他按下静音键。', 10);
-  const p = createPerformancePlan(chunk, 'faithful', 6);
+  const p = createPerformancePlan(chunk, 'faithful', RECORDING_POLICIES.ark);
   const d = '收住尾音，给下句留半拍';
   const beats = [
     [1, '旁白', d],
@@ -3567,9 +3798,13 @@ it('P2 逐项验证原句、设备、改编、接话与两家声源容量，未�
     assert.equal(result.ignoredReplies, 1);
     assert.equal(result.parsed.lines[2].trigger, null);
   }
-  assert.throws(() => createPerformancePlan(chunk, 'faithful', 3).parse(reply(beats)), /上限/);
+  const split = createPerformancePlan(chunk, 'faithful', RECORDING_POLICIES.qwen).parse(reply(beats)).parsed;
+  assert.equal(split.scenes.length, 1);
+  assert.equal(split.segments.length, 2);
+  assert.deepEqual(split.segments.flatMap(s => s.lineIds), ['L1','L2','L3','L4']);
+  assert.equal(p.parse(reply(beats)).parsed.segments.length, 1);
   assert.throws(
-    () => createPerformancePlan(performanceChunks('甲：这是我的话。', 0)[0], 'script', 6).parse(reply([beats[0]])),
+    () => createPerformancePlan(performanceChunks('甲：这是我的话。', 0)[0], 'script', RECORDING_POLICIES.ark).parse(reply([beats[0]])),
     /署名/
   );
   const preview = performancePreview(p.rows);
@@ -3579,7 +3814,7 @@ it('P2 逐项验证原句、设备、改编、接话与两家声源容量，未�
 
 it('P2 消除相邻的相同表演项，拒绝冲突、乱序或缺句，重复原文仍逐一保留', () => {
   const text = '屋里很静。\n屋里很静。\n门外有人。';
-  const plan = createPerformancePlan(performanceChunks(text, 0)[0], 'script', 6);
+  const plan = createPerformancePlan(performanceChunks(text, 0)[0], 'script', RECORDING_POLICIES.ark);
   const act = (id) => [id, '旁白', '放轻声音，停半拍'];
   const parse = (beats) => plan.parse({
     voices: { 旁白: '低沉近讲', 林夏: '带气声' },
@@ -3597,7 +3832,7 @@ it('P2 消除相邻的相同表演项，拒绝冲突、乱序或缺句，重复�
 
 it('P2 只兼容无歧义格式差异，保留正文和演法并继续拒绝厂商标记和非法编号', () => {
   const text = '导航提示：“到站了。”\n“在哪儿？”';
-  const p = createPerformancePlan(performanceChunks(text, 0)[0], 'adapt', 6);
+  const p = createPerformancePlan(performanceChunks(text, 0)[0], 'adapt', RECORDING_POLICIES.ark);
   const reply = {
     voices: { 旁白: '贴耳', 导航: '清冷女声', 乘客: '年轻女声' },
     scenes: [{ opening: '车内', sound: null, ending: '停一拍', beats: [
@@ -3619,10 +3854,42 @@ it('P2 只兼容无歧义格式差异，保留正文和演法并继续拒绝厂�
   }
 });
 
+it('P2 单场与多场容器在本地无损归一，重叠数据、缺场和改写仍拦截', () => {
+  const p = createPerformancePlan(performanceChunks('他打开窗。雨停了。', 12)[0], 'faithful', RECORDING_POLICIES.ark);
+  const voices = {旁白:'沉稳、贴近听众'};
+  const scene = {opening:'临窗轻讲', beats:[[1,'旁白','压低声线慢慢开口'],[2,'旁白','停半拍，音量减弱']], ending:'留出余韵', sound:'风吹窗帘'};
+  const good = {voices,scenes:[scene]};
+  const original=p.parse(good);
+  assert.equal(original.normalizedLayout,false);
+  for(const raw of [
+    {voices, ...scene}, {voices,scene}, {voices,scenes:scene}, {voices,scenes:{S1:scene}},
+    {result:good},{plan:good},{...good,phase:'continuation',maxVoices:6,scenes:[{...scene,sceneId:'S1'}]},
+  ]) {
+    const recovered=p.parse(raw);
+    assert.equal(recovered.normalizedLayout,true);
+    assert.deepEqual(recovered.parsed,original.parsed);
+    assert.deepEqual(recovered.anchors,original.anchors);
+  }
+  const {describePlanError}=require('../../dist/modules/director/performance-plan.js');
+  for (const [raw, reason] of [
+    [{voices}, /没有提供场次/], [{voices,scenes:[]}, /为空/], [{voices, scenes:'错误内容'}, /必须是数组/],
+    [{...good,scene},/额外字段/], [{...good,beats:scene.beats},/额外字段/],
+    [{...good,'不能回显的字段':123}, /额外字段/], [{voices,scenes:{...scene,ending:null}},/收尾/],
+    [{voices, scenes:{...scene, beats:[[1,'旁白','压低声线慢慢开口',{body:'新的正文'}]]}},/不可改写/],
+  ]) {
+    assert.throws(()=>p.parse(raw),error=> {
+      const message=describePlanError(error);
+      assert.match(message,reason);
+      assert.doesNotMatch(message,/错误内容|不能回显|新的正文/);
+      return true;
+    });
+  }
+});
+
 it('P2 结构失败显示具体场次和原句，恢复时保留诊断，只有主动重试才重新规划', async (t) => {
   const { service, workId, episodeId, prepare, requests, db } = await setupPerformance(t, '灯灭了。\n窗外传来脚步。', (_, i) => ({
     voices: { 旁白: '轻声' },
-    scenes: [{ opening: '室内', beats: [[1, '旁白', '停半拍再开口'], [2, i === 1 ? '不应出现在诊断里的名字' : '旁白', '稍稍放慢，听外面的声音']], ending: '留白' }],
+    scene: { opening: '室内', beats: [[1, '旁白', '停半拍再开口'], [2, i === 1 ? '不应出现在诊断里的名字' : '旁白', '稍稍放慢，听外面的声音']], ending: '留白' },
   }));
   const failed = await prepare();
   assert.equal(failed.state, 'paused');
@@ -3636,6 +3903,12 @@ it('P2 结构失败显示具体场次和原句，恢复时保留诊断，只有�
   assert.doesNotMatch(meta.context_meta_json, /不应出现在诊断里的名字|灯灭了|停半拍再开口/);
   assert.equal((await prepare(failed.attempt)).state, 'succeeded');
   assert.equal(requests.length, 2);
+  assert.match(requests[1].correction.issue, /第1场原句2.*声源表/);
+  assert.equal(requests[1].correction.expectedLineCount, 2);
+  const report = await service.readDirectorReport({ workId, episodeId });
+  assert.match(report, /超限重做 0 次/u);
+  assert.match(report, /已在本地整理场次格式.*按校验反馈续做/u);
+  assert.ok(!JSON.stringify(requests[1]).includes('不应出现在诊断里的名字'));
 });
 
 it('P2 规划中禁止更换引擎，档案变更后旧断点失效且不重发', async (t) => {

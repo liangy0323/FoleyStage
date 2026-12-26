@@ -41,6 +41,7 @@ const setupDb = (t) => {
 
 const setupMockLlmServer = async (t, handler) => {
   const server = http.createServer((req, res) => {
+    req.setEncoding('utf8');
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
@@ -144,7 +145,7 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
       return {
         profile: {
           summary: '同事一起查案', tone: '悬疑', notes: '',
-          people: [{ name: '小周', gender: '男', age: '', relation: '宋怀昭的同事', evidence: ctx.source.text }],
+          people: [{ name: '小周', gender: '男', age: '', relation: '宋怀昭的同事', evidence: ctx.source.text.slice(0, 32) }],
         },
         review: '小周的年龄尚未交代。',
       };
@@ -186,6 +187,16 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   assert.deepEqual(Object.keys(capturedContexts[0]).sort(), ['author', 'evidence', 'title']);
   assert.match(hit.sourceNote, /openlibrary/);
 
+  const lookup = { operationId: randomUUID(), title: '停摆的钟', author: '幕声', lookupOnly: true };
+  const evidence = await works.researchBook(lookup);
+  assert.ok(evidence.ok && evidence.found);
+  assert.equal(evidence.summary, '停摆的钟');
+  assert.equal(evidence.sourceNote, 'https://openlibrary.org/works/OL1W');
+  assert.equal(evidence.usage.calls, 0);
+  const mixed = await works.researchBook({ ...lookup, manuscript: { text: '原稿', outline: '', part: 1, total: 1 } });
+  assert.equal(mixed.code, 'VALIDATION');
+  assert.equal(capturedContexts.length, 1);
+
   const miss = await works.researchBook({ operationId: randomUUID(), title: '无名孤本', author: '佚名' });
   assert.equal(miss.ok, true);
   assert.equal(miss.found, false);
@@ -205,6 +216,29 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   });
   assert.equal(invalid.code, 'INVALID_OUTPUT');
   assert.equal(capturedContexts.at(-1).currentOutlineMd, proposed.outlineMd);
+
+  const large = await works.researchBook({
+    operationId: randomUUID(), title: '长篇', author: '未署名',
+    manuscript: { text: '云'.repeat(30000), outline: '雨'.repeat(6000), part: 2, total: 2 },
+  });
+  assert.equal(large.ok, true);
+  assert.equal(capturedContexts.at(-1).source.text, '云'.repeat(30000));
+
+  const oversized = await works.researchBook({
+    operationId: randomUUID(), title: '长篇', author: '未署名',
+    manuscript: { text: '甲'.repeat(30000), outline: '\u0001'.repeat(16000), part: 1, total: 1 },
+  });
+  assert.equal(oversized.code, 'BUDGET');
+  assert.doesNotMatch(oversized.message, /网络/);
+
+  const shortBook = createWorksService(db, {
+    settings, launchWorker: () => assert.fail('公开简介过短，不调用模型'),
+    lookupBook: async () => ({url: 'https://www.zongheng.com/detail/123', excerpt: '公开短简介'}),
+  });
+  const brief = await shortBook.researchBook({operationId: randomUUID(), title: '短简介', author: '作者'});
+  assert.ok(brief.ok && brief.found);
+  assert.equal(brief.summary, '公开短简介');
+  assert.equal(brief.usage.calls, 0);
 
   // 2. 192 项全选预建未开始剧集（含幂等 operationId 防连点、不点亮 activity）
   const parts192 = [];
@@ -240,6 +274,10 @@ it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复�
   assert.equal(imported192.createdEpisodeIds.length, 192);
   const w192 = await works.get(imported192.workId);
   assert.equal(w192.episodeCount, 192);
+  const listed = (await works.list()).find(item => item.id === w192.id);
+  assert.equal(listed.episodes.length, 192);
+  assert.ok(listed.episodes.every(ep => ep.excerpt === undefined && ep.charCount > 0));
+  assert.ok(w192.episodes.every(ep => ep.excerpt.includes('正文内容')));
   assert.equal(w192.episodes.every((e) => e.planned), true);
   assert.equal(db.prepare('SELECT count(*) AS n FROM activity WHERE work_id = ?').get(w192.id).n, 0);
 
@@ -523,6 +561,11 @@ it('S7.9 整本前 3 集采样提取、称呼语精准归属、删除作品隔�
 
 it('查书只采信标题和作者都吻合、有摘要的公开书目，来源由书目编号生成', () => {
   const {matchPublishedBook} = require('../../dist/modules/books/search.js');
+  const serial = {bookId:123,name:'<font color="red">旧</font>钟',authorName:'小舟',description:'简短介绍'};
+  const data = {code:0,data:{datas:{list:[serial]}}};
+  assert.deepEqual(matchPublishedBook(data, '《旧钟》','小舟'),{url:'https://www.zongheng.com/detail/123',excerpt:'简短介绍'});
+  assert.equal(matchPublishedBook(data, '旧钟','另一人'),null);
+  assert.equal(matchPublishedBook(data, '旧钟续','小舟'),null);
   const item = {id:'ABC_1',volumeInfo:{title:'《旧钟》',authors:['小舟'],description:'深夜，一座无人居住的钟楼突然响起报时声。守门人决定走上楼梯一探究竟。'}};
   assert.equal(matchPublishedBook({items:[item]},'旧钟','同名作者'),null);
   assert.equal(matchPublishedBook({items:[item]},'旧钟','小舟').url,'https://books.google.com/books?id=ABC_1');

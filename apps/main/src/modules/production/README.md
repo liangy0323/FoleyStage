@@ -10,7 +10,7 @@
 - `run-manager.ts`：`createProductionRunManager`、`readProductionRunSnapshotFromDb`、`readLatestResumableProductionRun` — 统一承载单段试制、整集制作、局部返录与纯混音的预检、单次确认、音效生成与挂接、范围复核（`verifying_scope`）、人声合成、本地混音、主动停止、切页重连（单调 `seq`）与重启恢复。
 - `effect-planner.ts`：`buildEffectSpeechInput`、`planScopedEffects` — 主进程统一待生成音效去重与回执预检。
 - `vocal-planner.ts` 的 `planVocalScope` 统一试制、整集与返录的只读预检，检查作品引擎、角色引用和本地录音复用条件。正式任务统一使用 `planRunScope`。`planAuthorizedScope` 仅用于旧版千问接口。
-- `prompt-compiler.ts` 按场编译导演稿，`audio-request.ts` 构造两家请求。`ark.ts` 负责方舟提交与独立下载，`ark-recording.ts` 在下载前保存回执，`usage.ts` 记录用量折算。新场景试制录音在明确采用前不替换现有选段。
+- `prompt-compiler.ts` 读取场次与表演组，`scene-adapters.ts` 分别组织千问的首次发声顺序和火山的固定选角顺序、标记与表演文本。`audio-request.ts` 核对完整提示词和引用后构造请求。`ark.ts` 负责方舟提交与独立下载，`ark-recording.ts` 在下载前保存回执，`usage.ts` 记录用量折算。新场景试制录音在明确采用前不替换现有选段。
 - `scope-hash.ts`：`computeVocalScopeHash`、`computeApprovedScopeHash` — 将授权音效引起的预期 `script_rev` 递增与外部角色换绑/台词修改/拆段变化严格解耦。
 - `trial.ts`：`createTrialActions` — `planSegmentTrial`、`cancelTrialQuote`、`confirmSegmentTrial`、`readSegmentAudio`（兼容既有单段直调契约）。
 - `episode-produce.ts`：`createProduceActions` — `planEpisodeProduce`、`cancelProduceQuote`、`confirmEpisodeProduce`、`readMixAudio`（兼容既有整集直调契约）。
@@ -21,7 +21,7 @@
 - `mix-commit.ts` / `mixer.ts`：`buildMixPlan`、`renderMixPlanToAudio`、`renderAudio`、`renderAndCommitMix`、`decodeAudioToStereo48k`、`encodeStereo48kToWav`。
 - `export.ts`：`exportEpisodeMix`、`readEpisodeExportsList`、`buildLrcFromMixPlan`、`formatLrcTimestamp`。
 - `recovery.ts`：`recoverProductionItem` — 恢复历史混音版本、续传已返回回执或人工核账关闭未知请求。
-- `segment-limits.ts`：`planBoundaries`、`fitSegments`、`MAX_NEXT_REFS`、`MAX_SEGMENT_ESTIMATED_MS`。
+- `segment-limits.ts` 提供 `planBoundaries`、`fitSegments`。导演准备和制作预检从 `utils/modules/recording-policies.ts` 读取对应引擎的容量、切点权重和请求版本。单家调整只更新该引擎的策略与测试，另一家冻结用例必须保持通过。
 
 ## 上下游依赖
 

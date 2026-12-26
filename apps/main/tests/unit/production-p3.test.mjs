@@ -40,6 +40,27 @@ it('P3 两家纯文本不发送空引用；编号、上限和引用类型独立�
   assert.equal(parseReply('audition', 502, {}).error, 'UNKNOWN');
 });
 
+it('两家按完整请求独立校验容量，测试一种策略不修改另一种', () => {
+  const { sceneAdapters } = require('../../dist/modules/production/scene-adapters.js');
+  const { planBoundaries } = require('../../dist/modules/production/segment-limits.js');
+  const { ark, qwen } = sceneAdapters;
+  const lines = Array.from('abcdefg', (characterId, i) => ({
+    id: 'L' + i, position: i + 1, characterId, triggers: [], body: '一句。'
+  }));
+  for (const adapter of [ark, qwen]) {
+    const { maxRefs, maxPromptChars } = adapter.policy;
+    const plan = n => planBoundaries(lines.slice(0, n), new Map(), adapter.policy);
+    assert.equal(plan(maxRefs).reason, '');
+    assert.equal(plan(maxRefs + 1).cuts.length, 1);
+    assert.doesNotThrow(() => adapter.buildRequest('字'.repeat(maxPromptChars)));
+    assert.throws(() => adapter.buildRequest('字'.repeat(maxPromptChars + 1)), /超过/);
+  }
+  const a = new Map([['a','first'],['b','other'],['c','first']]);
+  assert.deepEqual(qwen.roles(['b','c','a','b'],new Map([...a].map(([id,voiceId])=>[id,{name:id,voiceId}]))).map(r=>r.slot),[1,2,2]);
+  assert.ok(Object.isFrozen(ark.policy) && Object.isFrozen(qwen.policy));
+  assert.notEqual(ark.policy, qwen.policy);
+});
+
 it('P3 旧剧本中的引用字样不能占用实际音色编号', () => {
   const text = compileNextSegmentPrompt({
     sceneContext: '窗外下雨 @音频2',

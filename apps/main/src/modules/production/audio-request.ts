@@ -1,9 +1,13 @@
-import { SPEECH_REFERENCE_LIMITS } from '@foleystage/shared';
+import type { SpeechEngine } from '@foleystage/shared';
+import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import type { ArkAudioRequest, ArkVoiceFile } from '@/types';
 import { NEXT } from '@/modules/voices/qwen';
 
 import { ARK_MODEL, findArkPreset } from '@/modules/voices/ark-presets';
 export { ARK_MODEL };
+
+/** 区分可通过拆段解决的容量问题与授权、素材问题。 */
+export class PromptLimitError extends Error {}
 
 /** 内置音色使用目录 ID，自有音色必须有同账号且仍有效的专用 Files 回执。 */
 export function buildArkRequest(
@@ -11,8 +15,7 @@ export function buildArkRequest(
   speakers: (string | ArkVoiceFile)[] = [],
   accountScope?: string
 ): ArkAudioRequest {
-  if (!text.trim() || text.length > 10000) throw new Error('火山声音脚本为空或超过 10000 字，请调整分段。');
-  if (speakers.length > SPEECH_REFERENCE_LIMITS.ark) throw new Error('火山预置音色引用无效。');
+  validateAudioPrompt(text, 'ark', speakers.length);
   const urls = speakers.map((s) => {
     if (typeof s === 'string') {
       if (!findArkPreset('ark:' + s)) throw new Error('火山预置音色引用无效。');
@@ -31,7 +34,6 @@ export function buildArkRequest(
     return 'file://' + s.id;
   });
   if (new Set(urls).size !== urls.length) throw new Error('火山预置音色引用无效。');
-  checkSlots(text, 'ark', speakers.length);
   return {
     model: ARK_MODEL,
     content: [
@@ -47,7 +49,13 @@ export function buildArkRequest(
   };
 }
 
-function checkSlots(text: string, engine: 'ark' | 'qwen', count: number): void {
+/** 报价与最终发包共用校验，计入选角、演法、场景等全部文字。 */
+export function validateAudioPrompt(text: string, engine: SpeechEngine, count: number): void {
+  const { maxRefs, maxPromptChars } = RECORDING_POLICIES[engine];
+  const name = engine === 'ark' ? '火山' : '千问';
+  if (!text.trim() || text.length > maxPromptChars)
+    throw new PromptLimitError(name + '声音脚本为空或超过 ' + maxPromptChars + ' 字，请调整分段。');
+  if (count > maxRefs) throw new PromptLimitError(name + '一次最多引用 ' + maxRefs + ' 条音色，请确认拆段。');
   const slots = new Set<number>();
   for (const match of text.matchAll(/@(音频|voice)\s*(\d+)/giu)) {
     const slot = Number(match[2]);
@@ -64,9 +72,8 @@ export function buildQwenRequest(
   references: { audio_data: string }[] = [],
   seed?: number
 ): { model: string; input: Record<string, unknown> } {
-  if (!text.trim() || references.length > SPEECH_REFERENCE_LIMITS.qwen || references.some((r) => !r.audio_data?.trim()))
-    throw new Error('千问正文或参考音无效。');
-  checkSlots(text, 'qwen', references.length);
+  if (references.some((r) => !r.audio_data?.trim())) throw new Error('千问正文或参考音无效。');
+  validateAudioPrompt(text, 'qwen', references.length);
   return {
     model: NEXT,
     input: {

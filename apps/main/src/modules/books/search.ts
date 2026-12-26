@@ -11,6 +11,13 @@ const work = z.object({
   author_name: z.array(z.string()),
   first_sentence: z.array(z.string()),
 });
+const serial = z.object({
+  bookId: z.int().positive(),
+  name: z.string(),
+  authorName: z.string(),
+  description: z.string(),
+});
+const plain = (value: string): string => value.replace(/<[^>]*>/g, '').trim();
 const normalize = (s: string): string =>
   s
     .normalize('NFKC')
@@ -22,6 +29,23 @@ export function matchPublishedBook(
   title: string,
   author: string
 ): { url: string; excerpt: string } | null {
+  const catalog = z
+    .object({ code: z.literal(0), data: z.object({ datas: z.object({ list: z.array(z.unknown()) }) }) })
+    .safeParse(data);
+  if (catalog.success) {
+    for (const item of catalog.data.data.datas.list) {
+      const book = serial.safeParse(item).data;
+      if (
+        !book ||
+        normalize(plain(book.name)) !== normalize(title) ||
+        normalize(plain(book.authorName)) !== normalize(author)
+      )
+        continue;
+      const excerpt = plain(book.description).slice(0, 2400);
+      if (excerpt) return { url: 'https://www.zongheng.com/detail/' + book.bookId, excerpt };
+    }
+    return null;
+  }
   const parsed = z
     .object({ items: z.array(z.unknown()).optional(), docs: z.array(z.unknown()).optional() })
     .parse(data);
@@ -53,13 +77,16 @@ export async function lookupPublishedBook(
 ): Promise<{ url: string; excerpt: string } | null> {
   const dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : new Agent();
   const urls = [
+    'https://search.zongheng.com/search/book?' +
+      new URLSearchParams({ keyword: title.replace(/[《》]/g, ''), pageNo: '1' }),
     'https://www.googleapis.com/books/v1/volumes?' +
       new URLSearchParams({ q: 'intitle:"' + title + '" inauthor:"' + author + '"', maxResults: '5' }),
     'https://openlibrary.org/search.json?' +
       new URLSearchParams({ title, author, limit: '5', fields: 'key,title,author_name,first_sentence' }),
   ];
   try {
-    const results = await Promise.allSettled(
+    const miss = new Error('BOOK_NOT_FOUND');
+    return await Promise.any(
       urls.map(async (url) => {
         const { statusCode, body } = await request(url, {
           dispatcher,
@@ -70,12 +97,17 @@ export async function lookupPublishedBook(
           await body.dump();
           throw new Error('BOOK_SEARCH_UNAVAILABLE');
         }
-        return matchPublishedBook(await body.json(), title, author);
+        const data = await body.json();
+        if (url.startsWith('https://search.zongheng.com/') && (data as { code?: number })?.code !== 0)
+          throw new Error('BOOK_SEARCH_UNAVAILABLE');
+        const hit = matchPublishedBook(data, title, author);
+        if (!hit) throw miss;
+        return hit;
       })
-    );
-    for (const result of results) if (result.status === 'fulfilled' && result.value) return result.value;
-    if (results.every((result) => result.status === 'rejected')) throw new Error('BOOK_SEARCH_UNAVAILABLE');
-    return null;
+    ).catch((error: unknown) => {
+      if (error instanceof AggregateError && error.errors.includes(miss)) return null;
+      throw new Error('BOOK_SEARCH_UNAVAILABLE');
+    });
   } finally {
     await dispatcher.destroy();
   }

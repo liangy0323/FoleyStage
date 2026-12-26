@@ -1,5 +1,5 @@
 import { recordingUsage } from './usage';
-import { buildQwenRequest } from './audio-request';
+import { sceneAdapters } from './scene-adapters';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EpisodeMixSummary, SegmentRecordingSummary, ProductionJobSnapshot } from '@foleystage/shared';
@@ -317,7 +317,11 @@ export const executeSendingRequest = async (
   try {
     const notify = params.onProgress ?? taskStatus;
     notify('正在提交配音请求', 'submitting');
-    const requestBody = buildQwenRequest(compiled.textPrompt, referencesPayload, recordingSeed(requestId));
+    const requestBody = sceneAdapters.qwen.buildRequest(
+      compiled.textPrompt,
+      referencesPayload,
+      recordingSeed(requestId)
+    );
 
     startedAt = Date.now();
     db.prepare("UPDATE requests SET started_at=? WHERE id=? AND state='sending'").run(startedAt, requestId);

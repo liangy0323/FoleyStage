@@ -172,7 +172,11 @@
       <story-partner v-else-if="activeTab === 'outline'" :key="work.id" :work="work" @updated="handleWorkUpdated" />
 
       <section v-else class="work-space__panel" aria-label="原稿目录">
-        <div v-if="pendingManuscript" class="work-space__continue">
+        <div v-if="readingBook" class="work-space__state" role="status"><base-loading :size="20" />正在读取原稿…</div>
+        <base-button v-else-if="!manuscripts.length && work.manuscriptCount" @click="handleReadBook"
+          >重新读取原稿</base-button
+        >
+        <div v-else-if="pendingManuscript" class="work-space__continue">
           <base-icon icon="BookOpenText" :size="20" aria-hidden="true" />
           <div>
             <strong>{{ pendingManuscript.fileName || '完整原稿' }} · 待确认分集</strong>
@@ -212,7 +216,7 @@
     <base-dialog v-if="work" v-model="showCast" title="角色管理" :width="1024" align-center>
       <work-cast :work="work" @updated="handleWorkUpdated" />
       <template v-if="canExtractFromBook" #footer>
-        <base-button size="sm" @click="handleStartCastExtract">
+        <base-button size="sm" :loading="readingBook" @click="handleStartCastExtract">
           <base-icon icon="Users" :size="14" aria-hidden="true" />从原稿提取角色
         </base-button>
       </template>
@@ -249,6 +253,7 @@ const voiceStore = useVoiceLibraryStore();
 
 const work = ref<WorkDetail | null>(null);
 const manuscripts = ref<WorkBookManuscript[]>([]);
+const readingBook = ref(false);
 const status = ref<SectionLoadStatus>('loading');
 const errorMessage = ref('');
 const activeTab = ref<'episodes' | 'outline' | 'books'>('episodes');
@@ -317,7 +322,9 @@ const castSampleExcerpts = computed<string[]>(() => {
   return [];
 });
 
-const canExtractFromBook = computed<boolean>(() => castSampleExcerpts.value.length > 0);
+const canExtractFromBook = computed<boolean>(() =>
+  manuscripts.value.length ? castSampleExcerpts.value.length > 0 : !!work.value?.manuscriptCount
+);
 
 const tabs = computed<readonly SegmentedOption<'episodes' | 'outline' | 'books'>[]>(() => [
   { label: `剧集 ${work.value?.episodeCount ?? 0}`, value: 'episodes' },
@@ -358,9 +365,10 @@ const handleCreateEpisode = (): void => {
 const handleLoad = async (): Promise<void> => {
   const targetId = dramaId.value.trim();
   const seq = ++loadSeq;
+  manuscripts.value = [];
+  readingBook.value = false;
   if (!targetId) {
     work.value = null;
-    manuscripts.value = [];
     status.value = 'ready';
     return;
   }
@@ -372,12 +380,12 @@ const handleLoad = async (): Promise<void> => {
     const detail = await workbenchStore.getWorkDetail(targetId);
     if (seq !== loadSeq) return;
     work.value = detail;
-    if (detail && detail.manuscriptCount > 0) {
-      manuscripts.value = await getWorksService().getManuscripts(targetId);
-    } else {
-      manuscripts.value = [];
+    // 待确认分集需要首屏展示入口，已建集的作品只在查目录或提取角色时读取全文。
+    if (detail?.hasPendingManuscript) {
+      const books = await getWorksService().getManuscripts(targetId);
+      if (seq !== loadSeq) return;
+      manuscripts.value = books;
     }
-    if (seq !== loadSeq) return;
     status.value = 'ready';
   } catch (error) {
     if (seq !== loadSeq) return;
@@ -385,6 +393,21 @@ const handleLoad = async (): Promise<void> => {
     manuscripts.value = [];
     status.value = 'error';
     errorMessage.value = extractWorkErrorMessage(error, '读取作品资料失败，请重试。');
+  }
+};
+
+const handleReadBook = async (): Promise<void> => {
+  const id = work.value?.id;
+  if (!id || manuscripts.value.length || readingBook.value) return;
+  const seq = loadSeq;
+  readingBook.value = true;
+  try {
+    const books = await getWorksService().getManuscripts(id);
+    if (seq === loadSeq) manuscripts.value = books;
+  } catch (error) {
+    if (seq === loadSeq) toast.error(extractWorkErrorMessage(error, '读取原稿失败，请重试。'));
+  } finally {
+    if (seq === loadSeq) readingBook.value = false;
   }
 };
 
@@ -403,7 +426,14 @@ const handleOpenCast = (): void => {
   void voiceStore.ensureLoaded();
 };
 
-const handleStartCastExtract = (): void => {
+const handleStartCastExtract = async (): Promise<void> => {
+  const seq = loadSeq;
+  await handleReadBook();
+  if (seq !== loadSeq || !showCast.value || !manuscripts.value.length) return;
+  if (!castSampleExcerpts.value.length) {
+    toast.info('没有可用于提取角色的原稿选段');
+    return;
+  }
   showCast.value = false;
   extractingCast.value = true;
 };
@@ -545,6 +575,10 @@ const handleOpenEpisode = (episodeId: string): void => {
   if (!work.value) return;
   void router.push({ name: 'episode', params: { dramaId: work.value.id, episodeId } });
 };
+
+watch(activeTab, (tab) => {
+  if (tab === 'books') void handleReadBook();
+});
 
 watch([episodeKeyword, episodeStatusFilter, activeTab], () => {
   episodeLimit.value = 50;

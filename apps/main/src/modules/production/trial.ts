@@ -19,10 +19,10 @@ import { rootOf, WorkError } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
 import { renderAudio } from './mix-commit';
 import { planAuthorizedScope } from './vocal-planner';
+import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import { executeSendingRequest } from './recordings';
 import {
   arkRecordingUnavailable,
-  ADAPTER_VERSION,
   cancelQuoteSchema,
   confirmTrialSchema,
   hashJson,
@@ -287,7 +287,7 @@ export const createTrialActions = (
       refs: Array<{ slot: number; assetId: string; sha256: string; mime: string }>;
     };
 
-    if (compiled.adapterVersion !== ADAPTER_VERSION) {
+    if (compiled.adapterVersion !== RECORDING_POLICIES.qwen.adapterVersion) {
       return { state: 'expired', code: 'STALE', message: '试制方案已更新，请重新确认。', providerRequestId: null };
     }
 

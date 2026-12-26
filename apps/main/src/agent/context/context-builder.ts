@@ -382,6 +382,7 @@ export const buildPrepareChunkContext = (params: {
     stageNotes?: { after: number; text: string }[];
     maxVoices: number;
     previous?: unknown;
+    correction?: { issue: string; expectedLineCount: number; required: string };
   };
   chunkIndex: number;
   totalChunks: number;

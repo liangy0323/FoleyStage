@@ -7,6 +7,13 @@
 
 <script setup lang="ts">
 import GlobalAudioPlayer from '@/components/business/global-audio-player/index.vue';
+import { installRecordingRoute } from '@/router/recording-route';
+import { getEpisodesService } from '@/services';
+
+const router = useRouter();
+onScopeDispose(
+  installRecordingRoute(router, (workId, episodeId) => getEpisodesService().getActiveProductionJob(workId, episodeId))
+);
 
 onErrorCaptured((error) => {
   if (import.meta.env.DEV) {

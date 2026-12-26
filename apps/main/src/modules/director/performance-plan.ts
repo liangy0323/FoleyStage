@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isStageNote, matchScriptLine, type WorkDefaultMode } from '@foleystage/shared';
-import type { AnchoredLineRange, ManuscriptChunk, PerformancePlan, PrepareChunkOutput } from '@/types';
+import type { AnchoredLineRange, ManuscriptChunk, PerformancePlan, PrepareChunkOutput, RecordingPolicy } from '@/types';
+import { planBoundaries } from '@/utils/modules/recording-boundaries';
 import { isWeakDirection, prepareChunkOutputSchema } from '@/agent/prompts';
 
 const voice = z
@@ -52,6 +53,51 @@ const planSchema = z.strictObject({
 /** 仅传递固定校验提示和数字位置，避免把模型输出或角色名写入诊断。 */
 class PerformancePlanError extends Error {}
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** 只去掉已知的排版元数据。冲突的场次、额外的正文和未知结构仍交给严格校验。 */
+const normalizeScenes = (raw: unknown): unknown => {
+  if (!isRecord(raw)) return raw;
+  const [key] = Object.keys(raw);
+  const source =
+    Object.keys(raw).length === 1 && ['plan', 'result'].includes(key) && isRecord(raw[key]) ? raw[key] : raw;
+  const doc = { ...source };
+  if (doc.phase === 'opening' || doc.phase === 'continuation') delete doc.phase;
+  for (const field of ['maxVoices', 'chunkIndex', 'totalChunks']) {
+    if (Number.isSafeInteger(doc[field])) delete doc[field];
+  }
+  if (!Object.hasOwn(doc, 'scenes')) {
+    if (Object.hasOwn(doc, 'scene')) {
+      doc.scenes = doc.scene;
+      delete doc.scene;
+    } else if (['opening', 'beats', 'ending'].every((field) => Object.hasOwn(doc, field))) {
+      const { opening, beats, ending, sound } = doc;
+      doc.scenes = [{ opening, beats, ending, sound }];
+      for (const field of ['opening', 'beats', 'ending', 'sound']) delete doc[field];
+    }
+  }
+  const scenes = doc.scenes;
+  if (isRecord(scenes)) {
+    if (Object.hasOwn(scenes, 'beats')) doc.scenes = [scenes];
+    else {
+      const keys = Object.keys(scenes);
+      if (keys.length && keys.every((name, index) => name === 'S' + (index + 1))) doc.scenes = Object.values(scenes);
+    }
+  }
+  if (Array.isArray(doc.scenes)) {
+    doc.scenes = doc.scenes.map((entry) => {
+      if (!isRecord(entry)) return entry;
+      const scene = { ...entry };
+      for (const field of ['id', 'sceneId', 'sceneNo']) {
+        if (typeof scene[field] === 'string' || Number.isSafeInteger(scene[field])) delete scene[field];
+      }
+      return scene;
+    });
+  }
+  return doc;
+};
+
 /** 只暴露白名单字段，不回传 Zod 原始消息、动态键或 JSON 片段。 */
 export const describePlanError = (error: unknown): string => {
   if (error instanceof PerformancePlanError) return error.message;
@@ -64,13 +110,20 @@ export const describePlanError = (error: unknown): string => {
   if (key === 'openingOutline') return '开场大纲格式不正确或过长';
   if (key === 'lines') return '台词内容格式不正确或过长';
   if (key === 'segments') return '连录段声音描述格式不正确或过长';
-  if (key !== 'scenes' || typeof scene !== 'number') return '场次列表缺失或结构不正确';
+  if (!issue.path.length && issue.code === 'unrecognized_keys') return '导演稿顶层有无法归入场次的额外字段';
+  if (key !== 'scenes') return '导演稿顶层结构不符合要求';
+  if (typeof scene !== 'number') {
+    if (issue.code === 'too_small') return '场次列表为空';
+    if (issue.code === 'too_big') return '场次数量超过 40 场';
+    return '场次列表必须是数组';
+  }
   const location = '第' + (scene + 1) + '场';
   if (field === 'beats' && typeof group === 'number') {
     const label =
       item === 0 ? '原句编号' : item === 1 ? '声源名' : item === 2 ? '演法' : item === 3 ? '接话或改编标注' : '表演组';
     return location + '第' + (group + 1) + '组的' + label + '格式不正确';
   }
+  if (issue.code === 'unrecognized_keys') return location + '含有不支持的表演字段';
   const label =
     field === 'opening' ? '开场指导' : field === 'ending' ? '收尾指导' : field === 'sound' ? '声音指导' : '表演安排';
   return location + '的' + label + '缺失或格式不正确';
@@ -186,11 +239,47 @@ function performanceRows(
   return rows;
 }
 
+/** 一场戏可以分几次录。在声源或预估时长超限时按原句和接话关系切分，不改场次或说话人。 */
+function splitRecordingSegments(
+  parsed: PrepareChunkOutput,
+  policy: RecordingPolicy,
+  voices: ReadonlyMap<string, string | null>
+) {
+  const byId = new Map(parsed.lines.map((line) => [line.id, line]));
+  return parsed.segments.flatMap((segment, index) => {
+    const lines = segment.lineIds.map((id) => byId.get(id)!);
+    const { cuts, reason } = planBoundaries(
+      lines.map((line, i) => ({
+        id: line.id,
+        position: i + 1,
+        body: line.body,
+        gapAfterMs: line.gapAfterMs,
+        characterId: line.speakerName,
+        triggers: line.trigger ? [{ ...line.trigger, ordinal: 1 }] : [],
+      })),
+      voices,
+      policy
+    );
+    if (!reason) return [segment];
+    if (!cuts.length) throw new PerformancePlanError('第' + (index + 1) + '场' + reason);
+    const starts = [0, ...cuts.map((position) => position - 1)];
+    return starts.map((start, i) => ({
+      ...segment,
+      id: i ? segment.id + '-' + (i + 1) : segment.id,
+      lineIds: segment.lineIds.slice(start, starts[i + 1]),
+      reason: reason + '，按停顿与接话拆分',
+      carryIn: i ? '承接上段的情绪、节奏和环境底声，保持同一场景。' : segment.carryIn,
+      sceneSound: i ? null : segment.sceneSound,
+    }));
+  });
+}
+
 export function createPerformancePlan(
   chunk: ManuscriptChunk,
   mode: WorkDefaultMode,
-  maxVoices: number,
-  knownNames?: ReadonlySet<string>
+  policy: RecordingPolicy,
+  knownNames?: ReadonlySet<string>,
+  voices: ReadonlyMap<string, string | null> = new Map()
 ): PerformancePlan {
   const stageNotes: PerformancePlan['stageNotes'] = [];
   const rows = performanceRows(chunk, mode, stageNotes, knownNames);
@@ -198,7 +287,11 @@ export function createPerformancePlan(
     speaker ? [i + 1, text.length, text, speaker] : [i + 1, text.length, text]
   );
   function parse(raw: unknown) {
-    const plan = planSchema.parse(raw);
+    const direct = planSchema.safeParse(raw);
+    const normalized = direct.success ? raw : normalizeScenes(raw);
+    if (isRecord(normalized) && !Object.hasOwn(normalized, 'scenes'))
+      throw new PerformancePlanError('导演稿没有提供场次列表');
+    const plan = direct.success ? direct.data : planSchema.parse(normalized);
     let cursor = 0;
     let ignoredReplies = 0;
     const anchors: AnchoredLineRange[] = [];
@@ -260,8 +353,6 @@ export function createPerformancePlan(
           });
         }
       }
-      if (new Set(speakers.values()).size > maxVoices)
-        throw new PerformancePlanError('第' + (i + 1) + '场声源超出引擎上限（' + maxVoices + ' 个）');
       performance.scenes.push({ ending: scene.ending, groups });
       segments.push({ id: sceneId, lineIds, reason: '按本场表演关系连录', sceneSound: scene.sound ?? null });
       return { id: sceneId, direction: scene.opening };
@@ -273,8 +364,9 @@ export function createPerformancePlan(
       directorIntro: plan.directorIntro ?? '',
       openingOutline: plan.openingOutline ?? null,
     });
+    parsed.segments = splitRecordingSegments(parsed, policy, voices);
     parsed.performance = performance;
-    return { parsed, anchors, complete: cursor === rows.length, ignoredReplies };
+    return { parsed, anchors, complete: cursor === rows.length, ignoredReplies, normalizedLayout: !direct.success };
   }
   return { lines, parse, rows, stageNotes };
 }
@@ -285,10 +377,11 @@ export function performanceTail(parsed: PrepareChunkOutput, includeOpening = fal
     const score = parsed.performance?.scenes[index];
     return {
       opening: scene.direction,
-      sound: parsed.segments[index].sceneSound,
-      beats: score?.groups.map((ids) => {
+      sound: parsed.segments.find((segment) => segment.id === scene.id)?.sceneSound ?? null,
+      // 前情记录与本段输出使用不同字段，避免模型照抄无编号的旧表演组。
+      performed: score?.groups.map((ids) => {
         const line = parsed.lines[ids[0] - 1];
-        return [line.speakerName, line.direction, ids.map((n) => parsed.lines[n - 1].body)];
+        return { speaker: line.speakerName, direction: line.direction, text: ids.map((n) => parsed.lines[n - 1].body) };
       }),
       ending: score?.ending,
     };

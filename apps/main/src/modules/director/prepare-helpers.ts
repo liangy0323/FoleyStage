@@ -1,3 +1,4 @@
+import { estimateRecordingLineMs } from '@/utils/modules/recording-boundaries';
 import { matchScriptLine, type WorkDefaultMode } from '@foleystage/shared';
 import { isWeakDirection } from '@/agent/prompts';
 import type { AnchoredLineRange, ManuscriptChunk, NormalizedSegment, PrepareChunkOutput } from '@/types';
@@ -48,13 +49,16 @@ export function expandIndexedLines(raw: unknown, index: ReturnType<typeof script
  * 识别原稿形态：script（明确剧本署名行较多）、prose（纯小说叙述）、mixed（混合）。
  */
 export const detectManuscriptKind = (body: string): 'script' | 'prose' | 'mixed' => {
-  const lines = body
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (!lines.length) return 'prose';
-  const scriptLines = lines.filter((line) => matchScriptLine(line)).length;
-  if (scriptLines >= 2 && scriptLines / lines.length >= 0.6) return 'script';
+  // 整本导入时只计数，避免为几十万行原稿创建多份数组。
+  let lines = 0;
+  let scriptLines = 0;
+  for (const [raw] of body.matchAll(/[^\n]+/g)) {
+    const line = raw.trim();
+    if (!line) continue;
+    lines++;
+    if ((line.includes('：') || line.includes(':')) && matchScriptLine(line)) scriptLines++;
+  }
+  if (scriptLines >= 2 && scriptLines / lines >= 0.6) return 'script';
   if (scriptLines >= 2) return 'mixed';
   return 'prose';
 };
@@ -293,9 +297,6 @@ export const verifyChunkQualityAndCoverage = (
   return { ok: true };
 };
 
-const estimateLineMs = (body: string, gapAfterMs: number | null): number =>
-  Math.max(1200, Math.round(body.trim().length * 240) + (gapAfterMs ?? 0));
-
 /**
  * 规整连录段，保证按句序 1..N 连续无遗漏覆盖，并严格满足 waitBeforeLine 必须位于段首的数据库触发器约束。
  */
@@ -354,7 +355,7 @@ export const buildContiguousSegments = (
     if (endPos < startPos) continue;
     const slice = lines.slice(startPos - 1, endPos);
     const meta = proposedMeta.get(startPos);
-    const estimatedMs = slice.reduce((sum, line) => sum + estimateLineMs(line.body, line.gapAfterMs), 0);
+    const estimatedMs = slice.reduce((sum, line) => sum + estimateRecordingLineMs(line), 0);
     result.push({
       id: `seg-${idx + 1}`,
       firstLineId: slice[0].id,

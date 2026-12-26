@@ -50,7 +50,6 @@ export const useWorkCreate = (): WorkCreateController => {
     );
   });
   const storyConfirmed = ref(false);
-  const adoptedForTitle = ref('');
 
   const dramaId = computed<string>(() => (typeof route.params.dramaId === 'string' ? route.params.dramaId.trim() : ''));
   const entry = computed<WorkCreateEntry>(() => {
@@ -164,19 +163,6 @@ export const useWorkCreate = (): WorkCreateController => {
     { immediate: true }
   );
 
-  let autoSummary = '';
-  let autoReference = '';
-  const identity = () => JSON.stringify([title.value.trim(), author.value.trim()]);
-  watch(identity, (key) => {
-    if (adoptedForTitle.value && key !== adoptedForTitle.value) {
-      if (synopsis.value === autoSummary) synopsis.value = '';
-      autoSummary = '';
-      if (storyDraft.value.reference === autoReference) storyDraft.value.reference = '';
-      autoReference = '';
-      adoptedForTitle.value = '';
-    }
-  });
-
   watch([title, episodeTitle, author, synopsis, cover, mode, speechEngine, raw, adoptedOutlineMd], () => {
     pendingOperationId = '';
     if (errorMessage.value) errorMessage.value = '';
@@ -243,8 +229,16 @@ export const useWorkCreate = (): WorkCreateController => {
 
     isReadingFile.value = true;
     try {
-      const bytes = await picked.arrayBuffer();
-      const body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      // 分块异步读取，避免一次解码几十 MB 阻塞输入；跨块的 UTF-8 字符交给同一解码器。
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      const chunks: string[] = [];
+      const size = 2 * 1024 * 1024;
+      for (let offset = 0; offset < picked.size; offset += size) {
+        const bytes = await picked.slice(offset, offset + size).arrayBuffer();
+        chunks.push(decoder.decode(bytes, { stream: true }));
+      }
+      chunks.push(decoder.decode());
+      const body = chunks.join('');
       if (!body.trim()) {
         throw new Error('empty');
       }
@@ -266,20 +260,6 @@ export const useWorkCreate = (): WorkCreateController => {
     const blobUrl = await loadCover(image);
     if (!blobUrl) return;
     handleCover(blobUrl);
-  };
-
-  const handleAdoptResearch = (summary: string, outlineMd: string): void => {
-    // 已有手填简介绝不覆盖（验收 B02）
-    if ((!synopsis.value.trim() || synopsis.value === autoSummary) && summary.trim()) {
-      autoSummary = summary.trim();
-      synopsis.value = summary.trim();
-    }
-    const previous = storyDraft.value.reference;
-    const source = outlineMd.trim() || summary.trim();
-    storyDraft.value.reference = previous === autoReference ? source : [previous, source].filter(Boolean).join('\n\n');
-    autoReference = source;
-    storyConfirmed.value = false;
-    adoptedForTitle.value = identity();
   };
 
   const handleCancel = (): void => {
@@ -394,7 +374,7 @@ export const useWorkCreate = (): WorkCreateController => {
       });
 
       pendingOperationId = '';
-      reviewingBook.value = false;
+      // 保持当前提交状态直到路由切换，避免已建集时又显示可编辑的创建表单。
       revokeLocalBlob();
       cover.value = '';
       await workbenchStore.syncAfterEpisodeChange(true, true);
@@ -547,6 +527,5 @@ export const useWorkCreate = (): WorkCreateController => {
     handleCreateSingleEpisode,
     handleOpenBookReview,
     handleImportBook,
-    handleAdoptResearch,
   };
 };

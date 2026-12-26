@@ -1,4 +1,5 @@
-import { SPEECH_REFERENCE_LIMITS } from '@foleystage/shared';
+import { estimateRecordingLineMs } from '@/utils/modules/recording-boundaries';
+import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -577,8 +578,7 @@ export const saveEpisodeSoundCue = async (
       const orig = nextSegments[targetSegIdx];
       const leftLines = current.lines.slice(orig.firstPosition - 1, waitIdx);
       const rightLines = current.lines.slice(waitIdx, orig.lastPosition);
-      const calcMs = (slice: EpisodeLine[]): number =>
-        slice.reduce((sum, l) => sum + Math.max(1200, Math.round(l.body.trim().length * 240) + (l.gapAfterMs ?? 0)), 0);
+      const calcMs = (slice: EpisodeLine[]): number => slice.reduce((sum, l) => sum + estimateRecordingLineMs(l), 0);
       nextSegments = [
         ...nextSegments.slice(0, targetSegIdx),
         {
@@ -596,8 +596,8 @@ export const saveEpisodeSoundCue = async (
           lastPosition: orig.lastPosition,
           lineIds: rightLines.map((l) => l.id),
           reason: '等待独立音效结束后接话',
-          carryIn: orig.carryIn,
-          sceneSound: orig.sceneSound,
+          carryIn: current.context?.performance ? '承接上段的情绪、节奏和环境底声，保持同一场景。' : orig.carryIn,
+          sceneSound: current.context?.performance ? null : orig.sceneSound,
           lockedBefore: false,
           estimatedMs: calcMs(rightLines),
           recording: null,
@@ -699,8 +699,7 @@ export const toggleEpisodeSegmentBreak = async (
     throw new WorkError('首句已处于第一段开头，无需拆段。');
   }
 
-  const calcMs = (slice: EpisodeLine[]): number =>
-    slice.reduce((sum, l) => sum + Math.max(1200, Math.round(l.body.trim().length * 240) + (l.gapAfterMs ?? 0)), 0);
+  const calcMs = (slice: EpisodeLine[]): number => slice.reduce((sum, l) => sum + estimateRecordingLineMs(l), 0);
 
   const segIdx = current.segments.findIndex(
     (seg) => seg.firstPosition <= lineIdx + 1 && seg.lastPosition >= lineIdx + 1
@@ -729,7 +728,7 @@ export const toggleEpisodeSegmentBreak = async (
     const check = planBoundaries(
       mergedLines,
       new Map(current.work.characters.map((c) => [c.id, c.voiceId])),
-      SPEECH_REFERENCE_LIMITS[current.work.speechEngine]
+      RECORDING_POLICIES[current.work.speechEngine]
     );
     if (check.reason) throw new WorkError('合并后' + check.reason + '，请保留此分段。');
     const merged: EpisodeSegment = {
@@ -759,8 +758,11 @@ export const toggleEpisodeSegmentBreak = async (
       lastPosition: targetSeg.lastPosition,
       lineIds: rightLines.map((l) => l.id),
       reason: '手动拆分的独立表演段',
-      carryIn: targetSeg.carryIn,
-      sceneSound: targetSeg.sceneSound,
+      carryIn:
+        current.context?.performance && leftLines.at(-1)?.sceneId === rightLines[0].sceneId
+          ? '承接上段的情绪、节奏和环境底声，保持同一场景。'
+          : targetSeg.carryIn,
+      sceneSound: current.context?.performance ? null : targetSeg.sceneSound,
       lockedBefore: true,
       estimatedMs: calcMs(rightLines),
       recording: null,

@@ -4,10 +4,22 @@
   gap: 16px;
   font-size: var(--font-size-md);
 
+  &__scope {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+
+    input {
+      accent-color: var(--color-primary);
+    }
+  }
+
   &__header,
   &__row,
   &__tools,
-  &__assistant {
+  &__progress {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -38,13 +50,85 @@
   }
 
   &__assistant {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    background: var(--bg-field);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+  }
+
+  &__method {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: 8px;
+    min-width: 0;
+    padding: 16px;
+
+    & + & {
+      border-left: 1px solid var(--border-subtle);
+    }
+
+    strong {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+
+      svg {
+        color: var(--color-primary);
+      }
+    }
+  }
+
+  &__actions,
+  &__hint {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    justify-content: space-between;
+  }
+
+  &__actions {
+    flex-wrap: wrap;
+    margin-top: 4px;
+
+    > :first-child:not(button) {
+      flex: 1 1 145px;
+      min-width: 0;
+    }
+  }
+
+  &__hint {
+    grid-column: 1 / -1;
+    padding: 9px 16px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  &__progress {
     background: var(--color-primary-soft);
     border: 1px solid var(--color-primary-border);
-    border-radius: var(--radius-md);
-    padding: 14px 16px;
+    border-radius: var(--radius-lg);
+    padding: 16px;
 
     p {
+      display: flex;
+      align-items: center;
+      gap: 12px;
       margin-top: 4px;
+    }
+  }
+
+  p.story-review__feedback {
+    color: var(--color-primary);
+  }
+
+  @container wizard (max-width: 770px) {
+    &__assistant {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    &__method + &__method {
+      border-left: 0;
+      border-top: 1px solid var(--border-subtle);
     }
   }
 

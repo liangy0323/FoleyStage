@@ -35,6 +35,7 @@ import { lookupPublishedBook } from './search';
 const idSchema = z.string().trim().min(1).max(160);
 
 const researchBookSchema = z.strictObject({
+  lookupOnly: z.boolean().optional(),
   manuscript: z
     .strictObject({
       text: z.string().min(1).max(30000),
@@ -156,7 +157,13 @@ const runSingleWorkerJson = (
       if (ev.type === 'delta') {
         firstResponseMs ??= Math.max(0, Date.now() - startedAt);
         if (Date.now() >= nextUpdate) {
-          taskStatus(kind === 'research' ? '正在整理故事档案' : '正在生成大纲建议，尚未采纳');
+          taskStatus(
+            kind === 'story_profile'
+              ? '正在梳理故事和人物关系'
+              : kind === 'research'
+                ? '正在整理故事档案'
+                : '正在生成大纲建议，尚未采纳'
+          );
           nextUpdate = Date.now() + 500;
         }
       }
@@ -191,7 +198,12 @@ const runSingleWorkerJson = (
       kind,
       ...(options?.promptVersion ? { promptVersion: options.promptVersion } : {}),
       context,
-      budget: { steps: 1, tools: 0, tokens: kind === 'research' ? 32000 : 96000, timeout: timeoutMs },
+      budget: {
+        steps: 1,
+        tools: 0,
+        tokens: kind === 'research' ? 32000 : kind === 'story_profile' ? 200000 : 96000,
+        timeout: timeoutMs,
+      },
     };
     worker.postMessage(task);
   });
@@ -220,6 +232,8 @@ export const createStoryAndResearchService = (
     switch (code) {
       case 'AUTH':
         return '当前聊天模型鉴权失败，请检查设置中的 API Key 与接口地址。';
+      case 'BUDGET':
+        return '本次资料或模型回复过长，请精简已有大纲或改用选段整理。原有内容已保留。';
       case 'LIMIT':
         return '当前模型服务限流或额度不足，请稍后重试。';
       case 'TIMEOUT':
@@ -249,6 +263,8 @@ export const createStoryAndResearchService = (
         };
       }
       const input = parsed.data;
+      if (input.lookupOnly && input.manuscript)
+        return { ok: false, code: 'VALIDATION', message: '联网查书不能携带原稿。' };
       if (!deps.settings || !deps.launchWorker) {
         return { ok: false, code: 'CONFIG', message: '尚未初始化模型服务，请前往设置配置聊天模型。' };
       }
@@ -288,7 +304,7 @@ export const createStoryAndResearchService = (
         if (!result.ok)
           return {
             ok: false,
-            code: result.code === 'BUDGET' ? 'NETWORK' : result.code,
+            code: result.code,
             message: errorMessage(result.code),
           };
         const parsed = storyProfilePromptSpec.validateOutput(result.text);
@@ -331,6 +347,26 @@ export const createStoryAndResearchService = (
           sourceNote: '未查到书名与作者均匹配且有简介的公开书目，可直接导入原稿。',
           usage: { knownTokens: 0, missing: 0, calls: 0, tools: 0 },
         };
+      // 创建页只需证据，命中后直接调用一次 story_profile，避免先写一版 Markdown 再解析。
+      if (input.lookupOnly)
+        return {
+          ok: true,
+          found: true,
+          summary: evidence.excerpt,
+          outlineMd: '',
+          sourceNote: evidence.url,
+          usage: emptyUsage(),
+        };
+      // 短简介能确认书目，但不足以支撑剧情推断，直接展示并节省一次模型调用。
+      if (evidence.excerpt.length < 80 && evidence.url.startsWith('https://www.zongheng.com/'))
+        return {
+          ok: true,
+          found: true,
+          summary: evidence.excerpt,
+          outlineMd: '',
+          sourceNote: '已核对书名与作者。公开简介较短，可用原稿补充人物和剧情。来源 ' + evidence.url,
+          usage: emptyUsage(),
+        };
       taskStatus('已匹配书名与作者，等待模型整理');
       const built = buildBookResearchContext({ title: input.title, author: input.author, evidence });
       const ctrl = new AbortController();
@@ -347,7 +383,7 @@ export const createStoryAndResearchService = (
         }
       );
       if (!outcome.ok) {
-        const code = outcome.code === 'BUDGET' ? 'NETWORK' : outcome.code;
+        const { code } = outcome;
         return { ok: false, code, message: errorMessage(outcome.code) };
       }
 
@@ -365,10 +401,12 @@ export const createStoryAndResearchService = (
         };
         return {
           ok: true,
-          found: validated.data.found,
-          summary: validated.data.found ? validated.data.summary.trim() : '',
+          found: true,
+          summary: validated.data.found ? validated.data.summary.trim() : evidence.excerpt,
           outlineMd: validated.data.found ? validated.data.outlineMd.trim() : '',
-          sourceNote: validated.data.found ? '公开资料来源 ' + evidence.url : '检索到的公开资料不足以确认剧情。',
+          sourceNote: validated.data.found
+            ? '公开资料来源 ' + evidence.url
+            : '已核对书名与作者，仅展示公开资料，剧情请以原稿为准。来源 ' + evidence.url,
           usage,
         };
       } catch {
@@ -495,7 +533,7 @@ export const createStoryAndResearchService = (
           if (outcome.code === 'STOP') {
             return { state: 'cancelled', code: 'STOP', message: errorMessage('STOP'), usage: emptyUsage() };
           }
-          const code = outcome.code === 'BUDGET' ? 'NETWORK' : outcome.code;
+          const { code } = outcome;
           return { state: 'failed', code, message: errorMessage(outcome.code), usage: emptyUsage() };
         }
 

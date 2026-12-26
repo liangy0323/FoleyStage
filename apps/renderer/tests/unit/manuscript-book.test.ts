@@ -1,3 +1,4 @@
+import { sampleStorySource, splitStorySource } from '@/utils/modules/story-source';
 import { describe, expect, it } from '@rstest/core';
 
 import {
@@ -10,6 +11,29 @@ import {
 } from '@/utils';
 
 describe('S7.8 / S7.9 本地原稿分集、CRLF/代理对拆合无损还原与前 3 集 4000 字采样', () => {
+  it('整本 TXT 保留正文前缀、卷名与番外，并按相同分隔线无损分集', () => {
+    const titles = ['正文', '第一章：开场', '第二章：启程', '云海 第三章 重逢', '云海 第四章 归家', '云海 番外'];
+    const body = titles.map((title) => '------------\r\n\r\n' + title + '\r\n一段原文🏔️\r\n').join('');
+    const { parts } = readManuscript(body);
+    expect(parts.map((part) => part.title)).toEqual(titles.slice(1));
+    expect(parts.map((part) => body.slice(part.start, part.end)).join('')).toBe(body);
+    expect(readManuscript('第一章\n原稿\n------\n换景\n------\n对白\n第二章\n结尾').parts).toHaveLength(2);
+  });
+
+  it('千万字长篇选段仅需一个请求，全文模式不截断原稿或代理对', () => {
+    const novel = '序章' + '春雨🌧\r\n'.repeat(2150000) + '尾声';
+    const sample = sampleStorySource(novel);
+    expect(sample.length).toBeLessThan(16000);
+    expect(sample).toContain('序章');
+    expect(sample).toContain('尾声');
+    expect(splitStorySource(sample)).toHaveLength(1);
+    const raw = '甲'.repeat(29999) + '🌧' + '乙'.repeat(29997) + '\r\n末尾';
+    const chunks = splitStorySource(raw);
+    expect(chunks.join('')).toBe(raw);
+    expect(chunks.every((s) => s.length <= 30000 && !/[\uD800-\uDBFF\r]$/.test(s))).toBe(true);
+    expect(sampleStorySource('短篇')).toBe('短篇');
+  });
+
   it('B05：无标题正文给 1 项；卷章混排时卷不单占集；CRLF 与 Emoji 代理对处拆合拼回与原文完全一致', () => {
     // 1. 无标题正文给 1 项
     const plain = '这是一个没有任何章节标题的纯文本故事。';

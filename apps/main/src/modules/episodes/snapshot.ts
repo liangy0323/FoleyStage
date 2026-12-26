@@ -1,5 +1,5 @@
 import { CURRENT_MIX_REVISION } from '@/modules/works/shared';
-import { SPEECH_REFERENCE_LIMITS } from '@foleystage/shared';
+import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   EpisodeDirectorContext,
@@ -370,7 +370,7 @@ export const readEpisodeDetailInternal = async (
     const check = planBoundaries(
       lines.slice(seg.firstPosition - 1, seg.lastPosition),
       voices,
-      SPEECH_REFERENCE_LIMITS[work.speechEngine]
+      RECORDING_POLICIES[work.speechEngine]
     );
     if (check.reason) seg.limit = { reason: check.reason, cuts: check.cuts };
   }
@@ -579,8 +579,8 @@ export const insertPublishedScriptInTx = (db: DatabaseSync, params: PublishScrip
             .map((row) => [String(row.id), row.voice_id == null ? null : String(row.voice_id)])
         ),
         db.prepare('SELECT speech_engine FROM works WHERE id=?').get(params.workId)?.speech_engine === 'ark'
-          ? SPEECH_REFERENCE_LIMITS.ark
-          : undefined
+          ? RECORDING_POLICIES.ark
+          : RECORDING_POLICIES.qwen
       )
     : params.segments;
   for (const seg of productionSegments) {

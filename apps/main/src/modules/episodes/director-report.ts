@@ -175,6 +175,8 @@ export const buildDirectorReport = (db: DatabaseSync, input: DirectorReportInput
           coalesce(json_extract(s.context_meta_json,'$.usage.firstLineMs'),json_extract(c.checkpoint_json,'$.firstLineMs')) AS first_line_ms,
           json_extract(s.context_meta_json,'$.usage.firstTextMs') AS first_text_ms,
           json_extract(c.checkpoint_json,'$.ignoredReplies') AS ignored_replies,
+          json_extract(c.checkpoint_json,'$.normalizedLayout') AS normalized_layout,
+          json_extract(s.context_meta_json,'$.correctionOfStep') AS corrected,
           json_extract(s.context_meta_json,'$.effort') AS effort,
           json_extract(s.context_meta_json,'$.balanced') AS balanced,
           json_extract(s.context_meta_json,'$.usage.reasoningTokens') AS reasoning,
@@ -217,6 +219,8 @@ export const buildDirectorReport = (db: DatabaseSync, input: DirectorReportInput
           [
             `步骤 ${step.step_no} · ${step.phase} · ${step.chunk_key} · ${step.state}`,
             ...(step.ignored_replies ? ['已忽略 ' + step.ignored_replies + ' 条无效接话标注，保留原演法'] : []),
+            ...(step.normalized_layout ? ['已在本地整理场次格式'] : []),
+            ...(step.corrected ? ['按校验反馈续做，原步骤 ' + step.corrected] : []),
             ...(step.retry ? ['超限重做，原步骤 ' + step.retry] : []),
             ...(step.limited ? ['模型输出达上限'] : step.error_code ? [step.error_code] : []),
             '本次耗时 ' + elapsed(step.duration),
