@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { EpisodeStudioDetail } from '@foleystage/shared';
 import { z } from 'zod';
+import { logDiagnostic, traceReceipt } from '@/infrastructure/logging';
 import { transaction } from '@/infrastructure/database';
 import { readAudio } from '@/infrastructure/storage';
 import type { SettingsService } from '@/modules/settings';
@@ -47,6 +48,9 @@ export const recoverProductionItem = async (
     .parse(raw);
 
   const { workId, episodeId } = input;
+  const started = Date.now();
+  const meta = { workId, episodeId, kind: input.action, requestId: 'requestId' in input ? input.requestId : undefined };
+  logDiagnostic('production', 'recovery-start', { meta });
   if (input.action === 'adopt' || input.action === 'discard') {
     const { requestId, baseScriptRev } = input;
     if (input.action === 'adopt') {
@@ -131,6 +135,7 @@ export const recoverProductionItem = async (
       db.prepare(
         "UPDATE requests SET state='failed',remote_receipt=? WHERE id=? AND state IN ('received','unknown')"
       ).run('USER_CLOSED_' + String(row.state), requestId);
+      traceReceipt(db, requestId);
     } else {
       const ctrl = new AbortController();
       deps.activeControllers.set(key, ctrl);
@@ -173,10 +178,12 @@ export const recoverProductionItem = async (
         throw new WorkError('下载或保存未完成，旧回执仍保留，未重新合成。');
       } finally {
         deps.activeControllers.delete(key);
+        traceReceipt(db, requestId);
       }
     }
   }
   const updated = await deps.readDetail(workId, episodeId);
   if (!updated) throw new WorkError('该集已移除。');
+  logDiagnostic('production', 'recovery-complete', { durationMs: Date.now() - started, meta });
   return updated;
 };

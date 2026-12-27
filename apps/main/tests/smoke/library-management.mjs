@@ -3,16 +3,23 @@ const require = createRequire(import.meta.url);
 
 // 只在 voice-design.mjs 的临时用户目录中运行。创建回执使用注入的本地替身。
 export async function seedLibrary(db, bytes) {
-  const { createLibrary } = require('../../dist/modules/assets/index.js');
   const { SettingsService } = require('../../dist/modules/settings/service.js');
   const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
   const { SpeechService } = require('../../dist/modules/voices/service.js');
   const { PLUS } = require('../../dist/modules/voices/qwen.js');
   const settings = new SettingsService(db, systemSecretCodec);
-  const {cachePreview}=require('../../dist/modules/settings/maintenance.js');
-  const {presets}=await createLibrary(db).voices();
-  await cachePreview(db.prepare('SELECT work_root FROM preferences WHERE id=1').get().work_root,
-    presets.find((p)=>p.name==='悬疑解说').id,bytes);
+  // 旧版本已经存过三项凭据，未进入过新版本的同步流程。目录、头像和试听都保持空白。
+  const { ark } = await settings.apply({
+    type: 'saveArk',
+    draft: {
+      apiKey: crypto.randomUUID(),
+      accessKeys: { accessKeyId: crypto.randomUUID(), secretAccessKey: crypto.randomUUID() },
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    },
+  });
+  if (!ark.hasKey || !ark.hasAccessKeys || ark.catalogCount || ark.sampleCount || ark.avatarCount)
+    throw Error('未构造待同步的旧配置');
   const service = new SpeechService(db, settings, systemSecretCodec, {
     async post() {
       return {
@@ -41,7 +48,7 @@ export async function seedLibrary(db, bytes) {
   }
 }
 
-export async function checkLibrary(mode, { wait, click, find, input, playback }) {
+export async function checkLibrary(mode, { wait, click, find, input, playback, openArk }) {
   const { library, speech } = window.electronAPI;
   const restart = mode === 'library-restart';
   const list = (selector) => Array.from(document.querySelectorAll(selector));
@@ -77,7 +84,7 @@ export async function checkLibrary(mode, { wait, click, find, input, playback })
   await count('.voice-card', 18);
   const search = (value) => input('.library-hub__search input', value);
   if (!restart) {
-    await click('.voice-hub__engines button', '火山');
+    await openArk();
     await wait(()=>find('.library-tabs__item','内置音色') && find('.voice-card','悬疑解说'), '火山内置入口');
     if (find('.voice-actions') || find('.voice-hub__actions button','新建音色')) throw Error('预置音色不能删除或创建');
     if (find('.voice-hub__actions button', '导入试听链接')) throw Error('不应要求用户导入试听链接');
@@ -85,10 +92,6 @@ export async function checkLibrary(mode, { wait, click, find, input, playback })
     await wait(()=>find('.voice-card','Vivi'), '方言检索');
     search('悬疑解说');
     await count('.voice-card',1);
-    await wait(() => {
-      const img = document.querySelector('.voice-card__cover img');
-      return img?.src.endsWith('/fixture.png') && img.naturalWidth === 2;
-    }, '官方头像显示');
     const before = playback().played;
     await click('.voice-card__play');
     await wait(()=>playback().played > before, '预置样音');

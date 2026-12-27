@@ -20,6 +20,7 @@
     </div>
 
     <app-settings v-if="isSettingsOpen" @close="handleCloseSettings" />
+    <task-center v-show="!isSettingsOpen" />
     <startup-check-dialog />
   </div>
 </template>
@@ -27,6 +28,8 @@
 <script setup lang="ts">
 import foleyLogo from '@/assets/images/foleystage.svg';
 import StartupCheckDialog from '@/components/business/startup-check-dialog/index.vue';
+import TaskCenter from '@/components/business/task-center/index.vue';
+import { useStudioTasksStore } from '@/stores/modules/studio-tasks';
 import { toast } from '@/composables';
 import { useAppStore, useSettingsStore, useWorkbenchStore } from '@/stores';
 import AppSettings from './components/app-settings/index.vue';
@@ -34,6 +37,9 @@ import AppSidebar from './components/app-sidebar/index.vue';
 import AppTitlebar from './components/app-titlebar/index.vue';
 
 const appStore = useAppStore();
+const tasks = useStudioTasksStore();
+void tasks.connect();
+onBeforeUnmount(tasks.disconnect);
 const { isSidebarCollapsed, isSettingsOpen } = storeToRefs(appStore);
 const {
   toggleSidebar: handleToggleSidebar,

@@ -109,6 +109,13 @@ const desktopEpisodesService: EpisodesAPI = {
       throw new Error(extractWorkErrorMessage(error, '生成前复检失败，请重试。'), { cause: error });
     }
   },
+  async reviewSpeakers(input) {
+    try {
+      return await desktopBridge().episodes.reviewSpeakers({ ...input });
+    } catch (error) {
+      throw new Error(extractWorkErrorMessage(error, '台词校对保存失败，请重试。'), { cause: error });
+    }
+  },
   async directorDiscuss(input) {
     try {
       return await desktopBridge().episodes.directorDiscuss({

@@ -108,7 +108,7 @@
   }
 
   &__window {
-    height: calc(5 * var(--row-height));
+    max-height: calc(5 * var(--row-height));
     overflow: hidden;
     margin: 0 -9px 12px;
   }
@@ -208,7 +208,42 @@
   &__actions {
     margin-top: 24px;
     justify-content: center;
+    gap: 14px;
     height: 44px;
+  }
+
+  &__hint {
+    margin-top: 12px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-sm);
+  }
+
+  &__minimize {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 19px;
+    border-radius: 22px;
+    font-size: var(--font-size-base);
+    color: var(--text-primary);
+    background: var(--bg-panel);
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-thumb);
+    cursor: pointer;
+    transition:
+      background 0.2s,
+      border-color 0.2s;
+
+    svg {
+      color: var(--color-primary);
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--color-primary-soft);
+      border-color: var(--color-primary-border);
+    }
   }
 
   &__stop {

@@ -74,6 +74,96 @@ const setupWorkspace = (t) => {
 
 const scalar = (db, sql, ...params) => Object.values(db.prepare(sql).get(...params))[0];
 
+it('P1-03 删除单集保持原稿与其他集，重排自动集号，原稿目录可重新制作', async (t) => {
+  const db = setupWorkspace(t).open();
+  const works = createWorksService(db);
+  const text = '原稿每段必须保留。\n';
+  const titles = ['开篇', '第二幕', '第 3 集 · 夜雨', '第 4 集', '第 5 集的故事'];
+  const input = {
+    work: { title: '雨夜', speechEngine: 'qwen' },
+    manuscriptText: text.repeat(titles.length),
+    action: 'confirm',
+    mode: 'adapt',
+    parts: titles.map((title, i) => ({
+      title,
+      startOffset: i * text.length,
+      endOffset: (i + 1) * text.length,
+      excluded: false,
+    })),
+  };
+  const { workId, manuscriptId, createdEpisodeIds: ids } = await works.importBook(input);
+  const other = await works.importBook(input);
+  const episodeId = ids[1];
+  const remove = () => works.deleteEpisode(workId, episodeId);
+  await assert.rejects(works.deleteEpisode(other.workId, episodeId), /未找到/);
+  db.prepare('UPDATE episodes SET last_edited_at=500 WHERE work_id=? AND id=?').run(workId, episodeId);
+  db.prepare("INSERT INTO activity VALUES (?,?,'2026-12-24','script')").run(workId, episodeId);
+  db.prepare("INSERT INTO conversation VALUES (?,'test',?,'director','author','留白',500)").run(workId, episodeId);
+  db.prepare(
+    "INSERT INTO story_notes(work_id,id,kind,body,book_rev,evidence_episode,resolved_episode,updated_at) SELECT id,'note','fact','事实',book_rev,?,?,500 FROM works WHERE id=?"
+  ).run(episodeId, ids[0], workId);
+  db.prepare(
+    "INSERT INTO studio_tasks(id,work_id,episode_id,status,snapshot_json) VALUES ('task',?,?,'queued','{}')"
+  ).run(workId, episodeId);
+  for (const state of ['queued', 'running', 'stopping', 'paused']) {
+    db.prepare('UPDATE studio_tasks SET status=?').run(state);
+    await assert.rejects(remove(), /任务/);
+  }
+  db.prepare("UPDATE studio_tasks SET status='done'").run();
+  assert.throws(() => db.prepare('DELETE FROM sources WHERE episode_id=?').run(episodeId), /不可单独删除/);
+  assert.throws(
+    () => db.prepare('UPDATE reading_plan SET episode_id=NULL WHERE episode_id=?').run(episodeId),
+    /已使用区间/
+  );
+  assert.throws(() => db.prepare('UPDATE story_notes SET evidence_episode=NULL WHERE work_id=?').run(workId), /解除/);
+  db.exec(
+    "CREATE TEMP TRIGGER fail_delete BEFORE UPDATE OF number ON episodes BEGIN SELECT RAISE(ABORT,'rollback'); END"
+  );
+  await assert.rejects(remove(), /rollback/);
+  assert.equal(scalar(db, 'SELECT count(*) FROM studio_tasks'), 1);
+  assert.equal(scalar(db, 'SELECT count(*) FROM sources WHERE episode_id=?', episodeId), 1);
+  assert.equal((await works.getManuscripts(workId))[0].parts[1].episodeId, episodeId);
+  db.exec('DROP TRIGGER fail_delete');
+  await remove();
+  const work = await works.get(workId);
+  assert.equal(work.episodeCount, 4);
+  assert.equal(work.lastEditedEpisodeId, undefined);
+  assert.deepEqual(
+    work.episodes.sort((a, b) => a.index - b.index).map((e) => [e.index, e.title, e.id]),
+    [
+      [1, '开篇', ids[0]],
+      [2, '第 2 集 · 夜雨', ids[2]],
+      [3, '第 3 集', ids[3]],
+      [4, '第 5 集的故事', ids[4]],
+    ]
+  );
+  assert.equal((await works.get(other.workId)).episodeCount, 5);
+  const book = (await works.getManuscripts(workId))[0];
+  assert.equal(book.parts[1].episodeId, null);
+  assert.equal(book.parts[2].episodeId, ids[2]);
+  assert.equal(scalar(db, 'SELECT body FROM manuscripts WHERE id=?', manuscriptId), input.manuscriptText);
+  assert.deepEqual(
+    {
+      ...db
+        .prepare("SELECT body,evidence_episode,resolved_episode FROM story_notes WHERE work_id=? AND id='note'")
+        .get(workId),
+    },
+    { body: '事实', evidence_episode: null, resolved_episode: ids[0] }
+  );
+  for (const table of ['sources', 'activity', 'conversation', 'studio_tasks'])
+    assert.equal(scalar(db, 'SELECT count(*) FROM ' + table + ' WHERE episode_id=?', episodeId), 0);
+  await assert.rejects(remove(), /未找到/);
+  const plan = { workId, manuscriptId, startOffset: text.length };
+  const recreated = await works.createEpisodeFromPlan(plan);
+  assert.notEqual(recreated.episodeId, episodeId);
+  assert.equal(recreated.episodeNumber, 5);
+  assert.equal((await works.createEpisodeFromPlan(plan)).episodeId, recreated.episodeId);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  db.exec('DROP TRIGGER episode_unlink');
+  await assert.rejects(works.deleteEpisode(workId, ids[0]), /旧库/);
+  assert.equal((await works.get(workId)).episodeCount, 5);
+});
+
 it('空库读取、事务创建空作品（独立旁白/零集/故事档案初态）与 operationId 幂等校验', async (t) => {
   const { open } = setupWorkspace(t);
   const db = open();
@@ -677,26 +767,26 @@ it('P3a 火山目录只在确认时绑定，不占个人音色名额，重启保
   const db = open();
   const works = createWorksService(db);
   const library = createLibrary(db);
-  const create = (speechEngine) => works.create({operationId: randomUUID(),title: speechEngine, speechEngine});
-  const [ark,qwen] = [await create('ark'),await create('qwen')];
-  const {presets} = await library.voices();
-  assert.equal(new Set(presets.map(v=>v.speaker)).size,301);
-  const preset = presets.find(v=>v.name === '悬疑解说');
-  assert.ok(presets.some(v=>v.language.includes('四川')));
-  const bind = (work, voiceId) => works.bindCharacterVoice({workId:work.id,characterId:'narrator',voiceId});
-  await assert.rejects(bind(qwen,preset.id), /不匹配/);
-  await assert.rejects(bind(ark,'ark:invented'));
-  assert.equal(db.prepare("SELECT count(*) n FROM voices WHERE speech_engine='ark'").get().n,0);
-  await bind(ark,preset.id);
-  await bind(ark,preset.id);
-  await assert.rejects(bind(qwen,preset.id), /不匹配/);
-  assert.equal((await library.voices()).items.length,0);
-  assert.equal(readStudioCounts(db).voiceCount,0);
-  assert.equal(db.prepare('SELECT count(*) n FROM generation_jobs').get().n,0);
-  assert.equal(db.prepare('SELECT count(*) n FROM voice_refs').get().n,0);
+  const create = (speechEngine) => works.create({ operationId: randomUUID(), title: speechEngine, speechEngine });
+  const [ark, qwen] = [await create('ark'), await create('qwen')];
+  const { presets } = await library.voices();
+  assert.equal(new Set(presets.map((v) => v.speaker)).size, 301);
+  const preset = presets.find((v) => v.name === '悬疑解说');
+  assert.ok(presets.some((v) => v.language.includes('四川')));
+  const bind = (work, voiceId) => works.bindCharacterVoice({ workId: work.id, characterId: 'narrator', voiceId });
+  await assert.rejects(bind(qwen, preset.id), /不匹配/);
+  await assert.rejects(bind(ark, 'ark:invented'));
+  assert.equal(db.prepare("SELECT count(*) n FROM voices WHERE speech_engine='ark'").get().n, 0);
+  await bind(ark, preset.id);
+  await bind(ark, preset.id);
+  await assert.rejects(bind(qwen, preset.id), /不匹配/);
+  assert.equal((await library.voices()).items.length, 0);
+  assert.equal(readStudioCounts(db).voiceCount, 0);
+  assert.equal(db.prepare('SELECT count(*) n FROM generation_jobs').get().n, 0);
+  assert.equal(db.prepare('SELECT count(*) n FROM voice_refs').get().n, 0);
   closeDatabase();
-  const role = (await createWorksService(open()).get(ark.id)).characters.find(c=>c.id==='narrator');
-  assert.equal(role.voiceId,preset.id);
-  assert.equal(role.voiceReference.reference,'speaker');
-  assert.equal(role.voicePreviewOnly,false);
+  const role = (await createWorksService(open()).get(ark.id)).characters.find((c) => c.id === 'narrator');
+  assert.equal(role.voiceId, preset.id);
+  assert.equal(role.voiceReference.reference, 'speaker');
+  assert.equal(role.voicePreviewOnly, false);
 });

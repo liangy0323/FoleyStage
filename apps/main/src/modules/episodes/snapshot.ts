@@ -13,6 +13,9 @@ import type {
   WorkDefaultMode,
 } from '@foleystage/shared';
 import { formatLocalDateKey } from '@/infrastructure/database';
+import { logDiagnostic } from '@/infrastructure/logging';
+import { productionLogsActive } from '@/infrastructure/logging/production';
+import { studioEditTime } from '@/modules/studio-tasks/edit-time';
 import { reasonMessage } from '@/modules/director/worker-call';
 import {
   describeRecordingFailure,
@@ -25,6 +28,7 @@ import {
 } from '@/modules/production';
 import { getWorkDetail } from '@/modules/works/repository';
 import type { DraftPendingPayload, PublishScriptParams, ScriptSnapshot } from '@/types';
+import { saveSpeakerReview, speakerReviewFor } from './speaker-review';
 
 /**
  * 读取指定版本的已发布剧本只读快照。
@@ -389,6 +393,8 @@ export const readEpisodeDetailInternal = async (
 
   return {
     work,
+    manuscriptStart: startOffset,
+    speakerReview: scriptRev ? speakerReviewFor(db, workId, episodeId, scriptRev, lines) : undefined,
     episode: {
       id: String(epRow.id),
       index: Number(epRow.number),
@@ -689,11 +695,44 @@ export const insertPublishedScriptInTx = (db: DatabaseSync, params: PublishScrip
     params.episodeId,
     nextRev
   );
+  const previousRev = db
+    .prepare('SELECT script_rev FROM episodes WHERE work_id=? AND id=?')
+    .get(params.workId, params.episodeId)?.script_rev;
+  const review = speakerReviewFor(db, params.workId, params.episodeId, nextRev, params.lines, Number(previousRev));
+  saveSpeakerReview(db, params.workId, params.episodeId, nextRev, review.lines);
+  if (productionLogsActive()) {
+    for (const [index, check] of review.lines.entries()) {
+      if (check.confirmed || (!check.changed && check.level === 'clear')) continue;
+      const line = params.lines[index];
+      logDiagnostic('review', 'flagged', {
+        meta: {
+          workId: params.workId,
+          episodeId: params.episodeId,
+          scriptRev: nextRev,
+          lineIndex: index + 1,
+          lineId: check.lineId,
+          rule: check.level,
+          characterId: line?.characterId,
+          suggestedId: check.suggestedId,
+        },
+      });
+    }
+  }
+  logDiagnostic('review', 'evaluated', {
+    meta: {
+      workId: params.workId,
+      episodeId: params.episodeId,
+      scriptRev: nextRev,
+      lineCount: review.lines.length,
+      flaggedCount: review.flaggedCount,
+      changedCount: review.lines.filter((line) => line.changed).length,
+    },
+  });
   db.prepare(
     `UPDATE episodes
-     SET script_rev = ?, studio_opened_at = coalesce(studio_opened_at, ?), updated_at = ?, last_edited_at = ?
+     SET script_rev = ?, studio_opened_at = coalesce(studio_opened_at, ?), updated_at = ?, last_edited_at = max(coalesce(last_edited_at,0),?)
      WHERE work_id = ? AND id = ?`
-  ).run(nextRev, now, now, now, params.workId, params.episodeId);
+  ).run(nextRev, now, now, studioEditTime(now), params.workId, params.episodeId);
   db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(now, params.workId);
   db.prepare('INSERT OR IGNORE INTO activity(work_id, episode_id, local_day, kind) VALUES (?, ?, ?, ?)').run(
     params.workId,

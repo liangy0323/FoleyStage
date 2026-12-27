@@ -1,5 +1,5 @@
 import { Agent, ProxyAgent, request } from 'undici';
-import type { ConnectionCheck, SettingsAPI } from '@foleystage/shared';
+import { geminiApiRoot, type ConnectionCheck, type SettingsAPI } from '@foleystage/shared';
 import type { SettingsService } from './service';
 import { SettingsError, parseProbe } from './validation';
 
@@ -9,10 +9,12 @@ import { SettingsError, parseProbe } from './validation';
 const probeDirectory = async (service: SettingsService, input: ConnectionCheck): Promise<string> => {
   const speech = input.type === 'speech';
   const config = speech ? await service.speechConnection(input.draft) : await service.chatConnection(input.id);
+  const google = 'provider' in config && config.provider === 'gemini';
   const ollama = 'provider' in config && config.provider === 'ollama' && !config.baseUrl.endsWith('/v1');
   const url =
     'workspaceId' in config
       ? 'https://' + config.workspaceId + '.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/customization'
+      : google ? geminiApiRoot(config.baseUrl) + '/models?pageSize=1000'
       : config.baseUrl + (ollama ? '/api/tags' : '/models');
   const dispatcher = config.proxyUrl ? new ProxyAgent(config.proxyUrl) : new Agent();
   try {
@@ -23,6 +25,7 @@ const probeDirectory = async (service: SettingsService, input: ConnectionCheck):
         accept: 'application/json',
         ...('provider' in config && config.provider === 'anthropic'
           ? { 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' }
+          : google ? { 'x-goog-api-key': config.apiKey }
           : config.apiKey
             ? { authorization: 'Bearer ' + config.apiKey }
             : {}),
@@ -50,10 +53,13 @@ const probeDirectory = async (service: SettingsService, input: ConnectionCheck):
       if (!Array.isArray(body?.output?.voice_list)) throw new SettingsError('未收到有效的百炼音色目录。');
       return '百炼音色目录可访问，未生成语音。';
     }
-    const list = ollama ? body?.models : body?.data;
+    const list = ollama || google ? body?.models : body?.data;
     if (!Array.isArray(list)) throw new SettingsError('未收到有效的模型目录。');
-    const found = 'model' in config && list.some((entry) => entry?.id === config.model || entry?.name === config.model);
-    return found ? '模型目录可访问，已找到当前模型。' : '服务可连接，目录未列出当前模型，尚未验证调用权限。';
+    if (!('model' in config)) throw new SettingsError('未收到有效的模型配置。');
+    const id = google ? config.model.replace(/^models\//, '') : config.model;
+    const found = list.some((entry) => entry?.id === id || entry?.name === id || (google && entry?.name === 'models/' + id));
+    if (!found) throw new SettingsError('服务可连接，但目录未列出当前模型。请核对模型 ID 或接入点权限。');
+    return '模型目录可访问，已找到当前模型。尚未验证生成权限。';
   } finally {
     await dispatcher.destroy();
   }

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
-import { MODEL_PRESETS } from '@foleystage/shared';
+import { PRESET_PROVIDERS } from '@foleystage/shared';
 import type { ConnectionCheck, ServiceProxy, SettingsChange } from '@foleystage/shared';
 
 /**
@@ -8,7 +8,8 @@ import type { ConnectionCheck, ServiceProxy, SettingsChange } from '@foleystage/
  */
 export class SettingsError extends Error {}
 
-const provider = z.enum(Object.keys(MODEL_PRESETS) as (keyof typeof MODEL_PRESETS)[]);
+const provider = z.enum(PRESET_PROVIDERS);
+const label = z.string().trim().max(60);
 const id = z.string().trim().min(1).max(128);
 const model = z.string().trim().min(1).max(120);
 const proxy = {
@@ -37,8 +38,8 @@ const preferences = z
   })
   .partial();
 const change = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('addModel'), provider, label: z.string().trim().max(60), fields }),
-  z.strictObject({ type: z.literal('updateModel'), id, fields: fields.partial() }),
+  z.strictObject({ type: z.literal('addModel'), provider, label, fields }),
+  z.strictObject({ type: z.literal('updateModel'), id, fields: fields.extend({ label }).partial() }),
   z.strictObject({ type: z.literal('removeModel'), id }),
   z.strictObject({ type: z.literal('activateModel'), id }),
   z.strictObject({

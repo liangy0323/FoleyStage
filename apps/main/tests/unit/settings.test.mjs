@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
 const { SettingsService } = require('../../dist/modules/settings/service.js');
 const { createConnectionCheck } = require('../../dist/modules/settings/probe.js');
-const { getThinkingCapability } = require('@foleystage/shared');
+const { getThinkingCapability, MODEL_PRESETS, PRESET_PROVIDERS } = require('@foleystage/shared');
 const undici = require('undici');
 const direct = { proxyMode: 'direct', customProxyUrl: '' };
 const fields = { model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/v1', ...direct };
@@ -79,6 +79,69 @@ it('浏览预设不入库，首项启用，切换、同厂商多模型、移除�
   await next.apply({ type: 'activateModel', id: 'kimi' });
   const personal = await next.apply(add('主创'));
   assert.equal((await next.apply({ type: 'removeModel', id: personal.activeModelId })).activeModelId, 'deepseek');
+});
+
+it('移除 Ollama 模板，已有本机配置仍可用。预设和个人模型可独立改名，不动凭据或档位', async (t) => {
+  const { service, restart } = setup(t);
+  assert.ok(!service.read().models.some((m) => m.provider === 'ollama'));
+  await assert.rejects(service.apply({ ...add('本机'), provider: 'ollama' }));
+  getDatabase().exec(`INSERT INTO chat_models(id,label,provider,preset_key,model,endpoint)
+    VALUES('ollama','旧本机','ollama','ollama','test','http://127.0.0.1:11434')`);
+  assert.equal((await service.chatConnection('ollama')).preset, false);
+  const edit = (fields) => service.apply({ type: 'updateModel', id: 'deepseek', fields });
+  await edit({ apiKey: 'keep-key', label: '新预设' });
+  await service.apply({ type: 'setEffort', id: 'deepseek', model: fields.model, effort: 'low' });
+  await edit({ label: '  编剧  ' });
+  const saved = (await service.apply(add('测试'))).models.find((m) => m.label === '测试');
+  await service.apply({ type: 'updateModel', id: saved.id, fields: { label: '个人' } });
+  await assert.rejects(edit({ label: '个人' }), /已存在/);
+  await assert.rejects(edit({ label: '名'.repeat(61) }));
+  const next = restart();
+  const model = await next.chatConnection('deepseek');
+  assert.deepEqual([model.label, model.apiKey, model.effort, model.preset], ['编剧', 'keep-key', 'low', true]);
+  assert.equal(next.read().models.find((m) => m.id === saved.id).label, '个人');
+  const cleared = await next.apply({ type: 'updateModel', id: 'deepseek', fields: { label: ' ' } });
+  assert.equal(cleared.models.find((m) => m.id === 'deepseek').label, fields.model);
+  assert.ok(!(await next.apply({ type: 'removeModel', id: 'ollama' })).models.some((m) => m.provider === 'ollama'));
+});
+
+it('逐家检查八个预设的目录鉴权、路径、型号命中和缺失，兼容旧 Gemini 地址', async (t) => {
+  const { service } = setup(t);
+  let record;
+  let found = true;
+  const server = createServer((req, res) => {
+    record = { path: req.url, method: req.method, headers: req.headers };
+    const provider = req.url.split('/')[1];
+    const id = found ? MODEL_PRESETS[provider][1] : 'other-model';
+    res.end(JSON.stringify(provider === 'gemini' ? { models: [{ name: 'models/' + id }] } : { data: [{ id }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const check = createConnectionCheck(service);
+  for (const provider of PRESET_PROVIDERS.filter((id) => id !== 'custom')) {
+    const baseUrl = 'http://127.0.0.1:' + server.address().port + '/' + provider + new URL(MODEL_PRESETS[provider][2]).pathname;
+    const save = (url) => service.apply({ type: 'updateModel', id: provider, fields: { ...direct, baseUrl: url, apiKey: 'fixture' } });
+    await save(baseUrl);
+    found = true;
+    const probe = () => check({ type: 'model', id: provider });
+    const result = await probe();
+    assert.equal(result.ok, true, provider + result.message);
+    assert.match(result.message, /尚未验证生成/);
+    assert.equal(record.method, 'GET');
+    const google = provider === 'gemini';
+    const anthropic = provider === 'anthropic';
+    assert.equal(record.path, new URL(baseUrl).pathname + (google ? '/models?pageSize=1000' : '/models'));
+    assert.equal(record.headers['x-api-key'], anthropic ? 'fixture' : undefined);
+    assert.equal(record.headers['x-goog-api-key'], google ? 'fixture' : undefined);
+    assert.equal(record.headers.authorization, google || anthropic ? undefined : 'Bearer fixture');
+    if (google) {
+      await save(baseUrl + '/openai');
+      assert.ok((await probe()).ok);
+      assert.equal(record.path, '/gemini/v1beta/models?pageSize=1000');
+    }
+    found = false;
+    assert.equal((await probe()).ok, false);
+  }
 });
 
 it('GPT 和 Opus 使用各自的目录鉴权，重启保留超高档和已有的默认模型', async (t) => {

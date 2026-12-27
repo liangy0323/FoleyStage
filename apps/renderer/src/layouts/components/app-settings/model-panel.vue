@@ -87,16 +87,28 @@
       </header>
 
       <h3 class="model-panel__title">基础配置</h3>
-      <label class="model-panel__field">
-        模型 ID
-        <base-input
-          v-model="draft.model"
-          aria-label="模型 ID"
-          maxlength="120"
-          :disabled="isSaving"
-          placeholder="填写服务商提供的模型 ID"
-        />
-      </label>
+      <div class="model-panel__identity">
+        <label class="model-panel__field">
+          显示名称
+          <base-input
+            v-model="draft.label"
+            aria-label="显示名称"
+            maxlength="60"
+            :disabled="isSaving"
+            placeholder="选填，默认使用模型 ID"
+          />
+        </label>
+        <label class="model-panel__field">
+          模型 ID
+          <base-input
+            v-model="draft.model"
+            aria-label="模型 ID"
+            maxlength="120"
+            :disabled="isSaving"
+            placeholder="填写服务商提供的模型 ID"
+          />
+        </label>
+      </div>
 
       <label class="model-panel__field">
         接口地址（Base URL）
@@ -207,6 +219,7 @@
           role="status"
           class="model-panel__hint"
           :class="{
+            'model-panel__result': !isDirty && (testState.status === 'ok' || testState.status === 'error'),
             'model-panel__hint--error': testState.status === 'error',
             'model-panel__hint--ok': testState.status === 'ok',
           }"
@@ -293,9 +306,7 @@ const {
   needsFirstModel,
 } = storeToRefs(settings);
 
-const starterPresets = settings.presetTemplates.filter(
-  (preset) => preset.provider !== 'ollama' && preset.provider !== 'custom'
-);
+const starterPresets = settings.presetTemplates.filter((preset) => preset.provider !== 'custom');
 const showStarter = computed<boolean>(() => needsFirstModel.value && !browsingPresets.value);
 
 const initialPreset = ref<ModelProvider | undefined>(undefined);
@@ -316,6 +327,7 @@ const groups = computed(() => [
 ]);
 
 const createDraftFromModel = (item: ChatModelSettings): ModelEditDraft => ({
+  label: item.label,
   model: item.model,
   baseUrl: item.baseUrl,
   apiKey: '',
@@ -352,6 +364,7 @@ const isModelTextDirty = computed<boolean>(() => draft.value.model.trim() !== cu
 const isBaseUrlDirty = computed<boolean>(() => draft.value.baseUrl.trim() !== current.value.baseUrl);
 const isDirty = computed<boolean>(
   () =>
+    draft.value.label !== current.value.label ||
     draft.value.model !== current.value.model ||
     draft.value.baseUrl !== current.value.baseUrl ||
     draft.value.apiKey.trim().length > 0 ||
@@ -386,7 +399,7 @@ const keyPlaceholder = computed<string>(() => {
 const footerStatusText = computed<string>(() => {
   if (isDirty.value) return '存在未保存修改，请先保存后再测试连通';
   if (testState.value.message) return testState.value.message;
-  return '仅在手动点击「测试连通」时发起连接检测';
+  return '测试连通仅查询模型目录，不发起推理。';
 });
 
 const handleOpenPreset = (provider: ModelProvider): void => {
@@ -435,6 +448,7 @@ const handleSaveDraft = async (): Promise<void> => {
     proxyMode: draft.value.proxyMode,
     customProxyUrl: draft.value.proxyMode === 'custom' ? draft.value.customProxyUrl.trim() : '',
   };
+  if (draft.value.label !== current.value.label) fields.label = draft.value.label.trim();
 
   // 已保存密钥只通过 hasKey 展示遮罩，未改动密钥时省略 apiKey，显式清空传空串。
   if (current.value.provider !== 'ollama') {

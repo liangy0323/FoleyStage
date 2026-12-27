@@ -1,21 +1,7 @@
 <template>
-  <studio-progress
-    v-if="exporting"
-    mode="export"
-    :title="workTitle + ' / 第 ' + episodeIndex + ' 集 · ' + episodeTitle"
-    :note="formatLabels[format] + ' · 混音 v' + mixRev"
-    :step-index="Math.max(0, steps.length - 1)"
-    :export-steps="steps"
-    :export-total="totalSteps"
-    :locked="writing"
-    :stopping="stopping"
-    status="running"
-    @stop="handleCancelExport"
-  />
   <base-dialog
-    v-else
     :model-value="true"
-    title="导出成片"
+    :title="readOnly ? '历史导出记录' : '导出成片'"
     :width="560"
     align-center
     :show-close="!exporting"
@@ -26,89 +12,101 @@
     <div class="export-dialog">
       <div class="export-dialog__summary">
         <strong>{{ props.workTitle }} · 第 {{ props.episodeIndex }} 集 {{ props.episodeTitle }}</strong>
-        <p class="u-tabular">
+        <p v-if="readOnly" class="u-tabular">
+          {{ result?.mixRev ? '本次记录对应混音版本 ' + result.mixRev + '。' : '' }}
+          {{ props.ready ? '当前成片为版本 ' + props.mixRev + '。' : '当前剧本尚未生成新版成片。' }}
+          如需导出当前版本，请从导演台重新打开导出设置。
+        </p>
+        <p v-else class="u-tabular">
           当前导出混音版本 {{ props.mixRev }} · 总时长
           {{ formatAudioDuration(Math.max(1, Math.round(props.durationMs / 1000))) }} · 纯本地渲染交付，不新增语音请求
         </p>
       </div>
 
-      <label class="export-dialog__field">
-        <span>输出格式</span>
-        <base-segmented
-          :model-value="format"
-          :options="formatOptions"
-          :disabled="exporting"
-          aria-label="输出格式"
-          @update:model-value="handleFormatChange"
-        />
-        <small v-if="format === 'stems'">
-          导出同起点、等长三轨 WAV（01-人声含场景声、02-音效、03-配乐），采用统一增益保持比例不变。
-        </small>
-      </label>
-
-      <label class="export-dialog__field">
-        <span>响度标准</span>
-        <base-segmented
-          :model-value="loudnessValue"
-          :options="loudnessOptions"
-          :disabled="exporting"
-          aria-label="响度标准"
-          @update:model-value="handleLoudnessChange"
-        />
-      </label>
-
-      <div class="export-dialog__row">
-        <div>
-          <strong>同时导出同名 LRC 同步字幕</strong>
-          <small>按最终绝对时间和角色公开称呼生成；关闭字幕不会删除旧字幕文件。</small>
-        </div>
-        <base-switch v-model="withLrc" :disabled="exporting" aria-label="导出同名 LRC 字幕" />
-      </div>
-
-      <label class="export-dialog__field">
-        <span>文件名称</span>
-        <base-input
-          v-model="baseName"
-          maxlength="96"
-          :disabled="exporting"
-          aria-label="导出文件名称"
-          placeholder="输入导出基名（同名文件将自动编号，不会覆盖旧文件）"
-        />
-      </label>
-
-      <div class="export-dialog__field">
-        <span>导出目录</span>
-        <div class="export-dialog__dir">
-          <base-input
-            v-model="destinationDir"
+      <template v-if="!readOnly">
+        <label class="export-dialog__field">
+          <span>输出格式</span>
+          <base-segmented
+            :model-value="format"
+            :options="formatOptions"
             :disabled="exporting"
-            aria-label="导出目录"
-            placeholder="请选择本机可写目录"
+            aria-label="输出格式"
+            @update:model-value="handleFormatChange"
           />
-          <base-button size="sm" :disabled="exporting" @click="handlePickDir">
-            <base-icon icon="FolderOpen" :size="14" aria-hidden="true" />选择目录
-          </base-button>
-        </div>
-      </div>
+          <small v-if="format === 'stems'">
+            导出同起点、等长三轨 WAV（01-人声含场景声、02-音效、03-配乐），采用统一增益保持比例不变。
+          </small>
+        </label>
 
+        <label class="export-dialog__field">
+          <span>响度标准</span>
+          <base-segmented
+            :model-value="loudnessValue"
+            :options="loudnessOptions"
+            :disabled="exporting"
+            aria-label="响度标准"
+            @update:model-value="handleLoudnessChange"
+          />
+        </label>
+
+        <div class="export-dialog__row">
+          <div>
+            <strong>同时导出同名 LRC 同步字幕</strong>
+            <small>按最终绝对时间和角色公开称呼生成；关闭字幕不会删除旧字幕文件。</small>
+          </div>
+          <base-switch v-model="withLrc" :disabled="exporting" aria-label="导出同名 LRC 字幕" />
+        </div>
+
+        <label class="export-dialog__field">
+          <span>文件名称</span>
+          <base-input
+            v-model="baseName"
+            maxlength="96"
+            :disabled="exporting"
+            aria-label="导出文件名称"
+            placeholder="输入导出基名（同名文件将自动编号，不会覆盖旧文件）"
+          />
+        </label>
+
+        <div class="export-dialog__field">
+          <span>导出目录</span>
+          <div class="export-dialog__dir">
+            <base-input
+              v-model="destinationDir"
+              :disabled="exporting"
+              aria-label="导出目录"
+              placeholder="请选择本机可写目录"
+            />
+            <base-button size="sm" :disabled="exporting" @click="handlePickDir">
+              <base-icon icon="FolderOpen" :size="14" aria-hidden="true" />选择目录
+            </base-button>
+          </div>
+        </div>
+      </template>
       <p v-if="errorMessage" class="export-dialog__error" role="alert">{{ errorMessage }}</p>
 
       <div v-if="lastResult" class="export-dialog__result" role="status">
         <header>
-          <strong>导出完成</strong>
-          <base-button size="xs" variant="secondary" @click="handleReveal(lastResult.primaryFilePath)">
+          <strong>导出完成 · 版本 {{ lastResult.mixRev }} · {{ formatLabels[lastResult.format] }}</strong>
+          <base-button
+            v-if="lastResult.files.length"
+            size="xs"
+            variant="secondary"
+            @click="handleReveal(lastResult.files[0].fullPath)"
+          >
             打开所在目录
           </base-button>
         </header>
         <ul>
-          <li v-for="file in lastResult.exportRecord.files" :key="file.fullPath">
+          <li v-for="file in lastResult.files" :key="file.fullPath">
             <span :title="file.fullPath">{{ file.path }}</span>
             <small class="u-tabular">{{ formatFileSize(file.bytes) }}</small>
           </li>
         </ul>
       </div>
 
-      <div v-else-if="props.history.length" class="export-dialog__history">
+      <p v-else-if="readOnly && !errorMessage" role="status">找不到这次导出的文件记录。</p>
+      <div v-else-if="!readOnly && props.history.length" class="export-dialog__history">
         <header>历史导出记录（共 {{ props.history.length }} 次）</header>
         <ul>
           <li v-for="item in props.history.slice(0, 3)" :key="item.id">
@@ -120,8 +118,12 @@
     </div>
 
     <template #footer>
-      <base-button :disabled="exporting" @click="emits('close')">{{ lastResult ? '关闭' : '取消' }}</base-button>
+      <small v-if="!readOnly" class="export-dialog__hint">右下角可查看进度，完成后会提醒你</small>
+      <base-button :disabled="exporting" @click="emits('close')">{{
+        lastResult || readOnly ? '关闭' : '取消'
+      }}</base-button>
       <base-button
+        v-if="!readOnly"
         variant="primary"
         :loading="exporting"
         :disabled="!destinationDir.trim() || !baseName.trim()"
@@ -134,16 +136,14 @@
 </template>
 
 <script setup lang="ts">
-import StudioProgress from './studio-progress.vue';
-import { toast } from '@/composables';
-import { extractWorkErrorMessage, getEpisodesService } from '@/services';
+import { useStudioTasksStore } from '@/stores/modules/studio-tasks';
+import { extractWorkErrorMessage } from '@/services';
 import { useSettingsStore } from '@/stores';
 import type {
   EpisodeExportFormat,
   EpisodeExportSummary,
   EpisodeLoudnessLufs,
   EpisodeStudioDetail,
-  ExportMixResult,
 } from '@foleystage/shared';
 import type { SegmentedOption } from '@/types';
 import { formatAudioDuration, formatFileSize } from '@/utils';
@@ -155,6 +155,7 @@ interface Props {
   episodeIndex: number;
   episodeTitle: string;
   mixRev: number;
+  ready: boolean;
   durationMs: number;
   sceneAudio: boolean;
   history: EpisodeExportSummary[];
@@ -183,32 +184,31 @@ const defaultDir = (): string => {
 };
 const destinationDir = ref<string>(defaultDir());
 const exporting = ref(false);
-const steps = ref<string[]>([]);
-const stopping = ref(false);
-const totalSteps = computed(() => 4 + Number(loudness.value !== null) + Number(withLrc.value));
-const writing = computed(() => steps.value.length >= totalSteps.value);
-let operationId = '';
-const unsubscribe = window.electronAPI?.onTaskStatus((id, label) => {
-  if (operationId && id === operationId) steps.value.push(label);
-});
-onBeforeUnmount(() => unsubscribe?.());
-
-const handleCancelExport = async () => {
-  if (writing.value || stopping.value || !operationId) return;
-  const id = operationId;
-  stopping.value = true;
-  try {
-    const accepted = await getEpisodesService().cancelExport(id);
-    if (!accepted && operationId === id) stopping.value = false;
-  } catch {
-    if (operationId === id) {
-      stopping.value = false;
-      toast.error('取消请求未送达，请重试。');
-    }
-  }
-};
-const errorMessage = ref('');
-const lastResult = ref<ExportMixResult | null>(null);
+const tasks = useStudioTasksStore();
+const pending = tasks.exportResult;
+const result =
+  pending?.mode === 'export' && pending.workId === props.workId && pending.episodeId === props.episodeId
+    ? pending
+    : undefined;
+const errorMessage = ref(result?.status === 'failed' || result?.status === 'cancelled' ? result.step : '');
+const lastResult = props.history.find((item) => item.id === result?.exportId && item.mixRev === result.mixRev);
+const readOnly = computed(
+  () => !props.ready || (!!result && (result.mixRev !== props.mixRev || (result.status === 'done' && !lastResult)))
+);
+const previous = result && tasks.settingsFor(result.id);
+if (
+  previous &&
+  previous.workId === props.workId &&
+  previous.episodeId === props.episodeId &&
+  previous.mixRev === props.mixRev
+) {
+  format.value = previous.format;
+  loudness.value = previous.loudnessLufs;
+  withLrc.value = previous.withLrc;
+  baseName.value = previous.baseName ?? baseName.value;
+  destinationDir.value = previous.destinationDir;
+}
+tasks.exportResult = undefined;
 
 const formatLabels: Record<EpisodeExportFormat, string> = {
   wav: 'WAV 无损',
@@ -260,34 +260,29 @@ const handleReveal = async (filePath: string): Promise<void> => {
 };
 
 const handleExport = async (): Promise<void> => {
-  if (exporting.value || !destinationDir.value.trim() || !baseName.value.trim()) return;
-  operationId = crypto.randomUUID();
-  steps.value = [];
-  stopping.value = false;
+  if (readOnly.value || exporting.value || !destinationDir.value.trim() || !baseName.value.trim()) return;
   exporting.value = true;
-  emits('busy', true);
   errorMessage.value = '';
   try {
-    const result = await getEpisodesService().exportMix({
-      operationId,
-      workId: props.workId,
-      episodeId: props.episodeId,
-      mixRev: props.mixRev,
-      format: format.value,
-      loudnessLufs: loudness.value,
-      withLrc: withLrc.value,
-      destinationDir: destinationDir.value.trim(),
-      baseName: baseName.value.trim(),
+    await tasks.start({
+      mode: 'export',
+      input: {
+        operationId: crypto.randomUUID(),
+        workId: props.workId,
+        episodeId: props.episodeId,
+        mixRev: props.mixRev,
+        format: format.value,
+        loudnessLufs: loudness.value,
+        withLrc: withLrc.value,
+        destinationDir: destinationDir.value.trim(),
+        baseName: baseName.value.trim(),
+      },
     });
-    lastResult.value = result;
-    emits('exported', result.detail);
-    toast.success(`已导出至 ${result.destinationDir}`);
+    emits('close');
   } catch (error) {
     errorMessage.value = extractWorkErrorMessage(error, '导出失败，请更换目录后重试。');
   } finally {
-    operationId = '';
     exporting.value = false;
-    emits('busy', false);
   }
 };
 </script>
@@ -297,6 +292,12 @@ const handleExport = async (): Promise<void> => {
   display: grid;
   gap: 14px;
   font-size: var(--font-size-md);
+
+  &__hint {
+    margin-right: auto;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+  }
 
   &__summary {
     display: grid;

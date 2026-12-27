@@ -114,7 +114,10 @@ const registerVoice = async (db, root, { workspaceId, name, gender, wav }) => {
   return { voiceId, assetId };
 };
 
-const setupFixture = async (t, { cueLabels = [], transport, segmentCount = 2, effectConcurrency, narration }) => {
+const setupFixture = async (
+  t,
+  { cueLabels = [], transport, segmentCount = 2, effectConcurrency, narration, review = true, performance }
+) => {
   closeDatabase();
   const dir = mkdtempSync(path.join(tmpdir(), 'foleystage-r2-'));
   t.after(() => {
@@ -180,8 +183,8 @@ const setupFixture = async (t, { cueLabels = [], transport, segmentCount = 2, ef
     ).run(work.id, episodeId, msId, body.length, now);
     db.prepare(
       `INSERT INTO scripts(work_id, episode_id, rev, source_rev, book_rev, mode, context_json, created_at)
-       VALUES (?, ?, 1, 1, 0, 'script', '{"schemaVersion":1,"intro":"R2 测试"}', ?)`
-    ).run(work.id, episodeId, now);
+       VALUES (?, ?, 1, 1, 0, 'script', ?, ?)`
+    ).run(work.id, episodeId, JSON.stringify({ schemaVersion: 1, intro: 'R2 测试', performance }), now);
     db.prepare(
       `INSERT INTO scenes(work_id, episode_id, script_rev, id, listener, context, turning_point, direction)
        VALUES (?, ?, 1, 's1', '近距离听众', '午夜旧宅', '敲门打断对话', '压低克制')`
@@ -274,6 +277,7 @@ const setupFixture = async (t, { cueLabels = [], transport, segmentCount = 2, ef
     jobs.dispose();
   });
 
+  if (review) await episodes.reviewSpeakers({ workId: work.id, episodeId, baseScriptRev: 1, action: 'confirm' });
   return { dir, root, db, works, settings, speech, jobs, episodes, workId: work.id, episodeId, linId, vAlt, wav };
 };
 
@@ -1463,6 +1467,25 @@ it('P0 跨期后主动停止，续作需重新确认且只发缺段', async (t) 
   assert.equal(posts.length, 2);
 });
 
+it('任务中心取消已停止的配音后不再提示续作，已录片段可复用', async (t) => {
+  const { plan, db, run, posts, episodes, locator } = await setupTimedProduction(t, {
+    afterPost: (n) => {
+      if (n === 1) episodes.stopProductionJob({ ...locator, jobId: plan.jobId });
+    },
+  });
+  assert.equal((await run(plan.jobId)).state, 'stopped');
+  const active = () => episodes.getActiveProductionJob(locator.workId, locator.episodeId);
+  assert.equal(active()?.jobId, plan.jobId);
+  db.prepare("INSERT INTO studio_tasks(id,work_id,episode_id,status,snapshot_json) VALUES(?,?,?,'cancelled','{}')").run(
+    plan.jobId,
+    locator.workId,
+    locator.episodeId
+  );
+  assert.equal(active(), null);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM requests WHERE state='ready'").get().n, 1);
+  assert.equal(posts.length, 1);
+});
+
 it('P0 确认前到期必须重新报价，零请求', async (t) => {
   const { plan, posts, confirm, advance } = await setupTimedProduction(t);
   advance(600_000);
@@ -1706,6 +1729,13 @@ for (const interrupted of [false, true]) {
         mode: 'script',
       })
     );
+    const changed = await get();
+    assert.deepEqual(
+      changed.speakerReview.lines.filter((r) => !r.confirmed).map((r) => r.lineId),
+      ['L2']
+    );
+    assert.equal((await plan()).firstIssueLineId, 'L2');
+    await episodes.reviewSpeakers({ ...locator, baseScriptRev: changed.episode.scriptRev, action: 'confirm' });
     await measure('改一句', 3, 1, 0);
     const second = requests(2);
     assert.deepEqual(
@@ -2377,6 +2407,455 @@ it('P1a 回执未知期间禁止改选或复制', async (t) => {
   assert.equal(posts.length, 1);
 });
 
+it('P0-03 署名对调、批量改派、声明保留、局部确认及改声后重新报价', async (t) => {
+  let calls = 0;
+  const { db, episodes, works, workId, episodeId, linId, vAlt } = await setupFixture(t, {
+    review: false,
+    transport: {
+      async post() {
+        calls++;
+        throw new Error('不得发起付费请求');
+      },
+    },
+  });
+  const locate = { workId, episodeId };
+  const review = (baseScriptRev, input = {}) =>
+    episodes.reviewSpeakers({ ...locate, baseScriptRev, action: 'confirm', ...input });
+  const plan = (baseScriptRev, segmentId) =>
+    episodes.planProductionJob({ ...locate, baseScriptRev, scope: segmentId ? 'trial' : 'episode', segmentId });
+  assert.equal((await plan(1)).firstIssueLineId, 'L1');
+  assert.equal((await plan(1, 'seg1')).firstIssueLineId, 'L1');
+  assert.equal((await episodes.planSegmentTrial({ ...locate, baseScriptRev: 1, segmentId: 'seg1' })).ok, false);
+  assert.equal((await episodes.planEpisodeProduce({ ...locate, baseScriptRev: 1 })).ok, false);
+  assert.equal(db.prepare('select count(*) n from quotes').get().n, 0);
+  await review(1, { segmentId: 'seg1' });
+  assert.equal((await plan(1)).firstIssueLineId, 'L2');
+  const trial = await plan(1, 'seg1');
+  assert.equal(trial.ok, true);
+  episodes.cancelProductionJob({ ...locate, jobId: trial.jobId });
+  await review(1);
+  await episodes.updateLine({ ...locate, baseScriptRev: 1, lineId: 'L1', characterId: linId });
+  const swapped = await episodes.updateLine({ ...locate, baseScriptRev: 2, lineId: 'L2', characterId: 'narrator' });
+  assert.deepEqual(
+    swapped.speakerReview.lines.map((r) => [r.level, r.confirmed]),
+    [
+      ['conflict', false],
+      ['conflict', false],
+      ['clear', true],
+    ]
+  );
+  assert.deepEqual(
+    swapped.speakerReview.lines.map((r) => r.suggestedId),
+    ['narrator', linId, undefined]
+  );
+  await assert.rejects(review(3), /第 1 句/);
+  await review(3, { action: 'keep', lineId: 'L1' });
+  await assert.rejects(review(3), /第 2 句/);
+  await episodes.batchAssignSpeaker({
+    ...locate,
+    baseScriptRev: 3,
+    lineIds: ['L1', 'L2'],
+    characterId: 'narrator',
+    includeAssigned: true,
+  });
+  const changed = await episodes.updateLine({ ...locate, baseScriptRev: 4, lineId: 'L2', characterId: linId });
+  assert.deepEqual(
+    changed.lines.map((line) => line.characterId),
+    ['narrator', linId, 'narrator']
+  );
+  assert.equal(changed.speakerReview.confirmed, false);
+  await assert.rejects(review(4), /版本/);
+  await review(5);
+  const original = await plan(5);
+  assert.equal(original.ok, true);
+  await works.bindCharacterVoice({ workId, characterId: linId, voiceId: vAlt.voiceId });
+  assert.equal((await episodes.get(workId, episodeId)).speakerReview.confirmed, true);
+  const stale = await episodes.confirmProductionJob({
+    ...locate,
+    jobId: original.jobId,
+    approveCost: true,
+    consentToUpload: true,
+  });
+  assert.equal(stale.ok, false);
+  assert.equal(calls, 0);
+});
+
+it('P0-03 更换音色保留已确认的归属，只为受影响的段报价并标记换声台词', async (t) => {
+  const { episodes, works, workId, linId, vAlt, posts, plan, run, locator } = await setupTimedProduction(t);
+  assert.equal((await run(plan.jobId)).state, 'succeeded');
+  await works.bindCharacterVoice({ workId, characterId: linId, voiceId: vAlt.voiceId });
+  const current = await episodes.get(workId, locator.episodeId);
+  assert.equal(current.speakerReview.confirmed, true);
+  const updated = await episodes.planProductionJob({ ...locator, baseScriptRev: 1, scope: 'episode' });
+  assert.ok(updated.ok, updated.message);
+  assert.deepEqual(
+    updated.episode.recordSegments.map((s) => s.segmentNumber),
+    [2]
+  );
+  assert.equal(updated.episode.reuseSegments.length, 1);
+  assert.equal(updated.cast.members[0].characterId, linId);
+  assert.equal(updated.cast.members[0].lines[0].change, 'voice');
+  assert.equal(updated.cast.members[0].lines[0].recorded, true);
+  assert.equal(posts.length, 2);
+});
+
+it('P0-03 拆开同句保留原文映射、段覆盖与人工归属，重开及调整演法不撤销校对', async (t) => {
+  const body = '我说：“别动！”';
+  const { db, episodes, workId, episodeId, linId, dir } = await setupFixture(t, {
+    transport: {},
+    narration: [['旁白', body, '沉声讲述']],
+  });
+  const locator = { workId, episodeId };
+  const action = {
+    ...locator,
+    baseScriptRev: 1,
+    action: 'split',
+    lineId: 'L1',
+    firstCharacterId: 'narrator',
+    secondCharacterId: linId,
+  };
+  await assert.rejects(episodes.reviewSpeakers({ ...action, offset: 99 }), /拆分/);
+  const split = await episodes.reviewSpeakers({ ...action, offset: 3 });
+  assert.equal(split.lines.map((l) => l.body).join(''), body);
+  assert.deepEqual(
+    split.lines.map((l) => l.characterId),
+    ['narrator', linId]
+  );
+  assert.deepEqual(
+    split.lines.map((l) => l.position),
+    [1, 2]
+  );
+  assert.deepEqual(
+    split.segments[0].lineIds,
+    split.lines.map((l) => l.id)
+  );
+  assert.equal(split.lines[0].sources[0].endOffset, split.lines[1].sources[0].startOffset);
+  assert.equal(split.speakerReview.confirmed, false);
+  await episodes.reviewSpeakers({ ...locator, baseScriptRev: 2, action: 'confirm' });
+  const adjusted = await episodes.updateLine({
+    ...locator,
+    baseScriptRev: 2,
+    lineId: split.lines[1].id,
+    direction: '压低声音',
+  });
+  assert.equal(adjusted.speakerReview.confirmed, true);
+  const accepted = await episodes.directorAccept({
+    ...locator,
+    baseScriptRev: 3,
+    proposalId: 'offline-acting',
+    changes: [{ lineId: split.lines[1].id, direction: '低声、语速放缓' }],
+  });
+  assert.equal(accepted.detail.speakerReview.confirmed, true);
+  assert.ok(accepted.detail.lines[1].manualFields.includes('speaker'));
+  assert.equal(accepted.detail.lines[1].characterId, linId);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  closeDatabase();
+  initializeDatabase(dir);
+  const { readEpisodeDetailInternal } = require('../../dist/modules/episodes/snapshot.js');
+  const reopened = await readEpisodeDetailInternal(getDatabase(), workId, episodeId);
+  assert.equal(reopened.speakerReview.confirmed, true);
+  assert.deepEqual(
+    reopened.lines.map((l) => l.characterId),
+    ['narrator', linId]
+  );
+  assert.ok(reopened.lines[1].manualFields.includes('speaker'));
+});
+
+it('P1-03 删除前复核旧版配音、下载和未知回执，已核账后清理剧本与音轨并保留共享资产', async (t) => {
+  let sends = 0;
+  const { db, episodes, works, workId, episodeId, root } = await setupFixture(t, {
+    transport: {
+      async post() {
+        if (++sends === 3) throw new Error('connection closed');
+        return {
+          status: 200,
+          body: {
+            request_id: 'offline-' + sends,
+            output: { finish_reason: 'stop', audio: { url: 'https://dashscope.aliyuncs.com/recording.wav' } },
+            usage: { duration: 1.5 },
+          },
+        };
+      },
+      async download() {
+        if (sends === 4) throw new Error('download failed');
+        return makeWav(1.5, sends === 1 ? 360 : 820);
+      },
+    },
+  });
+  const locator = { workId, episodeId };
+  const run = async (forceRerecord = false) => {
+    const plan = await episodes.planProductionJob({
+      ...locator,
+      baseScriptRev: 1,
+      ...(forceRerecord ? { scope: 'trial', segmentId: 'seg1', forceRerecord } : { scope: 'episode' }),
+    });
+    assert.ok(plan.ok, plan.message);
+    const confirmation = await episodes.confirmProductionJob({
+      ...locator,
+      jobId: plan.jobId,
+      approveCost: true,
+      consentToUpload: true,
+    });
+    assert.ok(confirmation.ok, confirmation.message);
+    return (await waitForSettled(episodes, plan.jobId)).snapshot;
+  };
+  assert.equal((await run()).state, 'succeeded');
+  assert.ok((await works.get(workId)).totalDurationSec > 0);
+  const masterFile = path.join(
+    root,
+    db.prepare('SELECT relative_path FROM assets JOIN mixes ON assets.id=mixes.master_asset_id').get().relative_path
+  );
+  assert.ok(readFileSync(masterFile).length);
+  const shared = db
+    .prepare('SELECT DISTINCT sample_asset_id AS id FROM voices WHERE sample_asset_id IS NOT NULL')
+    .all();
+  assert.ok(shared.length);
+  const remove = () => works.deleteEpisode(workId, episodeId);
+  for (const state of ['unknown', 'received']) {
+    const result = await run(true);
+    assert.equal(result.state, 'failed');
+    const pending = db.prepare('SELECT * FROM requests WHERE state=?').get(state);
+    assert.ok(pending);
+    await assert.rejects(remove(), /核账/);
+    await assert.rejects(works.delete(workId), /核账/);
+    assert.throws(() => db.prepare('DELETE FROM episodes WHERE work_id=? AND id=?').run(workId, episodeId), /核账/);
+    assert.deepEqual(db.prepare('SELECT * FROM requests WHERE id=?').get(pending.id), pending);
+    await episodes.recover({ ...locator, requestId: pending.id, action: 'acknowledge' });
+  }
+  assert.equal(sends, 4);
+  const billing = db.prepare('SELECT * FROM billing_records ORDER BY local_id').all();
+  assert.throws(() => db.exec('DELETE FROM lines'), /不可单独删除/);
+  assert.throws(() => db.exec('DELETE FROM quotes'), /不可单独删除/);
+  await remove();
+  for (const table of [
+    'scripts',
+    'lines',
+    'episode_speaker_reviews',
+    'mixes',
+    'mix_items',
+    'requests',
+    'recordings',
+    'quotes',
+    'production_runs',
+  ])
+    assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+  assert.equal((await works.get(workId)).totalDurationSec, 0);
+  assert.throws(() => readFileSync(masterFile), { code: 'ENOENT' });
+  for (const { id } of shared) {
+    const row = db.prepare('SELECT relative_path FROM assets WHERE id=?').get(id);
+    assert.ok(readFileSync(path.join(root, row.relative_path)).length);
+  }
+  assert.deepEqual(db.prepare('SELECT * FROM billing_records ORDER BY local_id').all(), billing);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+it('P0-03 千问整集逐句验证实际请求，错号、换音、改序均不发包，不触碰已完成录音', async (t) => {
+  const { sceneAdapters } = require('../../dist/modules/production/scene-adapters.js');
+  const sends = [];
+  const { db, episodes, works, workId, episodeId, linId, root } = await setupFixture(t, {
+    transport: {
+      async post(_config, _action, body) {
+        sends.push(body);
+        return {
+          status: 200,
+          body: {
+            request_id: 'ok-' + sends.length,
+            output: { finish_reason: 'stop', audio: { url: 'https://dashscope.aliyuncs.com/recording.wav' } },
+            usage: { duration: 1.5 },
+          },
+        };
+      },
+      async download() {
+        return makeWav();
+      },
+    },
+  });
+  const voice = await registerVoice(db, root, {
+    workspaceId: 'ws-r2-test',
+    name: '不同干声',
+    gender: 'female',
+    wav: makeWav(1.5, 700),
+  });
+  await works.bindCharacterVoice({ workId, characterId: linId, voiceId: voice.voiceId });
+  let mutate;
+  const build = sceneAdapters.qwen.buildRequest;
+  t.mock.method(sceneAdapters.qwen, 'buildRequest', (...args) => {
+    const body = build(...args);
+    if (body.input.references.length === 2) mutate(body.input);
+    return body;
+  });
+  const run = async (change) => {
+    mutate = change;
+    const plan = await episodes.planProductionJob({ workId, episodeId, scope: 'episode', baseScriptRev: 1 });
+    assert.ok(plan.ok, plan.message);
+    const confirmation = await episodes.confirmProductionJob({
+      workId,
+      episodeId,
+      jobId: plan.jobId,
+      approveCost: true,
+      consentToUpload: true,
+    });
+    assert.ok(confirmation.ok, confirmation.message);
+    return (await waitForSettled(episodes, plan.jobId)).snapshot;
+  };
+  for (const change of [
+    (input) => {
+      input.text_prompt = input.text_prompt.replace(/@voice([12])/gu, (_, n) => '@voice' + (3 - Number(n)));
+    },
+    (input) => {
+      input.references.reverse();
+    },
+    (input) => {
+      input.text_prompt = input.text_prompt.split('\n\n').reverse().join('\n\n');
+    },
+  ]) {
+    const blocked = await run(change);
+    assert.equal(blocked.reasonCode, 'REQUEST_MAPPING', blocked.errorMessage);
+    assert.match(blocked.errorMessage, /第 2 段第 2 句/);
+    assert.equal(sends.length, 1);
+    assert.equal(
+      db.prepare("SELECT provider_request_id FROM requests WHERE segment_id='seg1' AND state='ready'").get()
+        .provider_request_id,
+      'ok-1'
+    );
+  }
+  assert.equal(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM requests WHERE state='failed' AND failure_stage='mapping' AND started_at IS NULL"
+      )
+      .get().n,
+    3
+  );
+  assert.equal((await run(() => {})).state, 'succeeded');
+  assert.equal(sends.length, 2);
+  assert.match(sends[1].input.text_prompt, /林夏[\s\S]*@voice1 说：[\s\S]*旁白[\s\S]*@voice2 说：/u);
+  assert.equal(
+    sends[1].input.references[0].audio_data,
+    'data:audio/wav;base64,' + makeWav(1.5, 700).toString('base64')
+  );
+});
+
+for (const scene of [true, false]) {
+  it('P0-04 千问' + (scene ? '场景稿' : '旧稿') + '无声分隔线仍逐句对照，冒用、跳过、误读一律不发送', async (t) => {
+    const { sceneAdapters } = require('../../dist/modules/production/scene-adapters.js');
+    const { decodeWavToStereo48k, encodeStereo48kToWav } = require('../../dist/modules/production/mixer.js');
+    const narration = [
+      ['旁白', '第一章 今夜', '开场轻声报幕'],
+      ['旁白', '============', '分隔线完全不读，留半拍'],
+      ['旁白', '你记得吗？', '问话时略微上扬'],
+      ['旁白', '我一直记得。', '语气转为低沉'],
+    ];
+    const sent = [];
+    const { db, episodes, workId, episodeId } = await setupFixture(t, {
+      narration,
+      performance: scene
+        ? {
+            s1: {
+              voices: [{ characterId: 'narrator', description: '嗓音低沉' }],
+              beats: narration.map((_, i) => ({ sourceIds: [i + 1], lineIds: ['L' + (i + 1)] })),
+              ending: '收住尾音',
+            },
+          }
+        : undefined,
+      transport: {
+        async post(_config, _action, body) {
+          sent.push(body);
+          return {
+            status: 200,
+            body: {
+              request_id: 'off-' + sent.length,
+              output: { finish_reason: 'stop', audio: { url: 'https://dashscope.aliyuncs.com/recording.wav' } },
+              usage: { duration: 1.5 },
+            },
+          };
+        },
+        async download() {
+          return encodeStereo48kToWav(decodeWavToStereo48k(makeWav()).samples);
+        },
+      },
+    });
+    let change;
+    const build = sceneAdapters.qwen.buildRequest;
+    t.mock.method(sceneAdapters.qwen, 'buildRequest', (...args) => {
+      const body = build(...args);
+      body.input.text_prompt = change(body.input.text_prompt);
+      return body;
+    });
+    const run = async (mutate) => {
+      change = mutate;
+      const plan = await episodes.planProductionJob({ workId, episodeId, scope: 'episode', baseScriptRev: 1 });
+      assert.ok(plan.ok, plan.message);
+      const confirm = await episodes.confirmProductionJob({
+        workId,
+        episodeId,
+        jobId: plan.jobId,
+        approveCost: true,
+        consentToUpload: true,
+      });
+      assert.ok(confirm.ok, confirm.message);
+      return (await waitForSettled(episodes, plan.jobId)).snapshot;
+    };
+    for (const [mutate, pos] of [
+      [(text) => text.replace(/^.*你记得吗？.*$/mu, '【无声停连】分隔线完全不读，留半拍'), 3],
+      [(text) => text.replace(/^【无声停连】.*$/mu, ''), 2],
+      [(text) => text.replace(/^【无声停连】.*$/mu, '旁白（@voice1）：“============”'), 2],
+      [(text) => text.replace(/^.*我一直记得。.*$/mu, ''), 4],
+    ]) {
+      const blocked = await run(mutate);
+      assert.equal(blocked.reasonCode, 'REQUEST_MAPPING', blocked.errorMessage);
+      assert.ok(blocked.errorMessage.includes('第 ' + pos + ' 句'), blocked.errorMessage);
+      assert.equal(sent.length, 0);
+    }
+    const done = await run((text) => text);
+    assert.equal(done.state, 'succeeded', done.errorMessage);
+    assert.equal(sent.length, 1);
+    const text = sent[0].input.text_prompt;
+    assert.doesNotMatch(text, /===/);
+    assert.match(text, /第一章 今夜[\s\S]*【无声停连】[\s\S]*你记得吗？[\s\S]*我一直记得。/);
+    assert.deepEqual(
+      [...text.matchAll(/：“([^”]*)”/gu)].map((m) => m[1]),
+      ['第一章 今夜', '你记得吗？', '我一直记得。']
+    );
+    assert.equal(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM request_lines JOIN requests ON request_lines.request_id=requests.id WHERE requests.state='ready'"
+        )
+        .get().n,
+      4
+    );
+    const detail = await episodes.get(workId, episodeId);
+    assert.deepEqual(
+      detail.lines.map((l) => l.body),
+      narration.map((l) => l[1])
+    );
+    if (scene) assert.match(text, /随情绪转折/);
+    const reuse = await episodes.planProductionJob({
+      workId,
+      episodeId,
+      scope: 'trial',
+      segmentId: 'seg1',
+      baseScriptRev: 1,
+    });
+    assert.ok(reuse.ok, reuse.message);
+    assert.equal(reuse.trial.reused, true);
+    assert.equal(reuse.trial.compiledPreview, text);
+    assert.equal(sent.length, 1);
+  });
+}
+
+it('P0-04 整段只有无声分隔线时预检拦截，避免空读或计费', async (t) => {
+  const { episodes, workId, episodeId, db } = await setupFixture(t, {
+    transport: {},
+    narration: [['旁白', '---', '分隔线，不读']],
+  });
+  const plan = await episodes.planProductionJob({ workId, episodeId, scope: 'episode', baseScriptRev: 1 });
+  assert.equal(plan.ok, false);
+  assert.match(plan.message, /只有无声分隔线/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM quotes').get().n, 0);
+});
+
 it('P3 千问新导演稿试制、返录与整集同段同输入；修改随段声音影响对应请求', async (t) => {
   const { db, episodes, workId, episodeId, settings, posts } = await setupTimedProduction(t);
   const { planVocalScope } = require('../../dist/modules/production/vocal-planner.js');
@@ -2409,3 +2888,102 @@ it('P3 千问新导演稿试制、返录与整集同段同输入；修改随段�
   assert.equal(edited.plannedJobs[1].inputHash, episode.plannedJobs[1].inputHash);
   assert.equal(posts.length, 0);
 });
+
+for (const source of ['unknown', 'received', 'expired', 'repeated', 'quoted']) {
+  it(`任务中心按实际发送归属保护音效回执（${source}），可核账重录或只续传下载`, async (t) => {
+    const { createStudioTaskManager } = require('../../dist/modules/studio-tasks/index.js');
+    const { hasUnsettledReceipts } = require('../../dist/modules/works/unsettled-receipts.js');
+    let sends = 0;
+    let fail = true;
+    const transport = {
+      async post(_config, _action, body) {
+        const effect = !body.input?.references?.length;
+        if (effect) sends++;
+        if (effect && fail && source !== 'received' && source !== 'expired') throw new Error('ECONNRESET');
+        const requestId = randomUUID();
+        return {
+          status: 200,
+          body: {
+            request_id: requestId,
+            output: {
+              finish_reason: 'stop',
+              audio: {
+                url: `https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/${requestId}.wav`,
+                expires_at: Math.floor(Date.now() / 1000) + (fail && source === 'expired' ? -1 : 3600),
+              },
+            },
+            usage: { duration: 1.5 },
+          },
+        };
+      },
+      async download() {
+        if (fail) throw new Error('download timeout');
+        return makeWav();
+      },
+    };
+    const { db, episodes, workId, episodeId, speech, works } = await setupFixture(t, {
+      cueLabels: [{ label: '钟楼屋檐下的雨声', lineId: 'L1' }],
+      transport,
+    });
+    const tasks = createStudioTaskManager(db, episodes, () => {});
+    t.after(() => tasks.dispose());
+    const quote = () => episodes.planProductionJob({ workId, episodeId, scope: 'episode', baseScriptRev: 1 });
+    const start = (jobId, approveCost = true) =>
+      tasks.start({ mode: 'record', input: { jobId, workId, episodeId, consentToUpload: true, approveCost } });
+    const pending = () => hasUnsettledReceipts(db, workId, episodeId);
+    const first = await quote();
+    assert.equal(first.ok, true);
+    const effect = first.effects.items[0];
+    const original = effect.generationJobId;
+    if (source === 'quoted') {
+      // 同一语音空间的独立音效，制作单只关联了报价，实际请求是工作台另行发起的。
+      await speech.confirm({
+        jobId: original,
+        input: { kind: 'sfx', prompt: effect.prompt, seconds: effect.seconds },
+        approveCost: true,
+      });
+      assert.equal(pending(), false, '仅报价引用的全局旧单不属于本集');
+      episodes.cancelProductionJob({ workId, episodeId, jobId: first.jobId });
+    } else {
+      start(first.jobId);
+      await waitForSettled(episodes, first.jobId);
+      assert.equal(tasks.list()[0].reason, 'RECEIPT');
+      assert.equal(pending(), true);
+      await assert.rejects(works.delete(workId), /核账/);
+    }
+    let second = await quote();
+    assert.equal(second.ok, true);
+    assert.equal(second.effects.retryRequestCount, source === 'received' ? 0 : 1);
+    assert.equal(pending(), source !== 'quoted', '报价不改变核账状态');
+    assert.equal(sends, 1);
+    if (source === 'unknown' || source === 'expired') {
+      assert.throws(() => start(second.jobId, false), /回执|计费/);
+      assert.equal(pending(), true);
+      assert.equal(sends, 1);
+    }
+    if (source === 'repeated') {
+      start(second.jobId);
+      await waitForSettled(episodes, second.jobId);
+      assert.equal(pending(), true);
+      assert.equal(sends, 2);
+      await assert.rejects(works.delete(workId), /核账/);
+      const previous = second.effects.items[0].generationJobId;
+      second = await quote();
+      assert.equal(second.effects.items[0].retryJobId, previous);
+    }
+    fail = false;
+    const retry = start(second.jobId);
+    assert.equal(retry.status, 'running');
+    const { snapshot } = await waitForSettled(episodes, second.jobId);
+    assert.equal(snapshot.state, 'succeeded', snapshot.message);
+    assert.equal(sends, source === 'received' ? 1 : source === 'repeated' ? 3 : 2);
+    assert.equal(tasks.list().find((task) => task.id === second.jobId)?.status, 'done');
+    assert.equal(pending(), false);
+    assert.equal(
+      db.prepare('SELECT state FROM generation_jobs WHERE id=?').get(original).state,
+      source === 'received' ? 'ready' : source === 'expired' ? 'received' : 'unknown'
+    );
+    await works.delete(workId);
+    assert.ok(db.prepare('SELECT id FROM generation_jobs WHERE id=?').get(original), '删除不改写平台回执');
+  });
+}

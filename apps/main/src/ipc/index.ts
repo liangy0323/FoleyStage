@@ -4,6 +4,7 @@ import type { MainContainer } from '@/types';
 import { registerAgentHandlers } from './modules/agent';
 import { registerAppHandlers } from './modules/app';
 import { registerEpisodesHandlers } from './modules/episodes';
+import { registerStudioTaskHandlers } from './modules/studio-tasks';
 import { registerFileHandlers } from './modules/file';
 import { registerLibraryHandlers } from './modules/library';
 import { registerSettingsHandlers } from './modules/settings';
@@ -28,12 +29,19 @@ export const registerIpcHandlers = (): MainContainer => {
   registerSettingsHandlers(container.settings);
   const agent = registerAgentHandlers(container.settings);
   stopByWorkCallbacks.push(agent.stopByWork);
-  registerEpisodesHandlers(container.episodes);
+  const updatePlayer = registerEpisodesHandlers(container.episodes);
+  stopByWorkCallbacks.push(updatePlayer);
+  const tasks = registerStudioTaskHandlers(container.episodes);
+  stopByWorkCallbacks.push(tasks.stopByWork);
   registerSpeechHandlers(container.speech);
   registerLibraryHandlers(container.library);
-  registerWorksHandlers(container.works);
+  registerWorksHandlers(container.works, (workId, episodeId) => {
+    updatePlayer(workId, episodeId);
+    tasks.removeEpisode(workId, episodeId);
+  });
 
   app.once('before-quit', () => {
+    tasks.dispose();
     container.dispose();
   });
 

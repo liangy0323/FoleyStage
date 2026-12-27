@@ -16,8 +16,10 @@
         </button>
       </header>
 
-      <p v-if="props.engine === 'ark'" class="voice-picker__notice">
-        火山内置音色 · 试听已有样例和绑定不占专属槽位，正式配音 ¥{{ VOICE_RATES.arkYuanPerMinute }}／分钟。
+      <p v-if="isOpen && props.engine === 'ark'" class="voice-picker__notice">
+        <ark-catalog-status>
+          火山内置音色 · 试听已有样例和绑定不占专属槽位，正式配音 ¥{{ VOICE_RATES.arkYuanPerMinute }}／分钟。
+        </ark-catalog-status>
       </p>
       <div class="voice-picker__toolbar">
         <div class="voice-picker__filters">
@@ -161,6 +163,7 @@
 
 <script setup lang="ts">
 import { VOICE_RATES } from '@foleystage/shared';
+import ArkCatalogStatus from '@/components/business/ark-catalog-status/index.vue';
 import { toast, useAudioPlayer } from '@/composables';
 import { speechError } from '@/services/modules/desktop-voice';
 import { useSettingsStore, useVoiceLibraryStore } from '@/stores';

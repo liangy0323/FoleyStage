@@ -96,7 +96,7 @@
       <details v-if="resultSource && !running" class="story-review__evidence">
         <summary>查看公开简介与来源</summary>
         <p>{{ resultSource.summary }}</p>
-        <p>{{ resultSource.url }}</p>
+        <a :href="resultSource.url" target="_blank" rel="noopener noreferrer">{{ resultSource.url }}</a>
       </details>
       <p v-if="error || tooLong" class="story-review__error" role="alert">
         {{ tooLong ? '故事档案合计不能超过 20 万字，请精简后再确认。' : error }}

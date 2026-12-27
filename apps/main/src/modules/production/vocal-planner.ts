@@ -11,6 +11,7 @@ import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
 import { NEXT } from '@/modules/voices/qwen';
 import { readAudio } from '@/infrastructure/storage';
+import { logDiagnostic } from '@/infrastructure/logging';
 import { rootOf } from '@/modules/works/shared';
 import { ARK_MODEL, PromptLimitError } from './audio-request';
 import { sceneAdapters } from './scene-adapters';
@@ -22,7 +23,13 @@ import type {
   VocalPlanFailure,
   VocalRole,
 } from '@/types';
-import { actingDirection, compileNextSegmentPrompt, compileScenePrompt } from './prompt-compiler';
+import {
+  actingDirection,
+  compileNextSegmentPrompt,
+  compileScenePrompt,
+  isSilentSeparator,
+  matchesQwenSceneRecording,
+} from './prompt-compiler';
 import { resolveAuthorizedVoiceRef } from './references';
 import { arkRecordingUnavailable, hashJson, PENDING_REQUEST_SQL } from './schemas';
 import { computeVocalScopeHash } from './scope-hash';
@@ -228,10 +235,21 @@ export const planVocalScope = async (
           input.sampleRate === 48000 &&
           input.format === 'wav' &&
           input.channels === 2 &&
+          input.lines?.length === seg.lineIds.length &&
+          input.lines.every((line, i) => {
+            const current = lineById.get(seg.lineIds[i])!;
+            return (
+              line.ordinal === i + 1 &&
+              line.lineId === current.id &&
+              line.characterId === current.characterId &&
+              line.body === current.body &&
+              line.slot === roles.find((role) => role.characterId === current.characterId)?.slot
+            );
+          }) &&
           refs.length === input.refs?.length &&
           refs.every((r, i) => input.refs[i].sha256 === r.sha256 && input.refs[i].voiceVersion === r.voice_version) &&
           roles.every((r) => refs[r.slot - 1]?.voice_id === r.voiceId && refs[r.slot - 1].slot === r.slot) &&
-          compileScenePrompt(detail, seg, roles, 'qwen') === input.textPrompt;
+          matchesQwenSceneRecording(detail, seg, roles, input.textPrompt);
       }
       if (valid) {
         try {
@@ -456,6 +474,10 @@ export const planVocalScope = async (
       continue;
     }
 
+    if (segLines.every(isSilentSeparator)) {
+      const message = '第 ' + (segIndex + 1) + ' 段只有无声分隔线，请与相邻正文合并后再录制。';
+      return { ok: false, code: 'PRECHECK', message, issues: [message], firstIssueLineId: seg.firstLineId };
+    }
     const roleSlots = sceneAdapters.qwen.roles(
       segLines.map((line) => line.characterId!),
       charById
@@ -518,6 +540,7 @@ export const planVocalScope = async (
             characterId: line.characterId!,
             characterName: charById.get(line.characterId!)!.name,
             manualDirection: line.manualFields.includes('direction'),
+            sourceDirection: line.direction,
             direction: actingDirection(detail, line, line === segLines.at(-1)),
             body: line.body,
           })),
@@ -675,6 +698,34 @@ export const planVocalScope = async (
   };
 };
 
+/** 试算允许只读比较选声与切点。两套可生成报价的入口都要校对实际新录范围。 */
+function checkReviewed(
+  detail: EpisodeStudioDetail,
+  jobs: { segmentId: string; segmentNumber: number }[]
+): VocalPlanFailure | null {
+  if (!jobs.length) return null;
+  const confirmed = new Set(detail.speakerReview?.lines.filter((line) => line.confirmed).map((line) => line.lineId));
+  const segments = new Map(detail.segments.map((seg) => [seg.id, seg]));
+  for (const job of jobs) {
+    const seg = segments.get(job.segmentId);
+    const firstIssueLineId = seg?.lineIds.find((lineId) => !confirmed.has(lineId));
+    if (!firstIssueLineId) continue;
+    const line = detail.lines.find((l) => l.id === firstIssueLineId)!;
+    const message = '请先校对台词归属，第 ' + job.segmentNumber + ' 段第 ' + line.position + ' 句尚未确认。';
+    logDiagnostic('review', 'blocked', {
+      meta: {
+        workId: detail.work.id,
+        episodeId: detail.episode.id,
+        scriptRev: detail.episode.scriptRev,
+        segmentId: job.segmentId,
+        lineId: firstIssueLineId,
+      },
+    });
+    return { ok: false, code: 'PRECHECK', message, issues: [message], firstIssueLineId };
+  }
+  return null;
+}
+
 /** 统一制作入口只汇总展示与派发所需信息，原始请求原样保留。 */
 export async function planRunScope(...args: Parameters<typeof planVocalScope>): Promise<
   | VocalPlanFailure
@@ -687,6 +738,8 @@ export async function planRunScope(...args: Parameters<typeof planVocalScope>): 
   const plan = await planVocalScope(...args);
   if (!plan.ok) return plan;
   const [, , detail, params] = args;
+  const blocker = checkReviewed(detail, plan.plannedJobs);
+  if (blocker) return blocker;
   if (plan.engine === 'qwen')
     return { ...plan, accountScope: plan.workspaceId, estimatedMicros: plan.plannedJobs.length ? null : 0 };
   const plannedJobs: PlannedVocalSegmentJob[] = [];
@@ -801,5 +854,7 @@ export const planAuthorizedScope = async (
   ...args: Parameters<typeof planVocalScope>
 ): Promise<Exclude<Awaited<ReturnType<typeof planVocalScope>>, { engine: 'ark' }>> => {
   const plan = await planVocalScope(...args);
-  return plan.ok && plan.engine === 'ark' ? arkRecordingUnavailable : plan;
+  if (!plan.ok) return plan;
+  if (plan.engine === 'ark') return arkRecordingUnavailable;
+  return checkReviewed(args[2], plan.plannedJobs) ?? plan;
 };

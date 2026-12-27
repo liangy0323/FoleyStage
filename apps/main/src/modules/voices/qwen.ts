@@ -108,7 +108,12 @@ export const qwenTransport: SpeechTransport = {
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + config.apiKey },
         body: JSON.stringify(body),
       });
-      options?.onHeaders();
+      // 进度通知异常也要继续读取已发出的付费请求回执。
+      try {
+        options?.onHeaders?.();
+      } catch {
+        /* 以实际响应为准。 */
+      }
       const bytes = await readBytes(response.body, action === 'customization' ? 24 * 1024 * 1024 : 1024 * 1024);
       let result: unknown = null;
       try {

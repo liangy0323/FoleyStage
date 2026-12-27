@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { EpisodeMixSummary, EpisodeStudioDetail } from '@foleystage/shared';
 import { formatLocalDateKey, transaction } from '@/infrastructure/database';
+import { logDiagnostic } from '@/infrastructure/logging';
+import { studioEditTime } from '@/modules/studio-tasks/edit-time';
 import { readAudio, storeAudio } from '@/infrastructure/storage';
 import { rootOf, WorkError } from '@/modules/works/shared';
 import type { DecodedStereoPcm, MixPlanDocument } from '@/types';
@@ -138,7 +140,13 @@ export const renderAndCommitMix = async (
   }
 
   const root = rootOf(db);
+  const started = Date.now();
+  logDiagnostic('mix', 'render-start', { meta: { ...params, segments: detail.segments.length } });
   const { nextMixRev, plan, rendered } = await renderAudio(db, detail, scriptRev);
+  logDiagnostic('mix', 'rendered', {
+    durationMs: Date.now() - started,
+    meta: { ...params, mixRev: nextMixRev, bytes: rendered.masterWav.length },
+  });
   const masterAssetId = await storeAudio(db, root, `projects/mixes/${episodeId}`, rendered.masterWav, 'wav');
   const renderPlanJson = JSON.stringify(plan);
   const renderHash = hashJson(plan);
@@ -173,15 +181,16 @@ export const renderAndCommitMix = async (
 
     db.prepare(
       `UPDATE episodes
-       SET mix_rev = ?, updated_at = ?, last_edited_at = ?
+       SET mix_rev = ?, updated_at = ?, last_edited_at = max(coalesce(last_edited_at,0),?)
        WHERE work_id = ? AND id = ?`
-    ).run(nextMixRev, ts, ts, workId, episodeId);
+    ).run(nextMixRev, ts, studioEditTime(ts), workId, episodeId);
     db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(ts, workId);
     db.prepare(
       "INSERT OR IGNORE INTO activity(work_id, episode_id, local_day, kind) VALUES (?, ?, ?, 'production')"
     ).run(workId, episodeId, formatLocalDateKey(new Date(ts)));
   });
 
+  logDiagnostic('mix', 'saved', { durationMs: Date.now() - started, meta: { ...params, mixRev: nextMixRev } });
   const refreshed = await readDetail(workId, episodeId);
   if (!refreshed) throw new WorkError('单集已不存在。');
   return {

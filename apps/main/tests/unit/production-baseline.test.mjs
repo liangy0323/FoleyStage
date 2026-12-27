@@ -285,6 +285,7 @@ it('R1 基线锁定：数据库 v1 关键表/触发器完整，试制与整集�
   });
 
   // 4a. 单段规划（seg2：3 个角色按出场顺序占槽 1=林夏, 2=周远, 3=旁白）
+  await episodes.reviewSpeakers({ workId: work.id, episodeId, baseScriptRev: 1, action: 'confirm' });
   const trialPlan = await episodes.planSegmentTrial({
     workId: work.id,
     episodeId,

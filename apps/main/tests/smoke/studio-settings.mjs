@@ -1,5 +1,5 @@
 // 随 voice-design.mjs --settings 在隔离的 Electron 实例中连续启动三次。
-export const checkStudio = async (mode, { click, wait, find, input, delay }) => {
+export const checkStudio = async (mode, { click, wait, find, input, delay, openArk }) => {
   const first = mode === 'studio';
   const { settings, app } = window.electronAPI;
   const assert = (ok, label) => {
@@ -60,6 +60,12 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
       if (label === '模型甲') await click('.model-start__option', 'DeepSeek');
       else await click('.app-settings__actions button', '新增模型');
       await wait(() => find('#add-model'), '新增');
+      if (label === '模型甲') {
+        await click('#add-model [role=combobox]');
+        await wait(() => find('[role=option]', '自定义兼容'), '新增保留自定义服务商');
+        assert(!find('[role=option]', 'Ollama'), '新增入口仍有 Ollama');
+        await click('[role=option]', 'DeepSeek');
+      }
       input('#add-model input[placeholder^="选填"]', label);
       input('#add-model input[placeholder^="https://"]', 'http://127.0.0.1:' + location.port + '/v1');
       input('#add-model input[type=password]', key);
@@ -82,15 +88,23 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
     await click('#settings-tab-speech');
     assert(document.querySelectorAll('.speech-panel__guide summary').length === 2, '两个平台各自显示配置教程');
     const arkButtons = 'section[aria-label="火山方舟"] button';
+    const synced = () => {
+      const text = find('section[aria-label="火山方舟"]')?.innerText ?? '';
+      return text.includes('已同步 1 个内置音色') && text.includes('1 条官方试听') && text.includes('1 张官方头像');
+    };
     input('#ark-speech-key', 'ark-' + key);
     input('#ark-access-key','ak-'+key);
     input('#ark-secret-key','sk-'+key);
     await click(arkButtons, '保存');
-    await click(arkButtons, '检查配置');
-    await wait(() => document.body.innerText.includes('请先同步火山内置音色'), '方舟本地配置检查');
-    await click(arkButtons, '同步内置音色');
-    await wait(() => document.body.innerText.includes('已同步 1 个内置音色'), '同步后显示试听数');
+    await wait(synced, '首次保存三项配置自动同步音色、试听与头像');
     assert((await settings.preflightSpeech('ark')).ok, '同步成功后应通过火山检查');
+    await click('.app-settings__back');
+    await click('.studio-overview__stat', '我的音色');
+    await openArk();
+    await click('.app-sidebar__brand');
+    await click('button[aria-label="设置"]');
+    await click('#settings-tab-speech');
+    await click(arkButtons, '检查配置');
     await click(arkButtons, '编辑');
     assert(['#ark-speech-key','#ark-access-key','#ark-secret-key'].every(s=>!document.querySelector(s).value), '方舟密钥回显');
     input('#ark-speech-key', 'ark-new-' + key);
@@ -104,7 +118,7 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
     input('#ark-access-key','ak-'+key);
     input('#ark-secret-key','sk-'+key);
     await click(arkButtons, '保存');
-    await wait(() => !find('#ark-speech-key'), '再次保存方舟密钥');
+    await wait(synced, '删除后再次保存三项配置自动同步');
     const ws = 'input[aria-label="业务空间 ID"]';
     input(ws, 'ws-local');
     input('#speech-key', key);
@@ -190,6 +204,24 @@ export const checkStudio = async (mode, { click, wait, find, input, delay }) => 
     await wait(() => find('.prompt-assistant .chat-model-empty'), '空模型提示');
     const library = await window.electronAPI.library.stats();
     assert(library.dramaCount >= 0 && library.voiceCount >= 0, '无聊天模型时本地资源不可用');
+
+    // 保存预设会新增已配置项，先完成上面的空配置验收。
+    const nameField = '#model-config input[aria-label="显示名称"]';
+    await click('.prompt-assistant .chat-model-empty');
+    await click('.app-settings__actions button', '查看预设列表');
+    await click('#model-tab-kimi', 'Kimi');
+    assert(!find('.model-panel__item', 'Ollama'), '预设列表仍有 Ollama');
+    assert(document.querySelector(nameField)?.value === 'Kimi', '预设默认名称未回显');
+    input(nameField, '剧本审校');
+    await click('.model-panel__footer button', '保存修改');
+    await wait(() => find('#model-tab-kimi', '剧本审校'), '预设名称未更新');
+    const renamed = (await settings.read()).models.find((item) => item.id === 'kimi');
+    assert(renamed?.preset && renamed.configured && renamed.label === '剧本审校', '未保存预设显示名称');
+    await click('.app-settings__back');
+    await click('.prompt-assistant .chat-model [role=combobox]', '剧本审校');
+    await click('.chat-model__manage');
+    await wait(() => document.querySelector(nameField)?.value === '剧本审校', '重开后名称未回显');
+    await click('.app-settings__back');
   }
   return [innerWidth, innerHeight, saved.exportFormat, cleared.cacheBytes];
 };

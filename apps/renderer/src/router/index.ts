@@ -15,6 +15,7 @@ const createTrackedMemoryHistory = (): RouterHistory => {
   const inner = createMemoryHistory();
   let stack: string[] = [''];
   let index = 0;
+  let historyTraversal = false;
 
   const syncReactiveState = (): void => {
     historyPosition.value = index;
@@ -29,9 +30,10 @@ const createTrackedMemoryHistory = (): RouterHistory => {
       return inner.location;
     },
     get state() {
-      return inner.state;
+      return { ...inner.state, historyTraversal };
     },
     push(to, data): void {
+      historyTraversal = false;
       index += 1;
       if (index !== stack.length) {
         stack.splice(index);
@@ -41,11 +43,14 @@ const createTrackedMemoryHistory = (): RouterHistory => {
       syncReactiveState();
     },
     replace(to, data): void {
+      historyTraversal = false;
       stack[index] = to;
       inner.replace(to, data);
       syncReactiveState();
     },
     go(delta, triggerListeners): void {
+      // 前进、后退只还原页面，不能重放当初进入页面时的制作操作。
+      historyTraversal = true;
       index = Math.max(0, Math.min(index + delta, stack.length - 1));
       inner.go(delta, triggerListeners);
       syncReactiveState();
@@ -53,6 +58,7 @@ const createTrackedMemoryHistory = (): RouterHistory => {
     listen: inner.listen,
     createHref: inner.createHref,
     destroy(): void {
+      historyTraversal = false;
       stack = [''];
       index = 0;
       inner.destroy();

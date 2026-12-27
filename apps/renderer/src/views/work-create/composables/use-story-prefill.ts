@@ -177,7 +177,7 @@ export const useStoryPrefill = (
         const result = await getWorksService().researchBook({
           ...request,
           operationId: taskId.value,
-          manuscript: { text, outline, part: index + 1, total: chunks.length },
+          manuscript: { text, outline, part: index + 1, total: chunks.length, ...(evidence ? { fromLookup: true } : {}) },
         });
         if (stopped.value || version !== revision) return;
         if (!result.ok || !result.profile) {

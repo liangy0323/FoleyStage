@@ -1,6 +1,7 @@
 import { app, utilityProcess, type BrowserWindow } from 'electron';
 import { IPC_CHANNELS } from '@foleystage/shared';
 import { AgentService } from '@/agent/runtime';
+import { observeWorker } from '@/infrastructure/logging';
 import { getDatabase } from '@/infrastructure/database';
 import type { SettingsService } from '@/modules/settings';
 import { getAgentWorkerPath } from '@/utils';
@@ -15,10 +16,12 @@ export const registerAgentHandlers = (settings: SettingsService): { stopByWork: 
     const existing = sessions.get(win);
     if (existing) return existing;
     const agent = new AgentService(getDatabase(), settings, () =>
-      utilityProcess.fork(getAgentWorkerPath(), [], {
-        serviceName: 'FoleyStage AI',
-        stdio: 'ignore',
-      })
+      observeWorker(
+        utilityProcess.fork(getAgentWorkerPath(), [], {
+          serviceName: 'FoleyStage AI',
+          stdio: 'ignore',
+        })
+      )
     );
     const web = win.webContents;
     const dispose = (): void => {

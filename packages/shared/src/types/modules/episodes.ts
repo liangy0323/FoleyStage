@@ -630,12 +630,34 @@ export interface TrialReferenceDisclosure {
   rightsRef: string;
 }
 
+/** 基于主进程本次已核验报价的选角清单，沿用连录段实际切点。 */
+export interface RecordingCast {
+  estimatedMs: number | null;
+  members: {
+    characterId: string;
+    name: string;
+    voiceId: string;
+    voiceName: string;
+    lines: {
+      lineId: string;
+      position: number;
+      body: string;
+      segmentNumber: number;
+      firstPosition: number;
+      lastPosition: number;
+      recorded: boolean;
+      change: 'added' | 'reassigned' | 'voice' | 'text' | null;
+    }[];
+  }[];
+}
+
 /**
  * 单段试制报价预检结果（未通过直接给出阻塞清单，绝不发起云端请求）
  */
 export type PlanSegmentTrialResult =
   | {
       ok: true;
+      cast?: RecordingCast;
       quoteId: string;
       requestId: string;
       reused: boolean;
@@ -657,6 +679,7 @@ export type PlanSegmentTrialResult =
     }
   | {
       ok: false;
+      firstIssueLineId?: string | null;
       code: 'CONFIG' | 'PRECHECK' | 'RIGHTS' | 'REFERENCE' | 'LIMIT' | 'IN_FLIGHT' | 'STALE';
       message: string;
       issues: string[];
@@ -761,6 +784,7 @@ export interface ProduceSegmentPlanItem {
 export type PlanEpisodeProduceResult =
   | {
       ok: true;
+      cast?: RecordingCast;
       mode: 'record_and_mix' | 'remix_only';
       quoteId: string;
       engine?: 'ark' | 'qwen';
@@ -933,8 +957,34 @@ export interface EpisodeRecoveryItem {
   reason: string | null;
 }
 
+export interface SpeakerReviewLine {
+  lineId: string;
+  level: 'clear' | 'check' | 'conflict' | 'unassigned';
+  reason: string;
+  suggestedId?: string;
+  /** 人工保留了有疑点的判断，仍须确认本次范围。 */
+  kept?: boolean;
+  confirmed: boolean;
+  changed?: boolean;
+}
+
+export interface SpeakerReview {
+  confirmed: boolean;
+  flaggedCount: number;
+  lines: SpeakerReviewLine[];
+}
+
+export type ReviewSpeakersInput = { workId: string; episodeId: string; baseScriptRev: number } & (
+  | { action: 'confirm'; segmentId?: string }
+  | { action: 'keep'; lineId: string }
+  | { action: 'split'; lineId: string; offset: number; firstCharacterId: string; secondCharacterId: string }
+);
+
 /** 单集导演台完整持久化视图模型。 */
 export interface EpisodeStudioDetail {
+  speakerReview?: SpeakerReview;
+  /** 整本分集时，台词出处使用整本原稿的 UTF-16 偏移。 */
+  manuscriptStart?: number;
   recovery?: EpisodeRecoveryItem[];
 
   work: WorkDetail;
@@ -1041,6 +1091,7 @@ export interface PlanProductionJobInput {
 export type PlanProductionJobResult =
   | {
       ok: true;
+      cast?: RecordingCast;
       engine: 'ark' | 'qwen';
       priceVersion: string;
       jobId: string;
@@ -1246,6 +1297,7 @@ export interface UpdateEpisodeLineInput {
  * 批量将同署名待确认台词指派给同一角色（不写全剧别名，仅更新本集新版本）
  */
 export interface BatchAssignSpeakerInput {
+  includeAssigned?: boolean;
   workId: string;
   episodeId: string;
   baseScriptRev: number;
@@ -1301,6 +1353,7 @@ export interface EpisodesAPI {
   onPrepareProgress: (listener: (progress: EpisodePrepareProgress) => void) => () => void;
   updateLine: (input: UpdateEpisodeLineInput) => Promise<EpisodeStudioDetail>;
   batchAssignSpeaker: (input: BatchAssignSpeakerInput) => Promise<EpisodeStudioDetail>;
+  reviewSpeakers: (input: ReviewSpeakersInput) => Promise<EpisodeStudioDetail>;
   precheckGenerate: (workId: string, episodeId: string) => Promise<PrecheckGenerateResult>;
   directorDiscuss: (input: DirectorDiscussInput) => Promise<DirectorDiscussResult>;
   directorStop: (input: DirectorStopInput) => Promise<boolean>;

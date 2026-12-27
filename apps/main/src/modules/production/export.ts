@@ -15,6 +15,7 @@ import type {
   ExportedFileItem,
   WorkCharacterSummary,
 } from '@foleystage/shared';
+import { logDiagnostic } from '@/infrastructure/logging';
 import { taskStatus } from '@/infrastructure/jobs';
 import { ffmpegBinary } from '@/infrastructure/audio';
 import { transaction } from '@/infrastructure/database';
@@ -25,7 +26,7 @@ import { decodeAudioToStereo48k, encodeStereo48kToWav, renderMixPlanToAudio } fr
 
 const idSchema = z.string().trim().min(1).max(160);
 
-const exportMixSchema = z.strictObject({
+export const exportMixSchema = z.strictObject({
   operationId: z.uuid().optional(),
   workId: idSchema,
   episodeId: idSchema,
@@ -297,11 +298,20 @@ export const exportEpisodeMix = async (
   const checkStop = () => {
     if (control?.signal.aborted) throw new WorkError('已取消导出，未写入成片。');
   };
-  const stage = (label: string) => {
+  const started = Date.now();
+  const meta = {
+    workId: input.workId,
+    episodeId: input.episodeId,
+    mixRev: input.mixRev,
+    format: input.format,
+    operationId: input.operationId,
+  };
+  const stage = (phase: string, label: string) => {
     checkStop();
+    logDiagnostic('export', phase, { durationMs: Date.now() - started, meta });
     taskStatus(label);
   };
-  stage('核对目录与混音版本');
+  stage('preflight', '核对目录与混音版本');
   const destDir = await verifyExportDirWritable(input.destinationDir);
 
   const detail = await readDetail(input.workId, input.episodeId);
@@ -325,10 +335,10 @@ export const exportEpisodeMix = async (
     throw new WorkError('整段表演已经包含声场，不提供独立分轨，请导出 WAV。');
   const masterAssetId = String(mixRow.master_asset_id);
   const root = rootOf(db);
-  stage('读取整集母带');
+  stage('read-master', '读取整集母带');
   const rawMasterWav = await readAudio(db, root, masterAssetId);
 
-  if (input.loudnessLufs !== null) stage('测量响度与峰值');
+  if (input.loudnessLufs !== null) stage('loudness', '测量响度与峰值');
   const measured = input.loudnessLufs !== null ? await measureLoudness(rawMasterWav) : null;
   const appliedGainDb = computeUnifiedGainDb(input.loudnessLufs, measured);
 
@@ -340,7 +350,7 @@ export const exportEpisodeMix = async (
     input.withLrc
   );
 
-  stage(input.format === 'stems' ? '渲染人声、音效与配乐分轨' : '生成成片音频');
+  stage('encode', input.format === 'stems' ? '渲染人声、音效与配乐分轨' : '生成成片音频');
   const pendingWrites: Array<{
     type: ExportedFileItem['type'];
     relPath: string;
@@ -401,7 +411,7 @@ export const exportEpisodeMix = async (
 
   let subtitleRelPath: string | null = null;
   if (input.withLrc) {
-    stage('生成同名 LRC 字幕');
+    stage('subtitles', '生成同名 LRC 字幕');
     const lrcText = buildLrcFromMixPlan(plan, detail.lines, detail.work.characters, {
       title: `${detail.work.title} 第${detail.episode.index}集 ${detail.episode.title}`,
       artist: detail.work.author || '幕声 FoleyStage',
@@ -417,6 +427,10 @@ export const exportEpisodeMix = async (
 
   checkStop();
   control?.onCommit();
+  logDiagnostic('export', 'commit', {
+    durationMs: Date.now() - started,
+    meta: { ...meta, fileCount: pendingWrites.length },
+  });
   taskStatus('写入成片文件');
   const writtenFiles: ExportedFileItem[] = [];
   for (const item of pendingWrites) {
@@ -468,6 +482,10 @@ export const exportEpisodeMix = async (
   const refreshed = await readDetail(input.workId, input.episodeId);
   if (!refreshed) throw new WorkError('单集已不存在。');
 
+  logDiagnostic('export', 'saved', {
+    durationMs: Date.now() - started,
+    meta: { ...meta, fileCount: writtenFiles.length, bytes: writtenFiles.reduce((n, item) => n + item.bytes, 0) },
+  });
   return {
     exportRecord: {
       id: exportId,

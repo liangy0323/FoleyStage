@@ -65,11 +65,11 @@
       <template v-else>
         <p class="voice-hub__hint">
           <base-icon icon="Info" :size="14" />
-          <span v-if="engine === 'ark'"
-            >内置音色无需购买专属槽位。试听已有样例、选用和绑定不产生合成费用，正式配音按生成时长 ¥{{
+          <ark-catalog-status v-if="engine === 'ark'">
+            内置音色无需购买专属槽位。试听已有样例、选用和绑定不产生合成费用，正式配音按生成时长 ¥{{
               VOICE_RATES.arkYuanPerMinute
-            }}／分钟计费。</span
-          >
+            }}／分钟计费。
+          </ark-catalog-status>
           <span v-else-if="activeTab === 'clone'"
             >克隆创建免费，需本人或已授权的干声。Plus 试镜按 ¥{{
               VOICE_RATES.plusMicrosPerUnit / 100
@@ -269,6 +269,7 @@
 <script setup lang="ts">
 import { VOICE_RATES } from '@foleystage/shared';
 import type BasePage from '@/components/base/base-page/index.vue';
+import ArkCatalogStatus from '@/components/business/ark-catalog-status/index.vue';
 import VoiceDesignDialog from '@/components/business/voice-design-dialog/index.vue';
 import { formatVoiceAgeGroup, formatVoiceGender, projectAvatar } from '@/utils';
 

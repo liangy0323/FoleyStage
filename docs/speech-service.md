@@ -10,11 +10,11 @@
 
 - 千问在北京地域获取[百炼 API Key](https://help.aliyun.com/zh/model-studio/get-api-key)和[业务空间 ID](https://help.aliyun.com/zh/model-studio/obtain-the-app-id-and-workspace-id)，确保密钥有该空间的访问权限，再点「测试连通」。
 - 火山在[方舟北京](https://docs.volcengine.com/docs/ark/api-key?lang=zh)创建配音 API Key，在[访问控制 IAM](https://console.volcengine.com/iam)给子用户授予[豆包语音 ListSpeakers](https://docs.volcengine.com/docs/doubao-voice/list-speakers-large-model-sound-list-new-interface?lang=zh)查询权限，复制该子用户的一对 Access Key ID 和 Secret Access Key。无需环境变量，无需导入 JSON。
-- 在「设置 → 语音服务 → 火山方舟」填好三项并保存，点击「同步内置音色」。成功后显示匹配音色数和可试听数。「检查配置」只验证本地可读性与同步结果，无需合成。缺少 AK/SK 或尚未取得可用试听时，火山配置检查不通过，千问独立检查。
+- 在「设置 → 语音服务 → 火山方舟」填好三项并保存，应用会自动同步内置音色，显示匹配音色数、头像数和试听数。同步失败时可以点「同步内置音色」重试。「检查配置」只验证本地可读性与同步结果，无需合成。缺少 AK/SK 或尚未取得可用试听时，火山配置检查不通过，千问独立检查。
 
 ### 火山内置音色试听
 
-[官方 2.0 目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)提供固定音色 ID，方舟通过 `speaker://` 引用。每次主动同步通过主进程签名分页查询 `seed-tts-2.0`，按 VoiceType 匹配官方头像和试听，完整返回后再更新本地索引。音色库和角色选声共用同一头像，图片缺失或加载失败时显示本地默认图。仅按需下载可信官方静态地址的样例，缺失时不触发配音。更换 AK/SK 或删除火山配置会清除旧索引，已保存录音保留。
+[官方 2.0 目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)提供固定音色 ID，方舟通过 `speaker://` 引用。如果之前已保存三项配置，但本地没有头像或试听记录，首次打开火山音色库或火山角色选声时会自动补同步。同步期间可以继续浏览，两个入口共用同一请求，失败后可手动重试。主进程签名分页查询 `seed-tts-2.0`，按 VoiceType 匹配官方头像和试听，完整返回后再更新本地索引。音色库和角色选声共用同一头像，图片缺失或加载失败时显示本地默认图。仅按需下载可信官方静态地址的样例，缺失时不触发配音。更换 AK/SK 或删除火山配置会清除旧索引，已保存录音保留。
 
 ### 制作预检
 

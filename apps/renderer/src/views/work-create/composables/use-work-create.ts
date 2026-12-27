@@ -228,13 +228,21 @@ export const useWorkCreate = (): WorkCreateController => {
     }
 
     isReadingFile.value = true;
+    const reportImport = import.meta.env.DEV ? window.electronAPI?.reportImport : undefined;
+    const start = performance.now();
+    let readMs = 0,
+      decodeMs = 0,
+      chapterCount = 0;
+    let ok = false;
     try {
       // 分块异步读取，避免一次解码几十 MB 阻塞输入；跨块的 UTF-8 字符交给同一解码器。
       const decoder = new TextDecoder('utf-8', { fatal: true });
       const chunks: string[] = [];
       const size = 2 * 1024 * 1024;
       for (let offset = 0; offset < picked.size; offset += size) {
+        const readStart = performance.now();
         const bytes = await picked.slice(offset, offset + size).arrayBuffer();
+        readMs += performance.now() - readStart;
         chunks.push(decoder.decode(bytes, { stream: true }));
       }
       chunks.push(decoder.decode());
@@ -242,11 +250,32 @@ export const useWorkCreate = (): WorkCreateController => {
       if (!body.trim()) {
         throw new Error('empty');
       }
+      decodeMs = performance.now() - start - readMs;
       handleText(body, picked.name);
+      if (reportImport) chapterCount = parsed.value.parts.length;
+      ok = true;
     } catch {
       toast.error('没有读到正文，请使用 UTF-8 编码的 TXT 或 Markdown 文件');
     } finally {
       isReadingFile.value = false;
+      if (reportImport) {
+        const operationId = createOperationId();
+        if (ok) {
+          await nextTick();
+          // 首次提交复用读入编号；编辑后依旧按原规则重新生成提交编号。
+          pendingOperationId = operationId;
+        }
+        void reportImport({
+          operationId,
+          bytes: picked.size,
+          mode: single.value ? 'single' : 'book',
+          ok,
+          readMs: Math.round(readMs),
+          decodeMs: Math.round(decodeMs),
+          parseMs: Math.round(performance.now() - start - readMs - decodeMs),
+          chapterCount,
+        }).catch(() => undefined);
+      }
     }
   };
 

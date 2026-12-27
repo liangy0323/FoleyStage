@@ -54,8 +54,17 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   assert.throws(getDatabase, /尚未打开/);
   const db = open();
   settings(db);
-  for (const [type, count] of Object.entries({ table: 48, view: 4, trigger: 141 })) {
+  for (const [type, count] of Object.entries({ table: 50, view: 4, trigger: 144 })) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE type=?').get(type).n, count);
+  }
+  for (const name of [
+    'studio_tasks',
+    'episode_speaker_reviews',
+    'episode_unlink',
+    'episode_pending_receipt',
+    'story_note_links_fixed',
+  ]) {
+    assert.ok(db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name), name);
   }
   assert.deepEqual(readStudioCounts(db), { dramaCount: 0, voiceCount: 0 });
   assert.equal(scalar(db, 'SELECT count(*) FROM assets'), 0);
@@ -78,17 +87,17 @@ it('空库初始化，重开保留作品、设置和移除结果，不虚构音�
   assert.deepEqual(readStudioCounts(next), { dramaCount: 1, voiceCount: 0 });
 });
 
-it('重开不登记素材包，不删除历史作者文件或元数据',t=>{
-const {open}=workspace(t);
-const db=open();
-db.exec(`INSERT INTO assets VALUES('mine','audio','imports/mine.wav',lower(hex(randomblob(32))));
+it('重开不登记素材包，不删除历史作者文件或元数据', (t) => {
+  const { open } = workspace(t);
+  const db = open();
+  db.exec(`INSERT INTO assets VALUES('mine','audio','imports/mine.wav',lower(hex(randomblob(32))));
 INSERT INTO library_items(id,kind,source,name,group_name,keywords,loop,duration_ms,file_name,format,size_label,asset_id)
 VALUES('custom','sfx','local','作者音效','环境','[]',0,1000,'mine.wav','wav','1 KB','mine');`);
-closeDatabase();
-const next=open();
-assert.equal(scalar(next,'SELECT count(*) FROM library_items'),1);
-assert.equal(scalar(next,"SELECT name FROM library_items WHERE id='custom'"),'作者音效');
-assert.deepEqual(next.prepare('PRAGMA foreign_key_check').all(),[]);
+  closeDatabase();
+  const next = open();
+  assert.equal(scalar(next, 'SELECT count(*) FROM library_items'), 1);
+  assert.equal(scalar(next, "SELECT name FROM library_items WHERE id='custom'"), '作者音效');
+  assert.deepEqual(next.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 it('写入、提交和异步误用出错均回滚，连接可继续使用', (t) => {

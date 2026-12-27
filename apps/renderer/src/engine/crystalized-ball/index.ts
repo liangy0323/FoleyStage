@@ -2,9 +2,12 @@ import { buildParticles, smooth } from './particles';
 import { compositeFragment, dustFragment, dustVertex, passVertex } from './shaders';
 
 /**
- * 在指定画布挂载水晶球粒子动效，按容器尺寸重绘。卸载时调用返回的清理函数。
+ * 在指定画布挂载水晶球，按容器尺寸重绘。小尺寸保留波形，降低浮尘密度和刷新率。
  */
-export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) => {
+export const mountCrystalizedBall = (
+  canvas: HTMLCanvasElement,
+  animated = true
+): { setAnimated: (value: boolean) => void; dispose: () => void } => {
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl) throw new Error('设备不支持 WebGL 2');
   const programs: WebGLProgram[] = [];
@@ -20,10 +23,7 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
     if (!gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext();
   };
 
-  const link = (
-    vertex: string,
-    fragment: string
-  ): { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> } => {
+  const link = (vertex: string, fragment: string) => {
     const program = gl.createProgram();
     if (!program) throw new Error('无法创建水晶球动画');
     programs.push(program);
@@ -38,11 +38,10 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
     attach(gl.VERTEX_SHADER, vertex);
     attach(gl.FRAGMENT_SHADER, fragment);
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS))
       throw new Error(gl.getProgramInfoLog(program) || '水晶球动画编译失败');
-    }
     const uniforms: Record<string, WebGLUniformLocation | null> = {};
-    for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i += 1) {
+    for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
       const name = gl.getActiveUniform(program, i)?.name;
       if (name) uniforms[name.replace(/\[0\]$/, '')] = gl.getUniformLocation(program, name);
     }
@@ -53,7 +52,8 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
     if (!frame || !scene) throw new Error('无法创建水晶球动画缓冲区');
     const dust = link(dustVertex, dustFragment);
     const composite = link(passVertex, compositeFragment);
-    const particles = buildParticles();
+    const compact = canvas.clientWidth <= 64;
+    const particles = buildParticles(compact);
     [particles.home, particles.seed].forEach((values, index) => {
       const buffer = gl.createBuffer();
       if (!buffer) throw new Error('无法创建粒子缓冲区');
@@ -83,7 +83,7 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
     const resize = (): void => {
       const width = Math.max(1, canvas.clientWidth);
       const height = Math.max(1, canvas.clientHeight);
-      const dpr = Math.min(2, Math.max(window.devicePixelRatio, 1.5));
+      const dpr = compact ? 2 : Math.min(2, Math.max(window.devicePixelRatio, 1.5));
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -100,6 +100,7 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
       gl.uniform1f(d.uPointScale, Math.min(1, radius / 145));
     };
 
+    // 每帧从透明底开始叠加声波和浮尘，让粒子分布自然形成球体轮廓。
     const renderAt = (timeSec: number): void => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -118,10 +119,12 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
 
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let raf = 0;
-    let elapsed = 0;
+    // 从前台收起时球体已完整出现，避免在小按钮里重新从零聚拢。
+    let elapsed = compact ? 3 : 0;
+    const frameTime = 1000 / (compact ? 20 : 30);
     let previous = 0;
     const tick = (now: number): void => {
-      if (now - previous >= 1000 / 30 - 1) {
+      if (now - previous >= frameTime - 1) {
         elapsed += Math.min(100, now - previous) / 1000;
         previous = now;
         renderAt(elapsed);
@@ -133,8 +136,8 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
       if (document.hidden || !canvas.clientWidth || !canvas.clientHeight) return;
       resize();
       previous = performance.now();
-      if (motion.matches) {
-        renderAt(3);
+      if (motion.matches || !animated) {
+        renderAt(Math.max(1.1, elapsed || 3));
       } else {
         raf = requestAnimationFrame(tick);
       }
@@ -144,12 +147,18 @@ export const mountCrystalizedBall = (canvas: HTMLCanvasElement): (() => void) =>
     motion.addEventListener('change', sync);
     document.addEventListener('visibilitychange', sync);
 
-    return () => {
-      cancelAnimationFrame(raf);
-      observer.disconnect();
-      motion.removeEventListener('change', sync);
-      document.removeEventListener('visibilitychange', sync);
-      release();
+    return {
+      setAnimated(value: boolean) {
+        animated = value;
+        sync();
+      },
+      dispose() {
+        cancelAnimationFrame(raf);
+        observer.disconnect();
+        motion.removeEventListener('change', sync);
+        document.removeEventListener('visibilitychange', sync);
+        release();
+      },
     };
   } catch (error) {
     release();

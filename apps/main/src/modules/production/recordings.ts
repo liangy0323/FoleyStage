@@ -1,10 +1,13 @@
+import { logDiagnostic, traceReceipt } from '@/infrastructure/logging';
 import { recordingUsage } from './usage';
 import { sceneAdapters } from './scene-adapters';
+import { verifySendingRequest } from './request-mapping';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EpisodeMixSummary, SegmentRecordingSummary, ProductionJobSnapshot } from '@foleystage/shared';
 import { normalizeQwenWav, waveInfo } from '@/infrastructure/audio';
 import { formatLocalDateKey, transaction } from '@/infrastructure/database';
+import { studioEditTime } from '@/modules/studio-tasks/edit-time';
 import { taskStatus } from '@/infrastructure/jobs';
 import { storeAudio } from '@/infrastructure/storage';
 import { isPreConnectNetworkError, parseReply } from '@/modules/voices/qwen';
@@ -142,7 +145,12 @@ export const persistRecording = async (
   duration?: number
 ): Promise<SegmentRecordingSummary> => {
   const root = rootOf(db);
+  const validating = Date.now();
   const wav = normalizeQwenWav(rawAudio, duration);
+  logDiagnostic('production', 'wav-validated', {
+    durationMs: Date.now() - validating,
+    meta: { workId, episodeId, scriptRev, segmentId, requestId, bytes: wav.length },
+  });
   const durationMs = Math.max(100, Math.round(waveInfo(wav).seconds * 1000));
   const assetId = await storeAudio(db, root, `projects/recordings/${episodeId}`, wav, 'wav');
 
@@ -193,12 +201,9 @@ export const persistRecording = async (
       ).run(workId, episodeId, scriptRev, segmentId, requestId);
     }
 
-    db.prepare('UPDATE episodes SET updated_at = ?, last_edited_at = ? WHERE work_id = ? AND id = ?').run(
-      ts,
-      ts,
-      workId,
-      episodeId
-    );
+    db.prepare(
+      'UPDATE episodes SET updated_at = ?, last_edited_at = max(coalesce(last_edited_at,0),?) WHERE work_id = ? AND id = ?'
+    ).run(ts, studioEditTime(ts), workId, episodeId);
     db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(ts, workId);
     db.prepare(
       "INSERT OR IGNORE INTO activity(work_id, episode_id, local_day, kind) VALUES (?, ?, ?, 'production')"
@@ -209,6 +214,7 @@ export const persistRecording = async (
 };
 
 const failureLabels: Record<string, string> = {
+  mapping: '核对配音请求',
   connect: '建立连接',
   headers: '等待响应头',
   body: '读取响应体',
@@ -322,9 +328,12 @@ export const executeSendingRequest = async (
       referencesPayload,
       recordingSeed(requestId)
     );
+    const rejected = verifySendingRequest(db, requestId, { engine: 'qwen', body: requestBody }, compiled);
+    if (rejected) return rejected;
 
     startedAt = Date.now();
     db.prepare("UPDATE requests SET started_at=? WHERE id=? AND state='sending'").run(startedAt, requestId);
+    logDiagnostic('production', 'sending', { meta: { workId, episodeId, requestId, segmentId, engine: 'qwen' } });
     const pendingReply = transport.post(
       speechConfig,
       'SpeechSynthesizer',
@@ -436,6 +445,18 @@ export const executeSendingRequest = async (
     );
     return { ok: true, recording, providerRequestId };
   } catch (error) {
+    if (startedAt === null) {
+      db.prepare(
+        "UPDATE requests SET state='failed',failure_stage='mapping',error_code='REQUEST_MAPPING' WHERE id=? AND state='sending' AND started_at IS NULL"
+      ).run(requestId);
+      return {
+        ok: false,
+        state: 'failed',
+        code: 'REQUEST_MAPPING',
+        providerRequestId: null,
+        message: '配音请求构造或校验失败，未发送。请检查本段台词归属与选声。',
+      };
+    }
     const latest = db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId);
     const timedOut = (stage === 'headers' || stage === 'body') && deadline.aborted;
     errorCode = timedOut ? 'POST_TIMEOUT' : (transportErrorCode(error) ?? (ctrl.signal.aborted ? 'ABORTED' : null));
@@ -503,6 +524,7 @@ export const executeSendingRequest = async (
         saveStart === null ? null : Math.max(0, end - saveStart),
         requestId
       );
+      traceReceipt(db, requestId);
     }
   }
 };

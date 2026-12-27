@@ -95,6 +95,9 @@ export const commandSchema = z.discriminatedUnion('type', [
 export const receiptSchema = z.strictObject({
   reasoning: count.nullable().optional(),
   visibleChars: count.optional(),
+  finishReason: z
+    .enum(['stop', 'length', 'content-filter', 'tool-calls', 'error', 'other', 'unknown', 'interrupted'])
+    .optional(),
   outputLimit: z.boolean().optional(),
   input: count.nullable(),
   output: count.nullable(),
@@ -109,7 +112,7 @@ export const receiptSchema = z.strictObject({
  * 主进程对工作进程输出再次校验。失败原因使用白名单，拒绝透传 SDK 异常。
  */
 export const eventSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('begin'), phase: z.enum(['model', 'summary']) }),
+  z.strictObject({ type: z.literal('begin'), phase: z.enum(['model', 'summary']), outputBudget: count.optional() }),
   z.strictObject({ type: z.literal('thinking') }),
   z.strictObject({ type: z.literal('delta'), text: z.string().max(131072) }),
   z.strictObject({ type: z.literal('read'), seq: count, input: readSchema }),
@@ -117,6 +120,6 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('complete'), text: z.string().trim().min(1).max(131072) }),
   z.strictObject({
     type: z.literal('error'),
-    code: z.enum(['TIMEOUT', 'STOP', 'BUDGET', 'NETWORK', 'INVALID_OUTPUT', 'REPEATED_TOOL', 'AUTH', 'LIMIT']),
+    code: z.enum(['TIMEOUT', 'STOP', 'BUDGET', 'NETWORK', 'INVALID_OUTPUT', 'REPEATED_TOOL', 'CONFIG', 'AUTH', 'LIMIT']),
   }),
 ]);

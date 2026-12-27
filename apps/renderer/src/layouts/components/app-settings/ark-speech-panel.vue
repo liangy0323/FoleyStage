@@ -38,7 +38,7 @@
           在该用户的「访问密钥」中创建并复制同一对 Access Key ID 和 Secret Access
           Key。请勿使用主账号密钥或把密钥发给他人。
         </li>
-        <li>填好三项后保存，点击「同步内置音色」获取官方头像和试听，再检查配置。同步不会发起配音。</li>
+        <li>填好三项并保存后，会自动同步官方头像和试听。同步失败可点击「同步内置音色」重试，不会发起配音。</li>
       </ol>
     </details>
     <div v-if="editing" class="speech-panel__fields">
@@ -123,13 +123,17 @@
         </dd>
       </dl>
       <div class="speech-panel__row">
-        <p class="speech-panel__hint" role="status">
-          {{
-            ark.catalogCount
-              ? '已同步 ' + ark.catalogCount + ' 个内置音色 · ' + ark.sampleCount + ' 条官方试听'
-              : '尚未同步内置音色，音色库检查未通过。'
-          }}
-        </p>
+        <div class="speech-panel__hint" role="status">
+          <span v-if="syncing">正在同步火山官方头像和试听…</span>
+          <template v-else>
+            <span v-if="ark.catalogCount">
+              已同步 {{ ark.catalogCount }} 个内置音色 · {{ ark.avatarCount }} 张官方头像 ·
+              {{ ark.sampleCount }} 条官方试听
+            </span>
+            <span v-else-if="!arkSyncError">尚未同步内置音色，音色库检查未通过。</span>
+            <p v-if="arkSyncError" class="speech-panel__hint--error">{{ arkSyncError }}</p>
+          </template>
+        </div>
         <base-button
           size="sm"
           variant="secondary"
@@ -167,12 +171,13 @@ const voiceStore = useVoiceLibraryStore();
 const { ark } = storeToRefs(settings);
 const editing = ref(!ark.value.hasKey);
 const removing = ref(false);
-const busy = ref(false);
+const pending = ref(false);
+const { arkSyncing: syncing, arkSyncError } = storeToRefs(voiceStore);
+const busy = computed(() => pending.value || syncing.value);
 const apiKey = ref('');
 const accessKeyId = ref('');
 const secretAccessKey = ref('');
 const partialPair = computed(() => !!accessKeyId.value.trim() !== !!secretAccessKey.value.trim());
-const syncing = ref(false);
 const proxyMode = ref(ark.value.proxyMode);
 const customProxyUrl = ref(ark.value.customProxyUrl);
 const check = ref<ConnectionTestResult | null>(null);
@@ -207,7 +212,7 @@ const handleProxy = (mode: ProxyMode | null): void => {
 
 const update = async (remove: boolean): Promise<void> => {
   if (busy.value) return;
-  busy.value = true;
+  pending.value = true;
   try {
     if (remove) await settings.removeArk();
     else
@@ -219,13 +224,13 @@ const update = async (remove: boolean): Promise<void> => {
         proxyMode: proxyMode.value,
         customProxyUrl: proxyMode.value === 'custom' ? customProxyUrl.value.trim() : '',
       });
-    if (voiceStore.ready && (remove || accessKeyId.value.trim())) await voiceStore.loadCatalog();
     reset();
+    voiceStore.arkSettingsChanged();
     toast.success(remove ? '方舟密钥已删除' : '方舟配置已保存');
   } catch (error) {
     toast.error(error instanceof Error ? error.message : '方舟配置更新失败');
   } finally {
-    busy.value = false;
+    pending.value = false;
   }
 };
 
@@ -239,33 +244,26 @@ const handleRemove = (): void => {
 
 const handleSync = async (): Promise<void> => {
   if (busy.value || !ark.value.hasAccessKeys) return;
-  busy.value = syncing.value = true;
   check.value = null;
-  try {
-    await settings.syncArkSpeakers();
-    if (voiceStore.ready) await voiceStore.loadCatalog();
-    check.value = await settings.preflightSpeech('ark');
-  } catch (error) {
-    check.value = {
-      ok: false,
-      message: error instanceof Error ? error.message : '同步失败，请检查火山访问密钥和网络。',
-    };
-  } finally {
-    busy.value = syncing.value = false;
-  }
+  await voiceStore.syncArkCatalog(true);
+  if (!arkSyncError.value) await handleCheck();
 };
 
 const handleCheck = async (): Promise<void> => {
-  busy.value = true;
+  if (busy.value) return;
+  pending.value = true;
   try {
     check.value = await settings.preflightSpeech('ark');
   } catch {
     check.value = { ok: false, message: '无法读取本地配置，请重新检查。' };
   } finally {
-    busy.value = false;
+    pending.value = false;
   }
 };
 
+watch(syncing, () => {
+  check.value = null;
+});
 watch(() => ark.value.hasKey, reset);
 </script>
 

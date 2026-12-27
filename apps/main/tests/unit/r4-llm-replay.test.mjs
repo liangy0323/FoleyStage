@@ -128,6 +128,20 @@ it('R4 回放-3：复杂对话说话人归属（旁白/电子女声/男主/旁�
   );
   assert.equal(detail.soundCues.length, 1);
   assert.equal(detail.soundCues[0].label, '按键点静音清脆轻响');
+  // P0-03 取原稿引语之后的声源，不能把“导航”一词所在的动作叙述也当成播报。
+  const [, nav, driver] = detail.lines;
+  assert.equal(detail.speakerReview.lines[1].level, 'clear');
+  assert.equal(detail.speakerReview.lines[3].level, 'clear');
+  await episodes.updateLine({ workId, episodeId, baseScriptRev: 1, lineId: nav.id, characterId: driver.characterId });
+  const swapped = await episodes.updateLine({
+    workId,
+    episodeId,
+    baseScriptRev: 2,
+    lineId: driver.id,
+    characterId: nav.characterId,
+  });
+  assert.equal(swapped.speakerReview.lines[1].suggestedId, nav.characterId);
+  assert.equal(swapped.speakerReview.lines[2].suggestedId, driver.characterId);
   replay.assertConsumed();
 });
 
@@ -335,7 +349,10 @@ it('R4 回放-6：模型输出截断(override truncate)自动拆段续跑，以�
     manuscriptText: '夜色沉下来，门外传来了轻微的脚步声。',
   });
   const op1 = randomUUID();
-  const limitRes = await episodes.prepare({ compactPlan: false, workId: w2, episodeId: e2, operationId: op1 }, () => {});
+  const limitRes = await episodes.prepare(
+    { compactPlan: false, workId: w2, episodeId: e2, operationId: op1 },
+    () => {}
+  );
   assert.equal(limitRes.state, 'paused');
   assert.equal(limitRes.reason, 'LIMIT');
 

@@ -57,6 +57,7 @@ export const compileNextSegmentPrompt = (params: {
     characterId?: string;
     characterName: string;
     direction: string;
+    sourceDirection?: string | null;
     body: string;
     manualDirection?: boolean;
   }>;
@@ -85,6 +86,14 @@ export const compileNextSegmentPrompt = (params: {
   const lineParagraphs = params.lines.map((line, index) => {
     const slot = line.characterId ? slotsById.get(line.characterId) : slotsByName.get(line.characterName);
     if (!slot || slot > sceneAdapters.qwen.policy.maxRefs) throw new Error('缺少角色的参考音色映射');
+    if (
+      isSilentSeparator({
+        characterId: line.characterId ?? null,
+        body: line.body,
+        direction: line.sourceDirection === undefined ? line.direction : line.sourceDirection,
+      })
+    )
+      return SILENT_SEPARATOR_CUE + note(line.direction);
     const body = spokenBody(line.body);
     const previous = params.lines[index - 1];
     const carryNarration =
@@ -100,12 +109,36 @@ export const compileNextSegmentPrompt = (params: {
   return [headerParts.join(''), ...lineParagraphs].join('\n\n');
 };
 
+export const SILENT_SEPARATOR_CUE = '【无声停连】';
+
+/** 纯排版行同时有明确静默指示时才可作为无声停连，保留原稿、句序及对应关系。 */
+export const isSilentSeparator = (
+  line: Pick<EpisodeStudioDetail['lines'][number], 'characterId' | 'body' | 'direction'>
+): boolean =>
+  line.characterId === 'narrator' &&
+  /^(?:={3,}|-{3,}|_{3,}|—{3,}|\*{3,})$/u.test(line.body.trim()) &&
+  /(?:分隔|分割|排版)/u.test(line.direction ?? '') &&
+  /(?:完全不读|不朗读|无需朗读|不发声|不要读出|(?:^|[，。；、：\s]|分隔线|分割线|排版)不读(?:出|$|[，。；、：\s]))/u.test(
+    line.direction ?? ''
+  );
+
+const canJoinNarration = (line: EpisodeStudioDetail['lines'][number]): boolean =>
+  line.characterId === 'narrator' &&
+  !line.manualFields?.length &&
+  !line.triggers.length &&
+  !line.listeners.length &&
+  !line.gapAfterMs &&
+  !line.intent &&
+  !/^第[零一二三四五六七八九十百千万两\d]+[集章回节]/u.test(line.body.trim()) &&
+  /[\p{L}\p{N}]/u.test(line.body);
+
 /** 固定选角顺序决定引用编号。场内描述仍按第一次发声排序。 */
-export function compileScenePrompt(
+function renderScenePrompt(
   detail: EpisodeStudioDetail,
   segment: EpisodeStudioDetail['segments'][number],
   roles: VocalRole[],
-  engine: SpeechEngine
+  engine: SpeechEngine,
+  variant?: 'recording' | 'separator' | 'continuity' | 'delivery' | 'combined'
 ): string {
   const lines = detail.lines.slice(segment.firstPosition - 1, segment.lastPosition);
   const byId = new Map(roles.map((r) => [r.characterId, r]));
@@ -119,6 +152,10 @@ export function compileScenePrompt(
   if (roles.length && (roles.length !== used.size || [...used].some((id) => !id || !byId.has(id))))
     throw new Error('本段角色与选角不一致。');
   const adapter = sceneAdapters[engine];
+  const recording = engine === 'qwen' && variant === 'recording';
+  const separate = recording || variant === 'separator' || variant === 'combined';
+  const join = variant === 'continuity' || variant === 'combined';
+  const delivery = variant === 'delivery' || variant === 'combined';
   const safe = (value: string) =>
     value
       .replace(/@(voice|音频)(?=\s*\d)/giu, '＠$1')
@@ -153,9 +190,33 @@ export function compileScenePrompt(
     if (score && !inline) {
       const cast = [...roster].flatMap(([id, name]) => {
         const desc = score.voices.find((v) => v.characterId === id)?.description;
-        return desc ? [name + '为' + safe(desc)] : [];
+        if (!desc) return [];
+        if (id === 'narrator' && delivery) {
+          // 声线设定保持不变。让各句的演法决定问答、回忆和自述的节奏。
+          const identity = safe(desc)
+            .replace(/(?:句间留白清楚|问句不拔高)[，；、]?/gu, '')
+            .replace(/[，；。]+$/u, '');
+          return [
+            name +
+              '为' +
+              identity +
+              '。同一人向面前的听众讲述亲历，随内容改变语气和气口，转折处才换节奏。只读引号中的正文一次',
+          ];
+        }
+        return [name + '为' + safe(desc)];
       });
       if (cast.length) out.push(cast.join('；') + '。');
+    }
+    // 仅补充纯旁白场的听感要求。保留声线原文、每组演法和作者指定的停连，不重组台词。
+    if (recording && score) {
+      const narration = detail.lines.filter((line) => line.sceneId === sceneId);
+      if (narration.every((line) => line.characterId === 'narrator') && narration.length > 1) {
+        out.push('【演播提示】按顺序只讲一遍引号内的正文，标题也只读一次。');
+        if (!narration.some((line) => line.manualFields?.includes('direction')))
+          out.push(
+            '同一人向面前的听众讲述，随情绪转折改变轻重和快慢。按语意区分求证、反问和自问的语调。除指定的停顿外，顺着话意往下讲，换行不必停顿。'
+          );
+      }
     }
     const group = new Map(score?.beats.flatMap((b, n) => b.lineIds.map((id) => [id, n] as const)));
     while (i < end) {
@@ -163,12 +224,36 @@ export function compileScenePrompt(
       const id = line.characterId!;
       const name = roster.get(id)!;
       const ref = byId.get(id);
+      if (separate && isSilentSeparator(line)) {
+        out.push(SILENT_SEPARATOR_CUE + note(actingDirection(detail, line, i === lines.length - 1)));
+        i++;
+        continue;
+      }
       let direction = safe(actingDirection(detail, line, i === lines.length - 1)).replace(/[，。；：:]+$/u, '');
       if (inline && direction.startsWith(name)) direction = direction.slice(name.length);
       else direction = '，' + direction;
       const bodies = [line.body];
       i++;
+      if (join && canJoinNarration(line)) {
+        // 同一话头共用一次发声引用，保留各步演法。问转答、明确停连和手动指导仍独立。
+        const question = /[？?]$/u.test(line.body.trim());
+        while (
+          i < end &&
+          bodies.length < 3 &&
+          canJoinNarration(lines[i]) &&
+          /[？?]$/u.test(lines[i].body.trim()) === question
+        ) {
+          const next = lines[i];
+          if (next.direction !== lines[i - 1].direction)
+            direction +=
+              '；接着' + safe(actingDirection(detail, next, i === lines.length - 1)).replace(/[，。；：:]+$/u, '');
+          bodies.push(next.body);
+          i++;
+        }
+      }
       while (
+        !(join && id === 'narrator') &&
+        !(separate && i < end && isSilentSeparator(lines[i])) &&
         group.has(line.id) &&
         i < end &&
         group.get(lines[i].id) === group.get(line.id) &&
@@ -187,6 +272,58 @@ export function compileScenePrompt(
     if (score?.ending && detail.lines[segment.firstPosition - 1 + i]?.sceneId !== sceneId) out.push(safe(score.ending));
   }
   return out.join('\n');
+}
+
+/** 仅千问新请求启用无声分隔和旁白指导，火山保持原有编译结果。 */
+export function compileScenePrompt(
+  detail: EpisodeStudioDetail,
+  segment: EpisodeStudioDetail['segments'][number],
+  roles: VocalRole[],
+  engine: SpeechEngine
+): string {
+  return renderScenePrompt(detail, segment, roles, engine, engine === 'qwen' ? 'recording' : undefined);
+}
+
+/** 只在核对已完成的录音时兼容旧编译结果。正文、分组、声线或演法变更后仍须返录。 */
+export function matchesQwenSceneRecording(
+  detail: EpisodeStudioDetail,
+  segment: EpisodeStudioDetail['segments'][number],
+  roles: VocalRole[],
+  recordedPrompt: string
+): boolean {
+  return (
+    compileScenePrompt(detail, segment, roles, 'qwen') === recordedPrompt ||
+    renderScenePrompt(detail, segment, roles, 'qwen') === recordedPrompt
+  );
+}
+
+/** 千问场景稿听审对照。仅编译文本，不发起请求或写入制作版本。 */
+export function compileQwenNarrationVariant(
+  detail: EpisodeStudioDetail,
+  segment: EpisodeStudioDetail['segments'][number],
+  roles: VocalRole[],
+  variant: 'separator' | 'continuity' | 'delivery' | 'combined' = 'combined'
+): string {
+  if (detail.work.speechEngine !== 'qwen' || !detail.context?.performance || !roles.length)
+    throw new Error('此对照只适用于已选声的千问场景稿。');
+  const expected = sceneAdapters.qwen.roles(
+    detail.lines.slice(segment.firstPosition - 1, segment.lastPosition).map((line) => line.characterId!),
+    new Map(detail.work.characters.map((character) => [character.id, character]))
+  );
+  if (
+    roles.length !== expected.length ||
+    expected.some(
+      (item, index) =>
+        roles[index].characterId !== item.characterId ||
+        roles[index].voiceId !== item.voiceId ||
+        roles[index].slot !== item.slot ||
+        roles[index].characterName !== item.characterName
+    )
+  )
+    throw new Error('对照稿必须沿用本段角色与音色。');
+  const prompt = renderScenePrompt(detail, segment, roles, 'qwen', variant);
+  sceneAdapters.qwen.validate(prompt, new Set(roles.map((role) => role.slot)).size);
+  return prompt;
 }
 
 /**

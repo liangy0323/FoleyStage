@@ -140,6 +140,7 @@ export interface StudioProduceProgressState {
  * 导演台组合逻辑返回值契约
  */
 export interface UseEpisodeStudioReturn {
+  reviewRequested: Ref<boolean>;
   work: ComputedRef<EpisodeStudioDetail['work']>;
   episode: ComputedRef<EpisodeStudioDetail['episode']>;
   lines: ComputedRef<EpisodeLine[]>;

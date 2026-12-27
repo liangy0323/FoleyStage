@@ -38,7 +38,10 @@ const verifyImageBuffer = (bytes: Uint8Array | null | undefined, label: string):
 /**
  * 注册作品列表、详情读取、创建空作品、编辑资料、永久删除及作品内角色与音色绑定的 IPC 通道。
  */
-export const registerWorksHandlers = (works: WorksAPI): void => {
+export const registerWorksHandlers = (
+  works: WorksAPI,
+  onEpisodeDeleted?: (workId: string, episodeId: string) => void
+): void => {
   const runRead = async <T>(fn: () => Promise<T>, fallback: string): Promise<T> => {
     try {
       return await fn();
@@ -57,6 +60,8 @@ export const registerWorksHandlers = (works: WorksAPI): void => {
 
   handleRendererRequest(IPC_CHANNELS.WORKS_LIST, () => runRead(() => works.list(), '本地有声剧列表读取失败，请重试。'));
 
+  // 仅在开发日志开启时由 IPC 追踪器读取白名单计数，不接收任意日志文本。
+  handleRendererRequest(IPC_CHANNELS.WORKS_IMPORT_METRICS, () => undefined);
   handleRendererRequest(IPC_CHANNELS.WORKS_GET, (_win, id: string) =>
     runRead(() => works.get(id), '作品资料读取失败，请重试。')
   );
@@ -83,6 +88,11 @@ export const registerWorksHandlers = (works: WorksAPI): void => {
 
   handleRendererRequest(IPC_CHANNELS.WORKS_DELETE, (_win, id: string) =>
     runWrite(() => works.delete(id), '删除作品失败，原作品数据未变动，请重试。')
+  );
+  handleRendererRequest(IPC_CHANNELS.WORKS_DELETE_EPISODE, (_win, workId: string, episodeId: string) =>
+    runWrite(() => works.deleteEpisode(workId, episodeId), '删除剧集失败，原剧集已保留，请刷新后重试。').then(() =>
+      onEpisodeDeleted?.(workId, episodeId)
+    )
   );
 
   handleRendererRequest(IPC_CHANNELS.WORKS_SAVE_CHARACTER, (_win, input: SaveCharacterInput) =>

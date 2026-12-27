@@ -3,7 +3,9 @@ import type { Dispatcher } from 'undici';
 import type { ArkSegmentPlan, PlannedVocalSegmentJob, RecordingConnection, SecretCodec } from '@/types';
 import { sendArkRecording } from './ark';
 import { recordingUsage } from './usage';
+import { logDiagnostic, traceReceipt } from '@/infrastructure/logging';
 import { persistRecording } from './recordings';
+import { verifySendingRequest } from './request-mapping';
 
 /** 回执先于下载落库。即使下载或落盘失败，也只允许恢复已有音频。 */
 export async function executeArkRequest(
@@ -16,6 +18,8 @@ export async function executeArkRequest(
   deps: { codec?: SecretCodec; activeControllers: Map<string, AbortController>; arkDispatcher?: Dispatcher }
 ): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
   const { workId, episodeId, segmentId } = compiled;
+  const rejected = verifySendingRequest(db, requestId, { engine: 'ark', body: plan.request }, compiled);
+  if (rejected) return rejected;
   const key = [workId, episodeId, requestId].join(':');
   const ctrl = new AbortController();
   deps.activeControllers.set(key, ctrl);
@@ -24,6 +28,7 @@ export async function executeArkRequest(
   let saved = 0;
   try {
     db.prepare('UPDATE requests SET started_at=? WHERE id=?').run(start, requestId);
+    logDiagnostic('production', 'sending', { meta: { workId, episodeId, requestId, segmentId, engine: 'ark' } });
     const result = await sendArkRecording(
       connection,
       plan,
@@ -92,5 +97,6 @@ export async function executeArkRequest(
       saved ? end - saved : null,
       requestId
     );
+    traceReceipt(db, requestId);
   }
 }

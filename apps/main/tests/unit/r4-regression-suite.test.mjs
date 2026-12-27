@@ -21,7 +21,12 @@ import { it } from 'node:test';
 import { compileVoiceDesignPrompt, detectVoicePromptConflict } from '@foleystage/shared';
 
 const require = createRequire(import.meta.url);
-const { initializeDatabase, getDatabase, closeDatabase, transaction } = require('../../dist/infrastructure/database/index.js');
+const {
+  initializeDatabase,
+  getDatabase,
+  closeDatabase,
+  transaction,
+} = require('../../dist/infrastructure/database/index.js');
 const { createWorksService } = require('../../dist/modules/works/index.js');
 const { createEpisodesService } = require('../../dist/modules/episodes/index.js');
 const { compileNextSegmentPrompt, planBoundaries } = require('../../dist/modules/production/index.js');
@@ -114,9 +119,11 @@ const seedVoice = async (db, root, { workspaceId, name, gender, ageBand, wav }) 
     db.prepare(
       "UPDATE generation_jobs SET state = 'received', provider_request_id = ?, remote_id = ? WHERE id = ?"
     ).run(`req-${jobId}`, `remote-${jobId}`, jobId);
-    db.prepare(
-      `UPDATE generation_jobs SET state = 'ready', result_asset_id = ?, receipt_json = ? WHERE id = ?`
-    ).run(assetId, JSON.stringify({ durationMs: 2000 }), jobId);
+    db.prepare(`UPDATE generation_jobs SET state = 'ready', result_asset_id = ?, receipt_json = ? WHERE id = ?`).run(
+      assetId,
+      JSON.stringify({ durationMs: 2000 }),
+      jobId
+    );
     db.prepare(
       `INSERT INTO voices(id, kind, name, workspace_id, model, remote_id, version, gender, age_band, style, sample_asset_id, created_at, original_prompt, preview_text, job_id)
        VALUES (?, 'designed', ?, ?, ?, ?, '1', ?, ?, '', ?, ?, '稳定测试声线', '这是一段超过十五字的隔离测试试镜台词。', ?)`
@@ -270,13 +277,18 @@ it('R4 回归案例 1：男青年角色被错误配置为女声（冲突前置�
 
 it('R4 回归案例 2：导航电子女声与男主连续对话参考音映射精确按 characterId 隔离（不受听者称呼与同名干扰）', () => {
   const narration = compileNextSegmentPrompt({
-    roleSlots:[{characterId:'narrator',characterName:'旁白',slot:1}],
-    lines:['街上还是老样子。','那扇门却开了。','他停下脚步。'].map((body,i)=>({body,characterId:'narrator',characterName:'旁白',direction:i===2?'在这里稍停':'压低声线'}))
+    roleSlots: [{ characterId: 'narrator', characterName: '旁白', slot: 1 }],
+    lines: ['街上还是老样子。', '那扇门却开了。', '他停下脚步。'].map((body, i) => ({
+      body,
+      characterId: 'narrator',
+      characterName: '旁白',
+      direction: i === 2 ? '在这里稍停' : '压低声线',
+    })),
   });
-  assert.equal(narration.match(/压低声线/g)?.length,1);
-  assert.match(narration,/顺着上句接着讲/);
-  assert.match(narration,/在这里稍停/);
-  assert.equal(narration.match(/@voice1/g)?.length,3);
+  assert.equal(narration.match(/压低声线/g)?.length, 1);
+  assert.match(narration, /顺着上句接着讲/);
+  assert.match(narration, /在这里稍停/);
+  assert.equal(narration.match(/@voice1/g)?.length, 3);
   // 场景 A：旁白(1) -> 导航电子女声(2) -> 宋怀昭(3，指导中提及导航电子女声) -> 旁白(1)
   const prompt = compileNextSegmentPrompt({
     sceneContext: '暴雨郊区公路车内',
@@ -297,7 +309,12 @@ it('R4 回归案例 2：导航电子女声与男主连续对话参考音映射�
         direction: '说给导航电子女声听，接住导航电子女声的话，轻嗤吐槽',
         body: '破车机，回家这条路闭着眼都能开。',
       },
-      { characterId: 'narrator', characterName: '旁白', direction: '轻快收束，重读顺手', body: '他顺手把导航点成静音。' },
+      {
+        characterId: 'narrator',
+        characterName: '旁白',
+        direction: '轻快收束，重读顺手',
+        body: '他顺手把导航点成静音。',
+      },
     ],
   });
   assert.deepEqual(prompt.match(/@voice\d+/g), ['@voice1', '@voice2', '@voice3', '@voice1']);
@@ -377,9 +394,10 @@ it('R4 回归案例 3：单段超过引擎允许的参考音数量（>3 种参�
     db.prepare(
       `INSERT INTO scripts(work_id, episode_id, rev, source_rev, book_rev, mode, context_json, created_at) VALUES (?, ?, 1, 1, 0, 'script', '{"schemaVersion":1}', ?)`
     ).run(work.id, epId, now);
-    db.prepare(
-      `INSERT INTO scenes(work_id, episode_id, script_rev, id, direction) VALUES (?, ?, 1, 's1', '紧迫')`
-    ).run(work.id, epId);
+    db.prepare(`INSERT INTO scenes(work_id, episode_id, script_rev, id, direction) VALUES (?, ?, 1, 's1', '紧迫')`).run(
+      work.id,
+      epId
+    );
     const entries = [
       ['L1', 1, 'narrator', '一。'],
       ['L2', 2, c2, '二。'],
@@ -458,7 +476,13 @@ it('R4 回归案例 4 & 5：十处独立音效全部选 AI 生成（确认前 0 
   await works.bindCharacterVoice({ workId: work.id, characterId: zhouId, voiceId: v3 });
 
   const episodeId = 'ep-ten-cues';
-  seedTenCueEpisode(db, { workId: work.id, episodeId, charIds: ['narrator', linId, zhouId], cueCount: 10, autoGenerate: false });
+  seedTenCueEpisode(db, {
+    workId: work.id,
+    episodeId,
+    charIds: ['narrator', linId, zhouId],
+    cueCount: 10,
+    autoGenerate: false,
+  });
 
   let sfxPosts = 0;
   let vocalPosts = 0;
@@ -472,7 +496,10 @@ it('R4 回归案例 4 & 5：十处独立音效全部选 AI 生成（确认前 0 
             request_id: `req-sfx-${sfxPosts}`,
             output: {
               finish_reason: 'stop',
-              audio: { url: `https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/sfx-${sfxPosts}.wav`, expires_at: Math.floor(Date.now() / 1000) + 3600 },
+              audio: {
+                url: `https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/sfx-${sfxPosts}.wav`,
+                expires_at: Math.floor(Date.now() / 1000) + 3600,
+              },
             },
             usage: { duration: 4 },
           },
@@ -485,7 +512,10 @@ it('R4 回归案例 4 & 5：十处独立音效全部选 AI 生成（确认前 0 
           request_id: `req-vocal-${vocalPosts}`,
           output: {
             finish_reason: 'stop',
-            audio: { url: `https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/vocal-${vocalPosts}.wav`, expires_at: Math.floor(Date.now() / 1000) + 3600 },
+            audio: {
+              url: `https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/vocal-${vocalPosts}.wav`,
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            },
           },
           usage: { duration: 2 },
         },
@@ -513,6 +543,12 @@ it('R4 回归案例 4 & 5：十处独立音效全部选 AI 生成（确认前 0 
   assert.equal(sfxPosts, 0);
   assert.equal(vocalPosts, 0);
 
+  await episodes.reviewSpeakers({
+    workId: work.id,
+    episodeId,
+    baseScriptRev: markedDetail.episode.scriptRev,
+    action: 'confirm',
+  });
   const fullPreview = await episodes.planProductionJob({
     workId: work.id,
     episodeId,
@@ -639,7 +675,11 @@ it('R4 回归案例 6 & 7：已有回执但下载失败仅续传(POST +0)；结�
         status: 200,
         body: {
           request_id: `req-design-${postCount}`,
-          output: { voice_id: `qwen-r4-${postCount}`, target_model: PLUS, preview_audio: { data: wav.toString('base64') } },
+          output: {
+            voice_id: `qwen-r4-${postCount}`,
+            target_model: PLUS,
+            preview_audio: { data: wav.toString('base64') },
+          },
         },
       };
     },
@@ -764,6 +804,7 @@ it('R4 回归案例 8：切换页面（退订监听）后后台制作任务继�
   t.after(() => speech.dispose());
   const episodes = createEpisodesService(db, settings, { codec: plainCodec, speechTransport: transport, speech });
 
+  await episodes.reviewSpeakers({ workId: work.id, episodeId, baseScriptRev: 1, action: 'confirm' });
   const plan = await episodes.planProductionJob({
     workId: work.id,
     episodeId,
@@ -941,6 +982,7 @@ it('R4 回归案例 10：制作期间修改角色绑定导致已确认范围变�
   t.after(() => speech.dispose());
   const episodes = createEpisodesService(db, settings, { codec: plainCodec, speechTransport: transport, speech });
 
+  await episodes.reviewSpeakers({ workId: work.id, episodeId, baseScriptRev: 1, action: 'confirm' });
   const plan = await episodes.planProductionJob({
     workId: work.id,
     episodeId,

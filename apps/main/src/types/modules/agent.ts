@@ -329,7 +329,7 @@ export type WorkerJsonCallResult =
   | { ok: true; text: string; receipt: Receipt; firstResponseMs: number | null; totalMs: number }
   | {
       ok: false;
-      code: 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'PROCESS_EXIT';
+      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'PROCESS_EXIT';
       receipt: Receipt | null;
       firstResponseMs: number | null;
       totalMs: number;

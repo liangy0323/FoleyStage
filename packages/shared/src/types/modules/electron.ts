@@ -27,12 +27,14 @@ export type FileChannel = 'file:pick-open' | 'file:pick-directory' | 'file:pick-
  * 作品列表、创建、编辑、永久删除及作品内角色与音色绑定 IPC 通道。
  */
 export type WorksChannel =
+  | 'works:import-metrics'
   | 'works:list'
   | 'works:get'
   | 'works:create'
   | 'works:update'
   | 'works:configure-engine'
   | 'works:delete'
+  | 'works:delete-episode'
   | 'works:save-character'
   | 'works:bind-character-voice'
   | 'works:delete-character'
@@ -53,6 +55,11 @@ export type WorksChannel =
  */
 export type EpisodesChannel =
   | 'episodes:create-single'
+  | 'studio-tasks:list'
+  | 'studio-tasks:start'
+  | 'studio-tasks:control'
+  | 'studio-tasks:clear'
+  | 'studio-tasks:change'
   | 'episodes:get'
   | 'episodes:director-report'
   | 'episodes:extract-cast'
@@ -61,6 +68,7 @@ export type EpisodesChannel =
   | 'episodes:prepare-progress'
   | 'episodes:update-line'
   | 'episodes:batch-assign'
+  | 'episodes:review-speakers'
   | 'episodes:precheck-generate'
   | 'episodes:director-discuss'
   | 'episodes:director-stop'
@@ -87,6 +95,7 @@ export type EpisodesChannel =
   | 'episodes:resume-production-job'
   | 'episodes:production-job-event'
   | 'episodes:player-open'
+  | 'episodes:player-list-changed'
   | 'episodes:player-action'
   | 'episodes:mix-audio'
   | 'episodes:recover'
@@ -389,6 +398,17 @@ export interface FileAPI {
  * Preload 通过 contextBridge 暴露给渲染进程的完整桥接接口
  */
 export interface IpcBridge {
+  /** 仅开发版发送导入耗时和计数，不接收文件名或正文。 */
+  reportImport?: (stats: {
+    operationId: string;
+    bytes: number;
+    mode: 'book' | 'single';
+    readMs: number;
+    decodeMs: number;
+    parseMs: number;
+    chapterCount: number;
+    ok: boolean;
+  }) => Promise<void>;
   onTaskStatus: (listener: (id: string, message: string) => void) => () => void;
   /**
    * 受限的模型任务与进度订阅。
@@ -401,6 +421,7 @@ export interface IpcBridge {
   /** 单集创建、五步准备与导演台剧本核对。 */
   openPlayer: (workId: string, episodeId: string) => Promise<void>;
   episodes: import('./episodes').EpisodesAPI;
+  studioTasks: import('./studio-tasks').StudioTasksAPI;
   speech: import('./speech').SpeechAPI;
   /**
    * 本机模型、语音和应用偏好。
@@ -436,6 +457,7 @@ export interface PlayerTrack {
 }
 
 export interface PlayerBridge {
+  onListChanged: (handler: (list: Pick<PlayerTrack, 'episodeIndex' | 'episode' | 'episodes'>) => void) => () => void;
   load: (episodeIndex?: number) => Promise<PlayerTrack>;
   minimize: () => void;
   close: () => void;

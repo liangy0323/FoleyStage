@@ -8,6 +8,7 @@ import type {
   EpisodeProduceProgress,
   IpcBridge,
   ProductionJobEvent,
+  StudioTaskSnapshot,
   WindowCloseGuardReason,
   WindowState,
 } from '@foleystage/shared';
@@ -33,6 +34,20 @@ const syncCloseSubscription = (): void => {
  * 仅桥接约定好的操作，订阅回调不向页面传递原始事件或发送方。
  */
 const bridge: IpcBridge = {
+  reportImport: process.argv.includes('--foley-production-log')
+    ? (stats) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_IMPORT_METRICS, stats)
+    : undefined,
+  studioTasks: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.STUDIO_TASKS_LIST),
+    start: (task) => ipcRenderer.invoke(IPC_CHANNELS.STUDIO_TASKS_START, task),
+    control: (input) => ipcRenderer.invoke(IPC_CHANNELS.STUDIO_TASKS_CONTROL, input),
+    clearCompleted: () => ipcRenderer.invoke(IPC_CHANNELS.STUDIO_TASKS_CLEAR),
+    onChange(listener) {
+      const handler = (_event: Electron.IpcRendererEvent, task: StudioTaskSnapshot) => listener(task);
+      ipcRenderer.on(IPC_CHANNELS.STUDIO_TASKS_CHANGE, handler);
+      return () => ipcRenderer.off(IPC_CHANNELS.STUDIO_TASKS_CHANGE, handler);
+    },
+  },
   onTaskStatus(listener) {
     const handler = (_event: Electron.IpcRendererEvent, id: string, message: string) => listener(id, message);
     ipcRenderer.on(IPC_CHANNELS.TASK_STATUS, handler);
@@ -55,6 +70,7 @@ const bridge: IpcBridge = {
     create: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_CREATE, input),
     update: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_UPDATE, input),
     delete: (id) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_DELETE, id),
+    deleteEpisode: (workId, episodeId) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_DELETE_EPISODE, workId, episodeId),
     saveCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_SAVE_CHARACTER, input),
     bindCharacterVoice: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_BIND_CHARACTER_VOICE, input),
     deleteCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKS_DELETE_CHARACTER, input),
@@ -86,6 +102,7 @@ const bridge: IpcBridge = {
     },
     updateLine: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_UPDATE_LINE, input),
     batchAssignSpeaker: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_BATCH_ASSIGN, input),
+    reviewSpeakers: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_REVIEW_SPEAKERS, input),
     precheckGenerate: (workId, episodeId) =>
       ipcRenderer.invoke(IPC_CHANNELS.EPISODES_PRECHECK_GENERATE, workId, episodeId),
     directorDiscuss: (input) => ipcRenderer.invoke(IPC_CHANNELS.EPISODES_DIRECTOR_DISCUSS, input),
@@ -233,6 +250,11 @@ const bridge: IpcBridge = {
 
 if (process.argv.includes('--foley-player')) {
   contextBridge.exposeInMainWorld('foleyPlayer', {
+    onListChanged: (handler) => {
+      const listener = (_: unknown, list: Parameters<typeof handler>[0]) => handler(list);
+      ipcRenderer.on(IPC_CHANNELS.PLAYER_LIST_CHANGED, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.PLAYER_LIST_CHANGED, listener);
+    },
     load: (episodeIndex?: number) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_ACTION, 'load', episodeIndex),
     minimize: () => void ipcRenderer.invoke(IPC_CHANNELS.PLAYER_ACTION, 'minimize'),
     close: () => void ipcRenderer.invoke(IPC_CHANNELS.PLAYER_ACTION, 'close'),

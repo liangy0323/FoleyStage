@@ -19,6 +19,7 @@ import {
 import { bindWorkCharacterVoice, deleteWorkCharacter, saveWorkCharacter } from '@/modules/characters';
 import type { ReclaimableManagedFile, WorksServiceOptions } from '@/types';
 import { configureWorkEngine } from './engine';
+import { assertNoUnsettledReceipts, deleteEpisode } from './delete-episode';
 import { getWorkDetail, listWorks } from './repository';
 import {
   checkRoot,
@@ -301,12 +302,14 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
       return requireWorkDetail(input.id);
     },
 
+    deleteEpisode: (workId, episodeId) => deleteEpisode(db, workId, episodeId),
+
     async delete(rawId: string): Promise<void> {
       const parsed = workIdSchema.safeParse(rawId);
       if (!parsed.success) throw formatZodError(parsed.error, '作品标识无效。');
       const id = parsed.data;
 
-      options?.cancelWorkRuns?.(id);
+      assertNoUnsettledReceipts(db, id);
 
       const root = rootOf(db);
       const reclaimFiles = transaction(db, () => {
@@ -343,8 +346,10 @@ export const createWorksService = (db: DatabaseSync, options?: WorksServiceOptio
         return collectUnreferencedAssetsInTx(db, root, candidateAssetIds);
       });
 
-      await unlinkReclaimableFiles(reclaimFiles);
+      // 事务回滚时保留原任务。提交后在第一次异步让出前，清理队列并停止该作品的在途操作。
+      options?.cancelWorkRuns?.(id);
       storyService.stopByWork(id);
+      await unlinkReclaimableFiles(reclaimFiles);
       await removeWorkBookMdCopy(root, id);
     },
 

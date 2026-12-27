@@ -9,10 +9,15 @@
 import GlobalAudioPlayer from '@/components/business/global-audio-player/index.vue';
 import { installRecordingRoute } from '@/router/recording-route';
 import { getEpisodesService } from '@/services';
+import { useStudioTasksStore } from '@/stores/modules/studio-tasks';
 
 const router = useRouter();
+const tasks = useStudioTasksStore();
 onScopeDispose(
-  installRecordingRoute(router, (workId, episodeId) => getEpisodesService().getActiveProductionJob(workId, episodeId))
+  installRecordingRoute(router, async (workId, episodeId) => {
+    await tasks.connect();
+    return tasks.activeFor(workId, episodeId) ?? getEpisodesService().getActiveProductionJob(workId, episodeId);
+  })
 );
 
 onErrorCaptured((error) => {

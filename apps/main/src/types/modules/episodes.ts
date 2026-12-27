@@ -1,5 +1,6 @@
 import type {
   BatchAssignSpeakerInput,
+  ReviewSpeakersInput,
   CancelProduceQuoteInput,
   CancelProductionJobInput,
   CancelTrialQuoteInput,
@@ -502,6 +503,11 @@ export interface ArkAudioRequest {
   audio_config: { sample_rate: 48000 };
 }
 
+/** 最终发包前检查的两家实际录制请求。 */
+export type VocalSendingRequest =
+  | { engine: 'ark'; body: ArkAudioRequest }
+  | { engine: 'qwen'; body: { model: string; input: Record<string, unknown> } };
+
 /** 服务明确拒绝才允许将发送判为失败。已取得地址后仅恢复下载。 */
 export interface ArkReceipt {
   providerRequestId: string | null;
@@ -596,6 +602,7 @@ export interface EpisodesMainService {
   ) => Promise<PrepareEpisodeResult>;
   updateLine: (rawInput: UpdateEpisodeLineInput) => Promise<EpisodeStudioDetail>;
   batchAssignSpeaker: (rawInput: BatchAssignSpeakerInput) => Promise<EpisodeStudioDetail>;
+  reviewSpeakers: (rawInput: ReviewSpeakersInput) => Promise<EpisodeStudioDetail>;
   precheckGenerate: (workId: string, episodeId: string) => Promise<PrecheckGenerateResult>;
   directorDiscuss: (
     rawInput: DirectorDiscussInput,

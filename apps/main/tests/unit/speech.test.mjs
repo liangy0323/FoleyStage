@@ -152,6 +152,7 @@ test('P3a 火山目录分页签名查询，按官方 ID 匹配，失败不覆盖
   const synced=await query();
   assert.equal(synced.ark.sampleCount,2);
   assert.equal(synced.ark.catalogCount,30);
+  assert.equal(synced.ark.avatarCount,1);
   const {presets}=await createLibrary(db).voices();
   assert.equal(presets.find(p=>p.id===a.id).avatarUrl,new URL(avatar).href);
   assert.equal(presets.filter(p=>p.avatarUrl).length,1);
@@ -173,6 +174,7 @@ test('P3a 火山目录分页签名查询，按官方 ID 匹配，失败不覆盖
   await assert.rejects(readArkSample(next.db,root,a.id,agent),/下载失败/);
   const changed=await next.settings.apply({type:'saveArk',draft:{...draft,accessKeys:{...accessKeys,secretAccessKey:'new-test-secret'}}});
   assert.equal(changed.ark.sampleCount,0);
+  assert.equal(changed.ark.avatarCount,0);
   assert.equal((await createLibrary(next.db).voices()).presets.filter(p=>p.avatarUrl).length,0);
   assert.equal((await next.settings.preflightSpeech('ark')).ok,false);
   const removed=await next.settings.apply({type:'removeArk'});

@@ -437,7 +437,9 @@ CREATE TRIGGER plan_disjoint BEFORE INSERT ON reading_plan WHEN EXISTS (
     AND NEW.start_offset<p.end_offset AND p.start_offset<NEW.end_offset
 ) BEGIN SELECT RAISE(ABORT,'原稿范围重叠'); END;
 CREATE TRIGGER plan_fixed BEFORE UPDATE ON reading_plan
-WHEN OLD.episode_id IS NOT NULL OR OLD.work_id<>NEW.work_id OR OLD.manuscript_id<>NEW.manuscript_id
+WHEN (OLD.episode_id IS NOT NULL AND (NEW.episode_id IS NOT NULL OR OLD.title<>NEW.title OR OLD.excluded<>NEW.excluded
+  OR EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)))
+  OR OLD.work_id<>NEW.work_id OR OLD.manuscript_id<>NEW.manuscript_id
   OR OLD.start_offset<>NEW.start_offset OR OLD.end_offset<>NEW.end_offset
 BEGIN SELECT RAISE(ABORT,'已使用区间不可移动，调整未使用边界请在事务内重新插入'); END;
 CREATE TRIGGER plan_used BEFORE DELETE ON reading_plan WHEN OLD.episode_id IS NOT NULL
@@ -473,7 +475,7 @@ CREATE TABLE episode_drafts (
 CREATE TRIGGER sources_fixed BEFORE UPDATE ON sources
 BEGIN SELECT RAISE(ABORT,'sources 只能追加新版本'); END;
 CREATE TRIGGER sources_kept BEFORE DELETE ON sources
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'sources 不可单独删除'); END;
 
 -- 仅存已确认的版本。修订沿用原文引用，不复制上游角色或选声。
@@ -489,6 +491,18 @@ CREATE TABLE scripts (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (work_id,episode_id,rev),
   FOREIGN KEY (work_id,episode_id,source_rev) REFERENCES sources(work_id,episode_id,rev) ON DELETE CASCADE
+) STRICT;
+
+-- 校对只对本版逐句生效，不为确认动作创建新剧本或使已有录音失效。
+CREATE TABLE IF NOT EXISTS episode_speaker_reviews (
+  work_id TEXT NOT NULL,
+  episode_id TEXT NOT NULL,
+  script_rev INTEGER NOT NULL,
+  confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+  flagged_count INTEGER NOT NULL CHECK(flagged_count>=0),
+  lines_json TEXT NOT NULL CHECK(json_valid(lines_json) AND json_type(lines_json)='array'),
+  PRIMARY KEY(work_id,episode_id,script_rev),
+  FOREIGN KEY(work_id,episode_id,script_rev) REFERENCES scripts(work_id,episode_id,rev) ON DELETE CASCADE
 ) STRICT;
 
 -- 行 ID 在同集重排、文字微调时稳定，序号只负责展示。未确认的说话人留空。
@@ -648,7 +662,7 @@ WHEN NEW.published_at IS NOT NULL OR NOT (
 BEGIN SELECT RAISE(ABORT,'先组装剧本并核对故事档案版本'); END;
 CREATE TRIGGER script_identity BEFORE UPDATE OF work_id,episode_id,rev,source_rev,book_rev,mode,context_json,created_at ON scripts
 BEGIN SELECT RAISE(ABORT,'剧本修订须新建版本'); END;
-CREATE TRIGGER script_kept BEFORE DELETE ON scripts WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+CREATE TRIGGER script_kept BEFORE DELETE ON scripts WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'保留剧本版本'); END;
 CREATE TRIGGER script_publish BEFORE UPDATE OF published_at ON scripts BEGIN
   SELECT RAISE(ABORT,'剧本已发布或时间无效') WHERE OLD.published_at IS NOT NULL OR NEW.published_at IS NULL;
@@ -691,7 +705,7 @@ BEGIN SELECT RAISE(ABORT,'已发布的剧本不可追加'); END;
 CREATE TRIGGER scenes_fixed BEFORE UPDATE ON scenes
 BEGIN SELECT RAISE(ABORT,'scenes 只能追加新版本'); END;
 CREATE TRIGGER scenes_kept BEFORE DELETE ON scenes
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'scenes 不可单独删除'); END;
 CREATE TRIGGER lines_open BEFORE INSERT ON lines
 WHEN EXISTS(SELECT 1 FROM scripts WHERE (work_id,episode_id,rev)=(NEW.work_id,NEW.episode_id,NEW.script_rev) AND published_at IS NOT NULL)
@@ -699,7 +713,7 @@ BEGIN SELECT RAISE(ABORT,'已发布的剧本不可追加'); END;
 CREATE TRIGGER lines_fixed BEFORE UPDATE ON lines
 BEGIN SELECT RAISE(ABORT,'lines 只能追加新版本'); END;
 CREATE TRIGGER lines_kept BEFORE DELETE ON lines
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'lines 不可单独删除'); END;
 CREATE TRIGGER line_sources_open BEFORE INSERT ON line_sources
 WHEN EXISTS(SELECT 1 FROM scripts WHERE (work_id,episode_id,rev)=(NEW.work_id,NEW.episode_id,NEW.script_rev) AND published_at IS NOT NULL)
@@ -707,7 +721,7 @@ BEGIN SELECT RAISE(ABORT,'已发布的剧本不可追加'); END;
 CREATE TRIGGER line_sources_fixed BEFORE UPDATE ON line_sources
 BEGIN SELECT RAISE(ABORT,'line_sources 只能追加新版本'); END;
 CREATE TRIGGER line_sources_kept BEFORE DELETE ON line_sources
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'line_sources 不可单独删除'); END;
 CREATE TRIGGER line_listeners_open BEFORE INSERT ON line_listeners
 WHEN EXISTS(SELECT 1 FROM scripts WHERE (work_id,episode_id,rev)=(NEW.work_id,NEW.episode_id,NEW.script_rev) AND published_at IS NOT NULL)
@@ -715,7 +729,7 @@ BEGIN SELECT RAISE(ABORT,'已发布的剧本不可追加'); END;
 CREATE TRIGGER line_listeners_fixed BEFORE UPDATE ON line_listeners
 BEGIN SELECT RAISE(ABORT,'line_listeners 只能追加新版本'); END;
 CREATE TRIGGER line_listeners_kept BEFORE DELETE ON line_listeners
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'line_listeners 不可单独删除'); END;
 CREATE TRIGGER line_triggers_open BEFORE INSERT ON line_triggers
 WHEN EXISTS(SELECT 1 FROM scripts WHERE (work_id,episode_id,rev)=(NEW.work_id,NEW.episode_id,NEW.script_rev) AND published_at IS NOT NULL)
@@ -723,7 +737,7 @@ BEGIN SELECT RAISE(ABORT,'已发布的剧本不可追加'); END;
 CREATE TRIGGER line_triggers_fixed BEFORE UPDATE ON line_triggers
 BEGIN SELECT RAISE(ABORT,'line_triggers 只能追加新版本'); END;
 CREATE TRIGGER line_triggers_kept BEFORE DELETE ON line_triggers
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'line_triggers 不可单独删除'); END;
 CREATE TRIGGER segments_open BEFORE INSERT ON segments
 WHEN EXISTS(SELECT 1 FROM scripts WHERE (work_id,episode_id,rev)=(NEW.work_id,NEW.episode_id,NEW.script_rev) AND published_at IS NOT NULL)
@@ -731,7 +745,7 @@ BEGIN SELECT RAISE(ABORT,'已发布的剧本不可追加'); END;
 CREATE TRIGGER segments_fixed BEFORE UPDATE ON segments
 BEGIN SELECT RAISE(ABORT,'segments 只能追加新版本'); END;
 CREATE TRIGGER segments_kept BEFORE DELETE ON segments
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'segments 不可单独删除'); END;
 CREATE TRIGGER sound_cues_open BEFORE INSERT ON sound_cues
 WHEN EXISTS(SELECT 1 FROM scripts WHERE (work_id,episode_id,rev)=(NEW.work_id,NEW.episode_id,NEW.script_rev) AND published_at IS NOT NULL)
@@ -739,7 +753,7 @@ BEGIN SELECT RAISE(ABORT,'已发布的剧本不可追加'); END;
 CREATE TRIGGER sound_cues_fixed BEFORE UPDATE ON sound_cues
 BEGIN SELECT RAISE(ABORT,'sound_cues 只能追加新版本'); END;
 CREATE TRIGGER sound_cues_kept BEFORE DELETE ON sound_cues
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'sound_cues 不可单独删除'); END;
 
 -- 一份确认覆盖明确列出的新请求。复用录音不产生请求。报价签名覆盖有序清单和披露内容。
@@ -868,9 +882,9 @@ END;
 CREATE TRIGGER freeze_request_line BEFORE UPDATE ON request_lines BEGIN
   SELECT RAISE(ABORT,'请求明细不可替换');
 END;
--- 单独删除不能绕过已授权清单保护。整剧删除时 works 父记录已不存在。
+-- 仅随所属剧集级联清理。剧集存在时仍禁止单独删除已批准的报价、请求和录音。
 CREATE TRIGGER keep_approved_quote BEFORE DELETE ON quotes
-WHEN OLD.approved_at IS NOT NULL AND EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN OLD.approved_at IS NOT NULL AND EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'确认后不可单独删除报价'); END;
 CREATE TRIGGER keep_approved_request BEFORE DELETE ON requests
 WHEN EXISTS(SELECT 1 FROM quotes WHERE id=OLD.quote_id AND approved_at IS NOT NULL)
@@ -1098,12 +1112,12 @@ END;
 CREATE TRIGGER mixes_fixed BEFORE UPDATE ON mixes
 BEGIN SELECT RAISE(ABORT,'mixes 只能追加新版本'); END;
 CREATE TRIGGER mixes_kept BEFORE DELETE ON mixes
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'mixes 不可单独删除'); END;
 CREATE TRIGGER mix_items_fixed BEFORE UPDATE ON mix_items
 BEGIN SELECT RAISE(ABORT,'mix_items 只能追加新版本'); END;
 CREATE TRIGGER mix_items_kept BEFORE DELETE ON mix_items
-WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+WHEN EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'mix_items 不可单独删除'); END;
 
 -- 分轨包关联本版受管母带，外部交付文件清单单独登记。
@@ -1121,7 +1135,7 @@ CREATE TABLE exports (
   created_at INTEGER NOT NULL,
   CHECK((with_lrc=1)=(subtitle_path IS NOT NULL)),
   CHECK(json_type(output_manifest_json,'$.files') IS 'array' AND json_array_length(output_manifest_json,'$.files')>0),
-  FOREIGN KEY(work_id,episode_id,mix_rev) REFERENCES mixes(work_id,episode_id,rev)
+  FOREIGN KEY(work_id,episode_id,mix_rev) REFERENCES mixes(work_id,episode_id,rev) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TRIGGER export_files BEFORE INSERT ON exports WHEN EXISTS (
@@ -1140,6 +1154,7 @@ CREATE TRIGGER exports_fixed BEFORE UPDATE ON exports
 BEGIN SELECT RAISE(ABORT,'exports 只能追加新版本'); END;
 CREATE TRIGGER exports_kept BEFORE DELETE ON exports
 WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
+  AND EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.episode_id)
 BEGIN SELECT RAISE(ABORT,'exports 不可单独删除'); END;
 
 CREATE TABLE story_notes (
@@ -1172,7 +1187,7 @@ CREATE TABLE conversation (
   body TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   PRIMARY KEY(work_id,id),
-  FOREIGN KEY(work_id,episode_id) REFERENCES episodes(work_id,id)
+  FOREIGN KEY(work_id,episode_id) REFERENCES episodes(work_id,id) ON DELETE CASCADE
 ) STRICT;
 CREATE INDEX conversation_lookup ON conversation(work_id,episode_id,scope,created_at);
 CREATE INDEX recent_works ON works(updated_at DESC,id);
@@ -1182,8 +1197,24 @@ CREATE INDEX recent_episodes ON episodes(work_id,last_edited_at DESC,number DESC
 CREATE TRIGGER note_version BEFORE INSERT ON story_notes
 WHEN NEW.book_rev<>(SELECT book_rev FROM works WHERE id=NEW.work_id)
 BEGIN SELECT RAISE(ABORT,'条目应属于当前故事档案'); END;
-CREATE TRIGGER story_notes_fixed BEFORE UPDATE ON story_notes
+CREATE TRIGGER story_notes_fixed BEFORE UPDATE OF work_id,id,kind,body,book_rev,manuscript_id,start_offset,end_offset,source_url,updated_at ON story_notes
 BEGIN SELECT RAISE(ABORT,'story_notes 只能追加新版本'); END;
+CREATE TRIGGER story_note_links_fixed BEFORE UPDATE OF evidence_episode,resolved_episode ON story_notes
+WHEN (NEW.evidence_episode IS NOT OLD.evidence_episode AND (NEW.evidence_episode IS NOT NULL
+  OR EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.evidence_episode)))
+  OR (NEW.resolved_episode IS NOT OLD.resolved_episode AND (NEW.resolved_episode IS NOT NULL
+  OR EXISTS(SELECT 1 FROM episodes WHERE work_id=OLD.work_id AND id=OLD.resolved_episode)))
+BEGIN SELECT RAISE(ABORT,'仅可解除已删除剧集的关联'); END;
+-- 只在原剧集已删除后解除目录和故事资料的引用。保留整本原稿、原坐标和其他集的资料。
+CREATE TRIGGER episode_unlink AFTER DELETE ON episodes BEGIN
+  UPDATE reading_plan SET episode_id=NULL WHERE work_id=OLD.work_id AND episode_id=OLD.id;
+  UPDATE story_notes SET evidence_episode=NULL WHERE work_id=OLD.work_id AND evidence_episode=OLD.id;
+  UPDATE story_notes SET resolved_episode=NULL WHERE work_id=OLD.work_id AND resolved_episode=OLD.id;
+END;
+CREATE TRIGGER episode_pending_receipt BEFORE DELETE ON episodes
+WHEN EXISTS (SELECT 1 FROM request_scope WHERE work_id=OLD.work_id AND episode_id=OLD.id
+  AND state IN ('sending','received','unknown'))
+BEGIN SELECT RAISE(ABORT,'删除前请先处理在途录音与待核账回执'); END;
 CREATE TRIGGER story_notes_kept BEFORE DELETE ON story_notes
 WHEN EXISTS(SELECT 1 FROM works WHERE id=OLD.work_id)
 BEGIN SELECT RAISE(ABORT,'story_notes 不可单独删除'); END;

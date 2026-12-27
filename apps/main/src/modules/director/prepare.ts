@@ -22,6 +22,7 @@ import {
 } from '@/agent/context';
 import { extractJsonObject, prepareChunkOutputSchema } from '@/agent/prompts';
 import { transaction } from '@/infrastructure/database';
+import { logDiagnostic } from '@/infrastructure/logging';
 import { syncWorkBookMdCopy } from '@/modules/books/archive';
 import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
@@ -47,6 +48,7 @@ import {
 import {
   createPerformancePlan,
   describePlanError,
+  planErrorDiagnostic,
   performanceChunks,
   performanceTail,
   performancePreview,
@@ -199,7 +201,12 @@ export const runPrepareEpisode = async (
   const episodeBody = String(sourceRow.body).slice(sourceStart, sourceEnd);
   const mode = String(epRow.mode ?? workRow.default_mode) as WorkDefaultMode;
   let reviewed: string[] | undefined;
+  const cleanStart = Date.now();
   let cleanBody = cleanManuscript(episodeBody).text;
+  logDiagnostic('director', 'manuscript-cleaned', {
+    durationMs: Date.now() - cleanStart,
+    meta: { workId, episodeId, operationId, mode, sourceChars: episodeBody.length, chars: cleanBody.length },
+  });
   // 已明确指定旧协议的历史请求和旧检查点仍按原协议回放。
   let performance = parsed.data.compactPlan === undefined;
   const policy = workRow.speech_engine === 'ark' ? RECORDING_POLICIES.ark : RECORDING_POLICIES.qwen;
@@ -220,7 +227,20 @@ export const runPrepareEpisode = async (
           startOffset: c.startOffset + sourceStart,
           endOffset: c.endOffset + sourceStart,
         }));
+  const splitStart = Date.now();
   let chunks = makeChunks();
+  logDiagnostic('director', 'manuscript-split', {
+    durationMs: Date.now() - splitStart,
+    meta: {
+      workId,
+      episodeId,
+      operationId,
+      totalChunks: chunks.length,
+      model: config.model,
+      provider: config.provider,
+      engine: workRow.speech_engine,
+    },
+  });
   let totalChunks = chunks.length;
 
   // 旧稿只在非署名模式使用 compact，断点恢复沿用首次选择。
@@ -464,6 +484,21 @@ export const runPrepareEpisode = async (
     } catch {
       /* 作品可能已级联删除 */
     }
+    const usage = readRunUsage(db, operationId);
+    logDiagnostic('director', 'plan-settled', {
+      durationMs: Date.now() - cleanStart,
+      meta: {
+        workId,
+        episodeId,
+        operationId,
+        attempt,
+        state: finalState,
+        errorCode: reasonCode,
+        completedChunks: checkpointChunks.size,
+        totalChunks,
+        ...usage,
+      },
+    });
     const message = customMessage || reasonMessage(reasonCode);
     emit('plan', 0, finalState === 'stale' ? 'failed' : finalState, message);
     return {
@@ -473,7 +508,7 @@ export const runPrepareEpisode = async (
       attempt,
       completedChunks: checkpointChunks.size,
       totalChunks,
-      usage: readRunUsage(db, operationId),
+      usage,
     };
   };
 
@@ -538,12 +573,14 @@ export const runPrepareEpisode = async (
       removed: reviewed,
       chunks: Object.fromEntries(checkpointChunks.entries()),
     });
-    const saveDraft = (now: number): void => {
+    const saveDraft = (now: number, next?: ChunkCheckpointData): void => {
+      const draft = makeDraft();
+      if (next) draft.chunks[next.chunkKey] = next;
       db.prepare(
         `INSERT INTO episode_drafts(work_id, episode_id, base_rev, body, pending_json, updated_at)
          VALUES (?, ?, NULL, ?, ?, ?)
          ON CONFLICT(work_id, episode_id) DO UPDATE SET pending_json = excluded.pending_json, updated_at = excluded.updated_at`
-      ).run(workId, episodeId, episodeBody, JSON.stringify(makeDraft()), now);
+      ).run(workId, episodeId, episodeBody, JSON.stringify(draft), now);
     };
     if ((stepNo && !checkpointChunks.size) || tailReplanned) saveDraft(Date.now());
 
@@ -617,17 +654,18 @@ export const runPrepareEpisode = async (
         mode,
         performance: scenePlan
           ? {
-              lines: scenePlan.lines,
-              ...(scenePlan.stageNotes.length ? { stageNotes: scenePlan.stageNotes } : {}),
               maxVoices: policy.maxRefs,
               previous: prevChunk ? performanceTail(prevChunk.parsed, chunk.index === 1) : undefined,
+              ...(scenePlan.stageNotes.length ? { stageNotes: scenePlan.stageNotes } : {}),
+              lines: scenePlan.lines,
               ...(correcting
                 ? {
                     correction: {
                       issue: correcting.hint,
                       expectedLineCount: scenePlan.rows.length,
                       required:
-                        '仅重新规划本段。返回顶层 voices 和非空 scenes 数组，每场包含 opening、beats、ending。原句从 1 到 expectedLineCount 逐一覆盖，不重排、漏读或重读。',
+                        '仅重新规划本段。返回顶层 voices 和非空 scenes 数组，每场包含 opening、beats、ending。第一场第一组必须从原句 1 开始，逐句排至 expectedLineCount，包括开头的叙述和过渡。展开所有组的原句编号必须与 requiredLineIds 完全一致。' +
+                        '逐组核对 beats，组序号不一定等于原句编号。格式示例 [[1,"甲","试探地压低尾音"],[2,"乙","停半拍后轻声反问",{"replyTo":1}]]。不要省去重复的声源名，不要插入空组，末组后闭合数组和场次对象。',
                     },
                   }
                 : {}),
@@ -688,6 +726,27 @@ export const runPrepareEpisode = async (
       let firstLineMs: number | null = null;
       let firstTextMs: number | null = null;
       const chunkNumber = cursor + 1;
+      const planTrace = (event: string, meta: Record<string, unknown> = {}): void => {
+        logDiagnostic('director', event, {
+          durationMs: Date.now() - stepStart,
+          meta: {
+            workId,
+            episodeId,
+            operationId,
+            attempt,
+            step: currentStepNo,
+            segmentIndex: chunkNumber,
+            totalChunks,
+            completedChunks: checkpointChunks.size,
+            expectedLines: scenePlan?.rows.length ?? null,
+            correction: !!correcting,
+            firstResponseMs,
+            firstTextMs,
+            ...meta,
+          },
+        });
+      };
+      planTrace('plan-started', { promptVersion: builtContext.promptVersion, effort: planConfig.effort ?? 'default' });
       const waiting = cursor === lastRefined ? '已按预算缩短当前段' : `已拆为 ${totalChunks} 段`;
       emit('plan', 0, 'running', `${waiting}，等待第 ${chunkNumber} 段响应`);
       let lastUpdate = 0;
@@ -724,7 +783,13 @@ export const runPrepareEpisode = async (
       );
 
       const stepEnd = Date.now();
+      const responseMeta = {
+        responseChars: outcome.ok ? outcome.text.length : null,
+        outputCount: outcome.receipt?.output ?? null,
+        firstResponseMs: firstResponseMs ?? outcome.firstResponseMs,
+      };
       if (!outcome.ok) {
+        planTrace('plan-request-failed', { ...responseMeta, errorCode: outcome.code });
         const validation =
           outcome.code === 'INVALID_OUTPUT' && scenePlan
             ? '第' + chunkNumber + '段未收到完整的模型回复，已保留原稿，请重试。'
@@ -756,9 +821,17 @@ export const runPrepareEpisode = async (
           }
           return pauseOrFail('paused', 'BUDGET');
         }
-        const recoverable = ['STOP', 'TIMEOUT', 'NETWORK', 'LIMIT', 'PROCESS_EXIT', 'INVALID_OUTPUT'].includes(
-          outcome.code
-        );
+        // 连接设置可在暂停后修正，主动续做时重新读取配置并校验原稿断点。
+        const recoverable = [
+          'STOP',
+          'TIMEOUT',
+          'NETWORK',
+          'LIMIT',
+          'PROCESS_EXIT',
+          'INVALID_OUTPUT',
+          'CONFIG',
+          'AUTH',
+        ].includes(outcome.code);
         return pauseOrFail(recoverable ? 'paused' : 'failed', outcome.code, validation ?? undefined);
       }
 
@@ -767,8 +840,12 @@ export const runPrepareEpisode = async (
       let complete = true;
       let ignoredReplies = 0;
       let normalizedLayout = false;
+      let jsonRepaired = false;
+      let json: unknown;
       try {
-        const json = extractJsonObject(outcome.text, !!scenePlan);
+        json = extractJsonObject(outcome.text, !!scenePlan, () => {
+          jsonRepaired = true;
+        });
         if (scenePlan) {
           ({ parsed: parsedChunk, anchors, complete, ignoredReplies, normalizedLayout } = scenePlan.parse(json));
         } else if (compactPlan) {
@@ -778,6 +855,14 @@ export const runPrepareEpisode = async (
           anchors = anchorChunkLinesToManuscript(chunk, parsedChunk.lines);
         }
       } catch (error) {
+        planTrace('plan-validation-failed', {
+          ...responseMeta,
+          ...planErrorDiagnostic(error, json),
+          errorCode: 'INVALID_OUTPUT',
+          jsonRepaired,
+          validationBefore: 'failed',
+          validationAfter: 'failed',
+        });
         const message = scenePlan
           ? '第' + chunkNumber + '段，' + describePlanError(error) + '。已保留原稿，请重试。'
           : reasonMessage('INVALID_OUTPUT');
@@ -801,18 +886,32 @@ export const runPrepareEpisode = async (
         return pauseOrFail('paused', 'INVALID_OUTPUT', message);
       }
 
+      const validationMeta = {
+        ...responseMeta,
+        lineCount: parsedChunk.lines.length,
+        jsonRepaired,
+        layoutRepaired: normalizedLayout,
+        validationBefore: jsonRepaired || normalizedLayout ? 'failed' : 'passed',
+      };
+      normalizedLayout ||= jsonRepaired;
       emit('plan', 0, 'running', `正在核对第 ${chunkNumber} 段的台词与演播指导`, preview(''));
       const quality = complete
         ? verifyChunkQualityAndCoverage(chunk, mode, parsedChunk, anchors)
         : ({
             ok: false,
             reasonCode: 'INCOMPLETE_COVERAGE',
-            message: '本集准备未完整覆盖原稿，已暂停发布，请核对后重试。',
+            message: `第${chunkNumber}段从原句${parsedChunk.lines.length + 1}起未完整覆盖原稿，已保留进度，请继续准备。`,
           } as const);
       if (!quality.ok) {
+        planTrace('plan-quality-failed', {
+          ...validationMeta,
+          errorCode: quality.reasonCode,
+          validationAfter: 'failed',
+          lineIndex: complete ? null : parsedChunk.lines.length + 1,
+        });
         db.prepare(
           `UPDATE ai_steps
-           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?, error_code = ?
+           SET state = 'failed', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?),'$.validation',?), first_response_ms=?, error_code = ?
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
         ).run(
           stepEnd,
@@ -821,6 +920,7 @@ export const runPrepareEpisode = async (
           outcome.receipt.output,
           outcome.receipt.total,
           stepUsageJson(outcome.receipt, firstLineMs, firstTextMs),
+          quality.message,
           firstResponseMs ?? outcome.firstResponseMs,
           quality.reasonCode,
           operationId,
@@ -836,51 +936,55 @@ export const runPrepareEpisode = async (
         parsed: parsedChunk,
         anchors,
       };
-      checkpointChunks.set(chunk.key, chunkEntry);
-
       const checkpointStepNo = ++stepNo;
-      transaction(db, () => {
-        db.prepare(
-          `UPDATE ai_steps
+      try {
+        transaction(db, () => {
+          db.prepare(
+            `UPDATE ai_steps
            SET state = 'succeeded', finished_at = max(started_at, ?), request_id = ?, input_tokens = ?, output_tokens = ?, total_tokens=?, context_meta_json=json_set(coalesce(context_meta_json,'{}'),'$.usage',json(?)), first_response_ms=?
            WHERE run_id = ? AND step_no = ? AND attempt = ? AND state = 'running'`
-        ).run(
-          stepEnd,
-          outcome.receipt.requestId,
-          outcome.receipt.input,
-          outcome.receipt.output,
-          outcome.receipt.total,
-          stepUsageJson(outcome.receipt, firstLineMs, firstTextMs),
-          firstResponseMs ?? outcome.firstResponseMs,
-          operationId,
-          currentStepNo,
-          attempt
-        );
+          ).run(
+            stepEnd,
+            outcome.receipt.requestId,
+            outcome.receipt.input,
+            outcome.receipt.output,
+            outcome.receipt.total,
+            stepUsageJson(outcome.receipt, firstLineMs, firstTextMs),
+            firstResponseMs ?? outcome.firstResponseMs,
+            operationId,
+            currentStepNo,
+            attempt
+          );
 
-        saveDraft(stepEnd);
-        db.prepare(
-          `INSERT INTO ai_steps(run_id, step_no, attempt, phase, chunk_key, kind, state, checkpoint_json, started_at, finished_at)
+          saveDraft(stepEnd, chunkEntry);
+          db.prepare(
+            `INSERT INTO ai_steps(run_id, step_no, attempt, phase, chunk_key, kind, state, checkpoint_json, started_at, finished_at)
            VALUES (?, ?, ?, 'plan', ?, 'checkpoint', 'succeeded', ?, ?, ?)`
-        ).run(
-          operationId,
-          checkpointStepNo,
-          attempt,
-          chunk.key,
-          JSON.stringify({
-            schemaVersion: 1,
-            chunkIndex: chunk.index,
-            lines: parsedChunk.lines.length,
-            firstResponseMs,
-            firstLineMs,
-            indexed: !!index,
-            ignoredReplies,
-            normalizedLayout,
-          }),
-          stepEnd,
-          stepEnd
-        );
-      });
-
+          ).run(
+            operationId,
+            checkpointStepNo,
+            attempt,
+            chunk.key,
+            JSON.stringify({
+              schemaVersion: 1,
+              chunkIndex: chunk.index,
+              lines: parsedChunk.lines.length,
+              firstResponseMs,
+              firstLineMs,
+              indexed: !!index,
+              ignoredReplies,
+              normalizedLayout,
+            }),
+            stepEnd,
+            stepEnd
+          );
+        });
+      } catch (error) {
+        planTrace('plan-checkpoint-failed', { ...validationMeta, validationAfter: 'passed', errorCode: 'STORAGE' });
+        throw error;
+      }
+      checkpointChunks.set(chunk.key, chunkEntry);
+      planTrace('plan-validated', { ...validationMeta, validationAfter: 'passed' });
       emit('plan', 0, 'running', `第 ${chunkNumber} 段已验收并保存`);
     }
 
@@ -1362,6 +1466,22 @@ export const runPrepareEpisode = async (
         await syncWorkBookMdCopy(rootOf(db), workId, String(curOutline));
       }
     }
+    logDiagnostic('director', 'plan-settled', {
+      durationMs: Date.now() - cleanStart,
+      meta: {
+        workId,
+        episodeId,
+        operationId,
+        attempt,
+        state: 'succeeded',
+        completedChunks: checkpointChunks.size,
+        totalChunks,
+        lineCount: finalLines.length,
+        segments: normalizedSegments.length,
+        scriptRev: publishedScriptRev,
+        ...usage,
+      },
+    });
     emit('sound', 4, 'succeeded');
     return { state: 'succeeded', scriptRev: publishedScriptRev, usage };
   } catch (error) {

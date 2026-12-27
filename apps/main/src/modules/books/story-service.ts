@@ -39,6 +39,7 @@ const researchBookSchema = z.strictObject({
   manuscript: z
     .strictObject({
       text: z.string().min(1).max(30000),
+      fromLookup: z.boolean().optional(),
       outline: z.string().max(36000),
       part: z.int().positive(),
       total: z.int().positive(),
@@ -76,6 +77,8 @@ const storyAcceptSchema = z.strictObject({
 
 const emptyUsage = (): AgentUsage => ({ knownTokens: 0, missing: 0, calls: 0, tools: 0 });
 
+type BookModelError = 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET';
+
 const runSingleWorkerJson = (
   launchWorker: () => WorkerLike,
   connection: ChatConnection,
@@ -88,7 +91,7 @@ const runSingleWorkerJson = (
   | { ok: true; text: string; receipt: Receipt; firstResponseMs: number | null; totalMs: number }
   | {
       ok: false;
-      code: 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET';
+      code: BookModelError;
       firstResponseMs: number | null;
       totalMs: number;
     }
@@ -97,11 +100,12 @@ const runSingleWorkerJson = (
     const startedAt = Date.now();
     let settled = false;
     let firstResponseMs: number | null = null;
+    let firstTextMs: number | null = null;
     let lastReceipt: Receipt = { input: null, output: null, total: null, requestId: null };
     const finish = (
       outcome:
         | { ok: true; text: string; receipt: Receipt }
-        | { ok: false; code: 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' }
+        | { ok: false; code: BookModelError }
     ) => {
       if (settled) return;
       settled = true;
@@ -120,6 +124,9 @@ const runSingleWorkerJson = (
           model: connection.model,
           promptVersion: options?.promptVersion ?? null,
           firstResponseMs,
+          firstTextMs,
+          effort: connection.effort ?? 'default',
+          providerRequestId: lastReceipt.requestId,
           finalBytes: options?.contextMeta?.finalBytes ?? Buffer.byteLength(context, 'utf8'),
           trimmed: options?.contextMeta?.trimmedSections.join(',') ?? '',
           totalTokens: outcome.ok ? outcome.receipt.total : null,
@@ -155,6 +162,7 @@ const runSingleWorkerJson = (
         taskStatus('模型正在分析资料');
       }
       if (ev.type === 'delta') {
+        firstTextMs ??= Math.max(0, Date.now() - startedAt);
         firstResponseMs ??= Math.max(0, Date.now() - startedAt);
         if (Date.now() >= nextUpdate) {
           taskStatus(
@@ -173,10 +181,7 @@ const runSingleWorkerJson = (
         taskStatus('正在核对建议');
         finish({ ok: true, text: ev.text, receipt: lastReceipt });
       } else if (ev.type === 'error') {
-        const mapped =
-          ev.code === 'REPEATED_TOOL'
-            ? 'INVALID_OUTPUT'
-            : (ev.code as 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET');
+        const mapped = ev.code === 'REPEATED_TOOL' ? 'INVALID_OUTPUT' : ev.code;
         finish({ ok: false, code: mapped });
       }
     });
@@ -230,6 +235,8 @@ export const createStoryAndResearchService = (
 
   const errorMessage = (code: string): string => {
     switch (code) {
+      case 'CONFIG':
+        return '模型拒绝了请求，请核对模型 ID、接口地址和支持的参数。';
       case 'AUTH':
         return '当前聊天模型鉴权失败，请检查设置中的 API Key 与接口地址。';
       case 'BUDGET':
@@ -293,9 +300,12 @@ export const createStoryAndResearchService = (
         });
         if (part > total || context.length > 128000)
           return { ok: false, code: 'VALIDATION', message: '单次资料过长，请精简大纲后重试。' };
+        // 查书已提供公开简介，只需抽取事实。长篇原稿与作者显式设置仍按原档位处理。
+        const fastLookup = input.manuscript.fromLookup && config.provider === 'doubao' &&
+          config.effort === null && config.capability.levels.includes('off');
         const result = await runSingleWorkerJson(
           deps.launchWorker,
-          config,
+          fastLookup ? { ...config, effort: 'off' } : config,
           'story_profile',
           context,
           new AbortController().signal,
@@ -335,8 +345,15 @@ export const createStoryAndResearchService = (
       let evidence;
       try {
         evidence = await (deps.lookupBook ?? lookupPublishedBook)(input.title, input.author, config.proxyUrl);
-      } catch {
-        return { ok: false, code: 'NETWORK', message: '公开书目暂时无法访问，可稍后重查或直接导入原稿。' };
+      } catch (error) {
+        const partial = error instanceof Error && error.message === 'BOOK_SEARCH_PARTIAL';
+        return {
+          ok: false,
+          code: 'NETWORK',
+          message: partial
+            ? '部分书目来源暂时无法访问，已查到的结果没有匹配项。请重试或从原稿整理。'
+            : '全部书目来源暂时无法访问，请检查网络后重试或从原稿整理。',
+        };
       }
       if (!evidence)
         return {

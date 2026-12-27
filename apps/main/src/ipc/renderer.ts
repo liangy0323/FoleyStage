@@ -4,6 +4,7 @@ import type { IpcChannel } from '@foleystage/shared';
 
 import { getMainWindow } from '@/infrastructure/window/window-manager';
 import { isTrustedRendererUrl } from '@/utils';
+import { traceRendererRequest } from '@/infrastructure/logging';
 
 /**
  * 仅将当前受信任顶层页面的请求关联到主窗口。
@@ -33,6 +34,6 @@ export const handleRendererRequest = <Args extends unknown[], Result>(
   ipcMain.handle(channel, (event, ...args: Args) => {
     const win = trustedWindow(event);
 
-    return handler(win, ...args);
+    return traceRendererRequest(channel, args, () => handler(win, ...args));
   });
 };

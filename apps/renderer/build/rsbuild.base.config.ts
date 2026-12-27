@@ -46,6 +46,7 @@ export const getBaseConfig = (mode: RendererEnvMode): RsbuildConfig => {
     },
     output: {
       assetPrefix,
+      copy: [{ from: resolve(process.cwd(), '../../resources/voice'), to: 'voice' }],
       sourceMap: {
         // 开发态禁用 eval 类 sourcemap，保证严格 CSP 下不触发 Electron unsafe-eval 警告。
         js: isDev ? 'cheap-module-source-map' : false,

@@ -1,16 +1,16 @@
-const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
-
+// 改编自 Vue Bits Crystalized Ball，固定粒子分布，帧间只更新着色器参数。
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 /**
- * 让粒子在指定区间平滑出现，避免边界跳变
+ * 让粒子在指定区间平滑出现，避免边界跳变。
  */
 export const smooth = (edge0: number, edge1: number, value: number): number => {
   const t = clamp((value - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 };
 
-const seeded = (start: number): (() => number) => {
+const seeded = (start: number) => {
   let state = start >>> 0;
-  return (): number => {
+  return () => {
     state = (state + 0x6d2b79f5) >>> 0;
     let t = state;
     t = Math.imul(t ^ (t >>> 15), t | 1);
@@ -23,25 +23,25 @@ const seeded = (start: number): (() => number) => {
  * 在同一批顶点中先排布声波采样点，再填充球内浮尘。
  * 声波的第四个分量为负值，普通粒子用它存储色阶索引。
  */
-export const buildParticles = (): { home: Float32Array; seed: Float32Array; count: number } => {
+export const buildParticles = (compact = false): { home: Float32Array; seed: Float32Array; count: number } => {
   const random = seeded(1337);
-  const rows = 19;
-  const columns = 115;
-  const count = rows * columns + 6500;
+  const rows = compact ? 9 : 19;
+  const columns = compact ? 54 : 115;
+  const count = rows * columns + (compact ? 1400 : 6500);
   const home = new Float32Array(count * 4);
   const seed = new Float32Array(count * 4);
   let k = 0;
-  for (let row = 0; row < rows; row += 1) {
+  for (let row = 0; row < rows; row++) {
     const depth = (row / (rows - 1)) * 2 - 1;
-    for (let column = 0; column < columns; column += 1) {
+    for (let column = 0; column < columns; column++) {
       const x = (column / (columns - 1)) * 2 - 1;
       home.set([x * 0.965, 0, depth, -1], k * 4);
-      k += 1;
+      k++;
     }
   }
   let guard = 0;
   while (k < count && guard < count * 80) {
-    guard += 1;
+    guard++;
     let x: number;
     let y: number;
     let tone: number;
@@ -77,7 +77,7 @@ export const buildParticles = (): { home: Float32Array; seed: Float32Array; coun
     seed[k * 4 + 1] = random();
     seed[k * 4 + 2] = 1.9 + random() * 2.6;
     seed[k * 4 + 3] = 0.22 + random() * 0.46;
-    k += 1;
+    k++;
   }
   return { home, seed, count: k };
 };

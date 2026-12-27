@@ -4,6 +4,7 @@ import type { WorkDefaultMode, WorkDetail, WorkEpisodeSummary, WorkSummary } fro
 import { ensureWorkBookMdCopy } from '@/modules/books/archive';
 import { listWorkCharacters } from '@/modules/characters';
 import { CURRENT_MIX_REVISION, readImageDataUrl, rootOf, workIdSchema } from './shared';
+import { UNSETTLED_EPISODES_SQL, receiptScope } from './unsettled-receipts';
 
 const formatDurationText = (durationMs: number): string => {
   if (!durationMs || durationMs <= 0) return '';
@@ -21,6 +22,7 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string, includeExcerpts: boo
          e.script_rev,
          e.mix_rev,
          e.last_edited_at,
+         rv.confirmed,rv.flagged_count, pending.episode_id IS NOT NULL AS pending_receipt,
          m.duration_ms,
          ${CURRENT_MIX_REVISION} AS mix_script_rev,
          s.end_offset - s.start_offset AS char_count,
@@ -29,11 +31,13 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string, includeExcerpts: boo
        LEFT JOIN sources s ON s.work_id=e.work_id AND s.episode_id=e.id AND s.rev=(
          SELECT max(latest.rev) FROM sources latest WHERE latest.work_id=e.work_id AND latest.episode_id=e.id
        )
+       LEFT JOIN episode_speaker_reviews rv ON rv.work_id=e.work_id AND rv.episode_id=e.id AND rv.script_rev=e.script_rev
+       LEFT JOIN (${UNSETTLED_EPISODES_SQL}) pending ON pending.episode_id=e.id
        LEFT JOIN mixes m ON m.work_id = e.work_id AND m.episode_id = e.id AND m.rev = e.mix_rev
-       WHERE e.archived_at IS NULL AND e.work_id = ?
+       WHERE e.archived_at IS NULL AND e.work_id = $work
        ORDER BY (e.last_edited_at IS NULL) ASC, e.last_edited_at DESC, e.number DESC`
     )
-    .all(workId);
+    .all(receiptScope(workId));
 
   const episodes = rows.map((row): WorkEpisodeSummary => {
     const durationMs = Number(row.duration_ms ?? 0);
@@ -53,6 +57,13 @@ const readWorkEpisodes = (db: DatabaseSync, workId: string, includeExcerpts: boo
       scriptRev,
       mixRev,
       status,
+      stage: row.pending_receipt
+        ? 'failed'
+        : scriptRev !== null && status !== 'ready' && !row.confirmed
+          ? 'review'
+          : status,
+      flaggedCount: Number(row.flagged_count ?? 0),
+      pendingReceipt: Boolean(row.pending_receipt),
       charCount: Number(row.char_count ?? 0),
     };
   });

@@ -48,6 +48,7 @@ import { recoverProductionItem } from './recovery';
 import { hashJson, idSchema } from './schemas';
 import { computeApprovedScopeHash } from './scope-hash';
 import { planRunScope } from './vocal-planner';
+import { recordingCast } from './recording-cast';
 
 const ACTIVE_RUN_STATES = new Set<ProductionJobState>(['running_sfx', 'verifying_scope', 'running_speech', 'mixing']);
 
@@ -273,10 +274,11 @@ export const readLatestResumableProductionRun = (
 
   const latestRow = db
     .prepare(
-      `SELECT id, state FROM production_runs
-       WHERE work_id = ? AND episode_id = ?
-         AND state NOT IN ('planned', 'cancelled')
-       ORDER BY updated_at DESC, rowid DESC LIMIT 1`
+      `SELECT r.id, r.state, t.status AS task_status FROM production_runs r
+       LEFT JOIN studio_tasks t ON t.id=r.id AND t.work_id=r.work_id AND t.episode_id=r.episode_id
+       WHERE r.work_id = ? AND r.episode_id = ?
+         AND r.state NOT IN ('planned', 'cancelled')
+       ORDER BY r.updated_at DESC, r.rowid DESC LIMIT 1`
     )
     .get(workId, episodeId);
   if (!latestRow) return null;
@@ -301,7 +303,8 @@ export const readLatestResumableProductionRun = (
       )
       .get(workId, episodeId)
   );
-  if (isEpisodeReady && !hasPendingRecovery && state !== 'paused') {
+  // 先取最新一次实际制作，取消后不回退到更早的中断记录。待核账的请求仍可处理。
+  if (!hasPendingRecovery && (latestRow.task_status === 'cancelled' || (isEpisodeReady && state !== 'paused'))) {
     return null;
   }
 
@@ -360,6 +363,16 @@ export const createProductionRunManager = (
     snapshot: ProductionJobSnapshot,
     detail?: EpisodeStudioDetail | null
   ): void => {
+    logDiagnostic('production', 'run-' + type, {
+      meta: {
+        jobId: snapshot.jobId,
+        workId: snapshot.workId,
+        episodeId: snapshot.episodeId,
+        state: snapshot.state,
+        doneSegments: snapshot.doneSegments,
+        doneEffects: snapshot.doneEffects,
+      },
+    });
     const payload: ProductionJobEvent = {
       type,
       seq: snapshot.seq,
@@ -1384,6 +1397,7 @@ export const createProductionRunManager = (
         engine: vocal.engine,
         priceVersion: manifest.priceVersion,
         estimatedMicros: manifest.estimatedMicros,
+        cast: recordingCast(db, detail, vocal.recordSegments),
         effects,
         ...(input.scope === 'trial' && vocal.trial
           ? {

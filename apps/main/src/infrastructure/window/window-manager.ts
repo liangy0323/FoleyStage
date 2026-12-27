@@ -2,6 +2,7 @@ import { BrowserWindow, dialog, nativeTheme, screen, shell } from 'electron';
 import { IPC_CHANNELS, SPEECH_PRICE_LINKS, SPEECH_SETUP_LINKS, WINDOW_BACKGROUND_COLOR } from '@foleystage/shared';
 import type { WindowCloseGuardReason, WindowState } from '@foleystage/shared';
 
+import { productionLogsActive } from '@/infrastructure/logging/production';
 import type { WindowCloseGuardState } from '@/types';
 import { persistWindowPlacement, readWindowPlacement } from '@/infrastructure/storage/store-service';
 import {
@@ -116,6 +117,7 @@ export const createMainWindow = (): BrowserWindow => {
     show: false,
     webPreferences: {
       preload: getPreloadPath(),
+      additionalArguments: productionLogsActive() ? ['--foley-production-log'] : [],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -135,7 +137,10 @@ export const createMainWindow = (): BrowserWindow => {
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (
       isTrustedRendererUrl(win.webContents.getURL()) &&
-      [...Object.values(SPEECH_PRICE_LINKS), ...Object.values(SPEECH_SETUP_LINKS)].some((link) => link === url)
+      ([...Object.values(SPEECH_PRICE_LINKS), ...Object.values(SPEECH_SETUP_LINKS)].some((link) => link === url) ||
+        /^https:\/\/(?:t\.shuqi\.com\/cover\/\d+|www\.zongheng\.com\/detail\/\d+|books\.google\.com\/books\?id=[\w-]+|openlibrary\.org\/works\/OL\d+W)$/.test(
+          url
+        ))
     ) {
       void shell.openExternal(url).catch(() => dialog.showErrorBox('无法打开官方页面', '请检查默认浏览器设置。'));
     }

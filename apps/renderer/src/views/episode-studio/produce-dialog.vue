@@ -49,6 +49,12 @@
           </p>
         </div>
 
+        <recording-cast
+          v-if="props.state.plan.cast"
+          :cast="props.state.plan.cast"
+          :busy="busy"
+          @edit="emits('edit', $event)"
+        />
         <div v-if="props.state.plan.recordSegments.length" class="produce-dialog__section">
           <header>本次实际录制范围（共 {{ props.state.plan.recordSegments.length }} 次配音请求）</header>
           <ul>
@@ -173,7 +179,8 @@
           <label v-if="props.state.plan.mode === 'record_and_mix' || effects.requests">
             <input v-model="approveCost" type="checkbox" :disabled="busy" />
             <span
-              >确认按量付费 · 人声 {{ props.state.plan.recordSegments.length }} 次<template v-if="effects.requests">
+              >{{ props.state.plan.recordSegments.length ? '已核对配音人员与范围，' : '' }}确认按量付费 · 人声
+              {{ props.state.plan.recordSegments.length }} 次<template v-if="effects.requests">
                 · 音效 {{ effects.requests }} 次</template
               ></span
             >
@@ -199,6 +206,12 @@
             <base-button v-if="props.state.plan.code === 'CONFIG'" variant="primary" @click="emits('open-settings')">
               前往配置语音服务
             </base-button>
+            <base-button
+              v-else-if="props.state.plan.firstIssueLineId && props.state.plan.code === 'PRECHECK'"
+              variant="primary"
+              @click="emits('edit', props.state.plan.firstIssueLineId)"
+              >定位修改</base-button
+            >
             <base-button
               v-else-if="
                 props.state.plan.code === 'RIGHTS' ||
@@ -235,6 +248,7 @@
 
           <base-button v-else @click="emits('cancel')">关闭</base-button>
         </div>
+        <small v-if="props.state.plan?.ok" class="progress-note">右下角可查看进度，完成后会提醒你</small>
       </div>
     </template>
   </base-dialog>
@@ -243,6 +257,7 @@
 <script setup lang="ts">
 import { VOICE_RATES } from '@foleystage/shared';
 import TaskTime from '@/components/business/task-time.vue';
+import RecordingCast from './recording-cast.vue';
 import type { StudioProduceState } from '@/types';
 
 interface Props {
@@ -252,6 +267,7 @@ interface Props {
 }
 
 interface Emits {
+  edit: [lineId: string];
   'stop-effects': [];
   resolve: [];
   cancel: [];
@@ -299,7 +315,7 @@ const canSubmit = computed<boolean>(() => {
   if (!plan || !plan.ok || busy.value || isExpired.value) return false;
   if (plan.pendingCueLabels.length > 0) return false;
   if (plan.mode === 'remix_only') return !props.effects.requests || approveCost.value;
-  return approveCost.value && consentToUpload.value;
+  return !!plan.cast?.members.length && approveCost.value && consentToUpload.value;
 });
 
 const formatRange = (first: number, last: number): string =>
@@ -322,6 +338,11 @@ watch(
 
 <style scoped lang="scss">
 .confirm-box {
+  small.progress-note {
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    text-align: right;
+  }
   width: 100%;
   min-width: 0;
   display: grid;

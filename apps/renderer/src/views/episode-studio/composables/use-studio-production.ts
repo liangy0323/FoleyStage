@@ -1,6 +1,7 @@
 import { confirmDialog, toast } from '@/composables';
 import { extractWorkErrorMessage, getEpisodesService } from '@/services';
 import { useWorkbenchStore } from '@/stores';
+import { useStudioTasksStore } from '@/stores/modules/studio-tasks';
 import type {
   DirectorProposal,
   EpisodeMixSummary,
@@ -41,6 +42,7 @@ const mapPlanToEpisodeResult = (plan: PlanProductionJobResult): PlanEpisodeProdu
   return {
     ok: true,
     mode: ep.mode,
+    cast: plan.cast,
     quoteId: plan.jobId,
     engine: plan.engine,
     priceVersion: plan.priceVersion,
@@ -64,6 +66,7 @@ const mapPlanToTrialResult = (plan: PlanProductionJobResult): PlanSegmentTrialRe
     ok: true,
     quoteId: plan.jobId,
     requestId: trial.reusedRecording?.requestId ?? plan.jobId,
+    cast: plan.cast,
     reused: trial.reused,
     reusedRecording: trial.reusedRecording,
     segmentId: trial.segmentId,
@@ -144,6 +147,7 @@ export const useStudioProduction = (deps: {
   cleanupProduction: () => void;
 } => {
   const workbenchStore = useWorkbenchStore();
+  const tasks = useStudioTasksStore();
 
   const isCheckingGenerate = ref(false);
   const trialState = ref<StudioTrialState | null>(null);
@@ -348,6 +352,10 @@ export const useStudioProduction = (deps: {
         deps.undoTargetRev.value = null;
       }
       deps.detail.value = updated;
+      const blocked = tasks.activeFor(workId, episodeId);
+      if (action !== 'restore' && blocked?.reason === 'RECEIPT' && !updated.recovery?.length) {
+        await tasks.cancel(blocked);
+      }
       await workbenchStore.syncAfterEpisodeChange(true, false);
       if (action === 'download' && updated.segments.some((s) => s.candidate?.requestId === requestId)) {
         if (trial) await handleCancelTrial();
@@ -758,28 +766,17 @@ export const useStudioProduction = (deps: {
     deps.player.closePlayer();
 
     try {
-      const result = await getEpisodesService().confirmProductionJob({
-        workId: deps.work.value.id,
-        episodeId: deps.episode.value.id,
-        jobId: state.jobId,
-        approveCost,
-        consentToUpload,
+      await tasks.start({
+        mode: plan.mode === 'remix_only' ? 'remix' : 'record',
+        input: {
+          workId: deps.work.value.id,
+          episodeId: deps.episode.value.id,
+          jobId: state.jobId,
+          approveCost,
+          consentToUpload,
+        },
       });
-
-      if (!result.ok) {
-        if (produceState.value) {
-          produceState.value = { ...produceState.value, submitting: false, error: result.message };
-        } else {
-          toast.error(result.message);
-        }
-        return;
-      }
-
-      const prevSeq = lastSeqByJob.get(result.snapshot.jobId) ?? 0;
-      if (result.snapshot.seq > prevSeq) {
-        lastSeqByJob.set(result.snapshot.jobId, result.snapshot.seq);
-        applyActiveSnapshotToUi(result.snapshot);
-      }
+      produceState.value = null;
     } catch (error) {
       if (produceState.value) {
         produceState.value = {
@@ -1066,6 +1063,7 @@ export const useStudioProduction = (deps: {
   const subscribeProduceProgress = (): (() => void) =>
     getEpisodesService().onProductionJobEvent((event: ProductionJobEvent) => {
       const snapshot = event.snapshot;
+      if (snapshot.scope === 'episode' && tasks.tasks.some((t) => t.id === snapshot.jobId)) return;
       if (snapshot.workId !== deps.work.value.id || snapshot.episodeId !== deps.episode.value.id) return;
       const prevSeq = lastSeqByJob.get(snapshot.jobId) ?? 0;
       if (event.seq <= prevSeq) return;

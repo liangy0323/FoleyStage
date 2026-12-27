@@ -1,6 +1,12 @@
 import type { SettingsService } from '@/modules/settings';
 import type { WorkerLike } from './episodes';
 
+/** 书名及作者同时核验通过的公开书目和简介。 */
+export interface PublishedBookMatch {
+  url: string;
+  excerpt: string;
+}
+
 /**
  * 作品服务可选依赖（用于删除作品时终止后台任务，以及支持联网查书与故事档案 AI 编剧）
  */

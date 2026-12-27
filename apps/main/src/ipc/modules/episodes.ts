@@ -3,6 +3,7 @@ import { BrowserWindow } from 'electron';
 import {
   IPC_CHANNELS,
   type BatchAssignSpeakerInput,
+  type ReviewSpeakersInput,
   type CancelProduceQuoteInput,
   type CancelProductionJobInput,
   type CancelTrialQuoteInput,
@@ -50,8 +51,8 @@ const runSafe = async <T>(run: () => Promise<T>, fallbackMessage: string): Promi
  * 注册单集创建、首集选角提取、五步准备、导演台改句、试制/整集配音与成片导出 IPC 通道。
  * 单集服务由 MainContainer 统一持有并在 before-quit 释放，窗口关闭不再销毁后台制作任务。
  */
-export const registerEpisodesHandlers = (service: EpisodesMainService): void => {
-  registerPlayer(service);
+export const registerEpisodesHandlers = (service: EpisodesMainService): ReturnType<typeof registerPlayer> => {
+  const updatePlayer = registerPlayer(service);
   handleRendererRequest(IPC_CHANNELS.EPISODES_CREATE_SINGLE, (_win, input: CreateSingleEpisodeInput) =>
     runSafe(() => service.createSingle(input), '创建单集失败，请检查原稿内容后重试。')
   );
@@ -85,6 +86,9 @@ export const registerEpisodesHandlers = (service: EpisodesMainService): void => 
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_BATCH_ASSIGN, (_win, input: BatchAssignSpeakerInput) =>
     runSafe(() => service.batchAssignSpeaker(input), '批量确认说话人失败，原剧本未变动。')
+  );
+  handleRendererRequest(IPC_CHANNELS.EPISODES_REVIEW_SPEAKERS, (_win, input: ReviewSpeakersInput) =>
+    runSafe(() => service.reviewSpeakers(input), '台词校对保存失败，请刷新后重试。')
   );
 
   handleRendererRequest(IPC_CHANNELS.EPISODES_PRECHECK_GENERATE, (_win, workId: string, episodeId: string) =>
@@ -230,4 +234,5 @@ export const registerEpisodesHandlers = (service: EpisodesMainService): void => 
       }
     }, '导出成片失败，请更换目录或检查权限后重试。')
   );
+  return updatePlayer;
 };

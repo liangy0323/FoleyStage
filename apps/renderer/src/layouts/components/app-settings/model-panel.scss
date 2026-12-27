@@ -116,8 +116,15 @@
     font-weight: 600;
   }
 
+  &__identity {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+    column-gap: 16px;
+  }
+
   &__field {
     display: flex;
+    min-width: 0;
     flex-direction: column;
     gap: 7px;
     margin-top: 16px;
@@ -154,6 +161,8 @@
   }
 
   &__footer {
+    flex-wrap: wrap;
+    justify-content: flex-end;
     margin-top: 24px;
     padding-top: 18px;
     border-top: 1px solid var(--border-default);
@@ -161,6 +170,7 @@
 
   &__hint {
     flex: 1;
+    min-width: min(160px, 100%);
     overflow-wrap: anywhere;
     font-size: var(--font-size-sm);
     color: var(--text-secondary);
@@ -174,6 +184,10 @@
     }
   }
 
+  &__result {
+    flex-basis: 100%;
+  }
+
   @container (max-width: 820px) {
     &__config {
       padding: 20px;
@@ -181,10 +195,6 @@
 
     &__list {
       padding-inline: 6px;
-    }
-
-    &__footer {
-      flex-wrap: wrap;
     }
   }
 }

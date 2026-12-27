@@ -1,5 +1,6 @@
 import { useAudioPlayer } from '@/composables';
 import { useAppStore, useVoiceLibraryStore } from '@/stores';
+import { useStudioTasksStore } from '@/stores/modules/studio-tasks';
 import type { EpisodeLine, EpisodeSegment, EpisodeStudioDetail } from '@foleystage/shared';
 import type { UseEpisodeStudioReturn } from '@/types';
 import { useStudioDirector } from './use-studio-director';
@@ -16,6 +17,9 @@ export const useEpisodeStudio = (
   onReload: () => Promise<void>
 ): UseEpisodeStudioReturn => {
   const router = useRouter();
+  const route = useRoute();
+  const tasks = useStudioTasksStore();
+  const reviewRequested = ref(false);
   const appStore = useAppStore();
   const voiceStore = useVoiceLibraryStore();
   const player = useAudioPlayer();
@@ -92,9 +96,6 @@ export const useEpisodeStudio = (
     detail,
     work,
     episode,
-    issues: scriptEdit.issues,
-    onReload,
-    locate: scriptEdit.locate,
   });
 
   const handleBackToWork = (): void => {
@@ -105,7 +106,59 @@ export const useEpisodeStudio = (
     appStore.openSettings('models');
   };
 
-  let unsubscribeProgress: (() => void) | null = null;
+  // 在触发预检或打开弹窗前消费一次快捷入口，避免后退和刷新重放。
+  let disposed = false;
+  const consumeAction = async (): Promise<void> => {
+    if (
+      route.name !== 'episode' ||
+      route.params.episodeId !== episode.value.id ||
+      route.params.dramaId !== work.value.id
+    )
+      return;
+    const { action, task, ...rest } = route.query;
+    if (typeof action !== 'string' || action === 'progress') return;
+    const target = tasks.tasks.find(
+      (t) => t.id === task && t.workId === work.value.id && t.episodeId === episode.value.id
+    );
+    await router.replace({ path: route.path, query: rest });
+    if (disposed || (task && !target) || episode.value.scriptRev === null) return;
+    if (
+      action === 'review' ||
+      (action === 'record' && detail.value.speakerReview?.confirmed === false && !detail.value.canRemixOnly)
+    ) {
+      reviewRequested.value = true;
+      return;
+    }
+    if (action === 'record' && episode.value.status !== 'ready') await production.handleGeneratePrecheck();
+    if (action === 'resume' && target && target.reason !== 'RECEIPT') {
+      await production.reconnectOnMount();
+      if (disposed) return;
+      if (production.resumableProductionJob.value?.jobId === target.id) await production.handleResumeProduction();
+      else await production.handleGeneratePrecheck();
+    }
+    if (action === 'listen' && target?.mixRev && detail.value.mixes.some((m) => m.rev === target.mixRev)) {
+      production.handleSelectMixVersion(target.mixRev);
+    }
+    if (
+      (action === 'export' || action === 'export-result' || (action === 'inspect' && target?.mode === 'export')) &&
+      (episode.value.status === 'ready' || (action === 'export-result' && target?.mode === 'export')) &&
+      episode.value.mixRev !== null
+    ) {
+      if (dialog.value === 'export') {
+        dialog.value = '';
+        await nextTick();
+        if (disposed) return;
+      }
+      tasks.exportResult = target;
+      dialog.value = 'export';
+    }
+  };
+  watch(
+    () => route.query.action,
+    () => {
+      void consumeAction();
+    }
+  );
   let unsubscribeDirectorProgress: (() => void) | null = null;
   let unsubscribeProduceProgress: (() => void) | null = null;
 
@@ -113,15 +166,24 @@ export const useEpisodeStudio = (
     player.closePlayer();
     void voiceStore.ensureLoaded();
 
-    unsubscribeProgress = prepare.subscribePrepareProgress();
     unsubscribeDirectorProgress = director.subscribeDirectorProgress();
     unsubscribeProduceProgress = production.subscribeProduceProgress();
 
     if (!prepare.initPrepareOnMount()) {
       scriptEdit.locate(scriptEdit.issues.value[0] ?? 0, false);
       director.scrollChatBottom();
-      void production.reconnectOnMount();
+      if (route.query.action !== 'resume') void production.reconnectOnMount();
+      const result = tasks.exportResult;
+      if (
+        result &&
+        result.workId === work.value.id &&
+        result.episodeId === episode.value.id &&
+        episode.value.status === 'ready' &&
+        episode.value.mixRev !== null
+      )
+        dialog.value = 'export';
     }
+    void consumeAction();
   });
 
   watch(
@@ -141,18 +203,17 @@ export const useEpisodeStudio = (
   );
 
   onBeforeUnmount(() => {
+    disposed = true;
     production.cleanupProduction();
-    unsubscribeProgress?.();
-    unsubscribeProgress = null;
     unsubscribeDirectorProgress?.();
     unsubscribeDirectorProgress = null;
     unsubscribeProduceProgress?.();
     unsubscribeProduceProgress = null;
-    prepare.stopPrepareIfRunning();
     director.stopDirectorIfBusy();
   });
 
   return {
+    reviewRequested,
     work,
     episode,
     lines,

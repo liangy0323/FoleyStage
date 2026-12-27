@@ -203,8 +203,12 @@ async function load(episodeIndex?: number) {
     loading.value = false;
   }
 }
+const disconnectList = bridge.onListChanged?.((list) => {
+  if (track.value) track.value = { ...track.value, ...list };
+});
 onMounted(() => load());
 onBeforeUnmount(() => {
+  disconnectList?.();
   audio.value?.pause();
   URL.revokeObjectURL(url);
 });

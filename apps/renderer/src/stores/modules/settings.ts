@@ -1,4 +1,4 @@
-import { MODEL_PRESETS } from '@foleystage/shared';
+import { MODEL_PRESETS, PRESET_PROVIDERS } from '@foleystage/shared';
 import type {
   AppRuntimeInfo,
   ChatModelSettings,
@@ -30,8 +30,6 @@ import type {
 import { isValidHttpUrl } from '@/utils';
 
 import { useAppStore } from './app';
-
-const PRESET_PROVIDERS = Object.keys(MODEL_PRESETS) as ModelProvider[];
 
 const loudnessToUi = (value: StudioPreferences['loudnessTarget']): LoudnessTarget =>
   value === -16 ? '-16' : value === -14 ? '-14' : 'raw';

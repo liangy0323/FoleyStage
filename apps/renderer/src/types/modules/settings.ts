@@ -105,6 +105,9 @@ export interface AddLlmModelInput {
  * 模型编辑区本地草稿状态（隔离未提交输入与主进程真实快照，密钥仅短期留存并在提交/取消后清空）
  */
 export interface ModelEditDraft {
+  /** 当前显示名称，留空保存时使用模型 ID。 */
+  label: string;
+
   /**
    * 正在编辑的模型 ID
    */

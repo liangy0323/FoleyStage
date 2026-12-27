@@ -38,6 +38,25 @@
     @open-settings="handleOpenModelSettings"
   />
 
+  <base-page v-else-if="episode.scriptRev === null">
+    <template #header>
+      <base-page-header :title="headerTitle" back-label="返回作品空间" @back="handleBackToWork" />
+    </template>
+    <base-empty title="原稿已保存" description="本集尚未制作剧本。">
+      <base-button variant="primary" @click="handleRetryPrepare">制作剧本</base-button>
+    </base-empty>
+  </base-page>
+  <speaker-review
+    v-else-if="review && detailRef.speakerReview"
+    :detail="detailRef"
+    :title="headerTitle"
+    :focus="review.focus"
+    :segment="review.segment"
+    :return-to-stage="review.returnToStage"
+    @updated="detailRef = $event"
+    @confirmed="finishReview"
+    @back="review.returnToStage ? (review = null) : handleBackToWork()"
+  />
   <base-page v-else v-show="!exporting" editor>
     <template #header>
       <base-page-header
@@ -55,7 +74,7 @@
             size="sm"
             :loading="isCheckingGenerate"
             :disabled="isMutating || episode.status === 'ready'"
-            @click="handleGeneratePrecheck"
+            @click="reviewBeforeRecording"
           >
             <base-icon v-if="!isCheckingGenerate" icon="AudioLines" :size="15" aria-hidden="true" />
             {{ generateButtonLabel }}
@@ -88,6 +107,15 @@
             @click="reportScope = {}"
           >
             <base-icon icon="FileText" :size="15" aria-hidden="true" />
+          </base-button>
+          <base-button
+            v-if="detailRef.speakerReview"
+            size="xs"
+            variant="ghost"
+            :disabled="isMutating"
+            @click="review = { returnToStage: true }"
+          >
+            校对台词{{ detailRef.speakerReview.confirmed ? '' : ' · 待确认' }}
           </base-button>
           <base-button size="xs" variant="ghost" @click="dialog = 'source'">
             <base-icon icon="BookOpenText" :size="14" aria-hidden="true" />原稿对照
@@ -260,7 +288,7 @@
                   class="episode-stage__try"
                   size="xs"
                   variant="ghost"
-                  @click="openSegmentTrial(segmentHeads.get(i)!, Boolean(segmentHeads.get(i)!.recording))"
+                  @click="reviewBeforeTrial(segmentHeads.get(i)!)"
                 >
                   {{ segmentHeads.get(i)!.recording ? '重新试制' : '试制本段' }}
                 </base-button>
@@ -282,7 +310,7 @@
                 <button
                   v-if="!segmentHeads.get(i)!.limit"
                   type="button"
-                  @click="openSegmentTrial(segmentHeads.get(i)!, Boolean(segmentHeads.get(i)!.recording))"
+                  @click="reviewBeforeTrial(segmentHeads.get(i)!)"
                 >
                   <base-icon icon="Mic" :size="14" aria-hidden="true" />
                   {{ segmentHeads.get(i)!.recording ? '返录本段' : '试制本段' }}
@@ -673,6 +701,7 @@
     <trial-dialog
       v-if="trialState"
       :state="trialState"
+      @edit="editQuotedLine"
       :recovering="isMutating"
       :effects="effectBatch"
       @stop-effects="stopEffects"
@@ -694,6 +723,7 @@
     <produce-dialog
       v-if="produceState"
       :state="produceState"
+      @edit="editQuotedLine"
       :recovering="isMutating"
       :effects="effectBatch"
       @resolve="goToSounds"
@@ -844,7 +874,8 @@
     :episode-index="episode.index"
     :episode-title="episode.title"
     :mix-rev="episode.mixRev"
-    :duration-ms="selectedMix?.durationMs ?? 1000"
+    :ready="episode.status === 'ready'"
+    :duration-ms="detailRef.mixes.find((mix) => mix.rev === episode.mixRev)?.durationMs ?? 1000"
     :scene-audio="!!detailRef.context?.performance"
     :history="detailRef.exports ?? []"
     @close="dialog = ''"
@@ -859,6 +890,7 @@ import VoiceDialogs from '@/components/business/role-card/voice-dialogs.vue';
 import WorkCast from '@/components/business/work-cast/index.vue';
 import { useAppStore } from '@/stores';
 import type { EpisodeStudioDetail } from '@foleystage/shared';
+import type { SegmentHeadView } from '@/types';
 import { formatAudioDuration, formatEpisodeFullTitle, rolePortraits } from '@/utils';
 
 import { useEpisodeStudio } from './composables/use-episode-studio';
@@ -869,6 +901,7 @@ import ProduceDialog from './produce-dialog.vue';
 import RecordingRecovery from './recording-recovery.vue';
 import TaskTime from '@/components/business/task-time.vue';
 import StudioProgress from './studio-progress.vue';
+import SpeakerReview from './speaker-review.vue';
 import TrialDialog from './trial-dialog.vue';
 
 interface Props {
@@ -892,6 +925,7 @@ watch(
 );
 
 const {
+  reviewRequested,
   work,
   episode,
   lines,
@@ -993,6 +1027,75 @@ const {
 });
 
 const appStore = useAppStore();
+const review = ref<{ returnToStage: boolean; focus?: string; segment?: { id: string; number: number } } | null>(null);
+watch(
+  () => episode.value.scriptRev,
+  (rev, previous) => {
+    if (
+      rev &&
+      !previous &&
+      episode.value.status !== 'ready' &&
+      detailRef.value.speakerReview?.confirmed === false &&
+      !detailRef.value.recovery?.length &&
+      !detailRef.value.canRemixOnly
+    )
+      review.value = { returnToStage: false };
+  },
+  { immediate: true }
+);
+watch(
+  reviewRequested,
+  (requested) => {
+    if (!requested) return;
+    review.value = { returnToStage: !!detailRef.value.speakerReview?.confirmed };
+    reviewRequested.value = false;
+  },
+  { immediate: true }
+);
+
+function reviewBeforeRecording() {
+  if (detailRef.value.speakerReview?.confirmed === false && !canRemixOnly.value) {
+    review.value = { returnToStage: true };
+    return;
+  }
+  void handleGeneratePrecheck();
+}
+function reviewBeforeTrial(segment: SegmentHeadView) {
+  if (detailRef.value.speakerReview?.lines.some((r) => !r.confirmed && segment.lineIds.includes(r.lineId))) {
+    review.value = { returnToStage: true, segment: { id: segment.id, number: segment.number } };
+    return;
+  }
+  void openSegmentTrial(segment, !!segment.recording);
+}
+async function finishReview() {
+  const segmentId = review.value?.segment?.id;
+  const focus = review.value?.focus;
+  review.value = null;
+  await nextTick();
+  emits('reload');
+  if (focus) locate(lines.value.findIndex((l) => l.id === focus));
+  if (segmentId) {
+    const segment = [...segmentHeads.value.values()].find((seg) => seg.id === segmentId);
+    if (segment) reviewBeforeTrial(segment);
+  }
+}
+async function editQuotedLine(lineId: string) {
+  const trial = trialState.value;
+  const blocked = trial?.plan?.ok === false || produceState.value?.plan?.ok === false;
+  if (trial) await handleCancelTrial();
+  else await handleCancelProduce();
+  const index = lines.value.findIndex((l) => l.id === lineId);
+  if (index < 0) return;
+  if (blocked && !detailRef.value.speakerReview?.lines.some((r) => r.lineId === lineId && !r.confirmed)) {
+    locate(index);
+    return;
+  }
+  review.value = {
+    returnToStage: true,
+    focus: lineId,
+    segment: trial ? { id: trial.segment.id, number: trial.segment.number } : undefined,
+  };
+}
 const voicesDialog = useTemplateRef<InstanceType<typeof VoiceDialogs>>('voicesDialog');
 const speakerMenu = useId();
 const guideMenu = useId();

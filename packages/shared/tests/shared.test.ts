@@ -9,7 +9,16 @@ import {
 
 it('桌面通道唯一且使用域名和短横线操作名', () => {
   const channels = Object.values(IPC_CHANNELS);
-  expect(channels).toHaveLength(101);
+  expect(channels).toHaveLength(110);
+  expect(channels).toEqual(
+    expect.arrayContaining([
+      'works:delete-episode',
+      'works:import-metrics',
+      'episodes:player-list-changed',
+      'studio-tasks:start',
+      'studio-tasks:control',
+    ])
+  );
   expect(channels).not.toContain('speech:import-ark-samples');
   expect(IPC_CHANNELS.WORKS_CONFIGURE_ENGINE).toBe('works:configure-engine');
   expect(IPC_CHANNELS.SETTINGS_PREFLIGHT_SPEECH).toBe('settings:preflight-speech');
@@ -30,7 +39,9 @@ it('桌面通道唯一且使用域名和短横线操作名', () => {
   expect(IPC_CHANNELS.EPISODES_EXPORT_MIX).toBe('episodes:export-mix');
   expect(new Set(channels).size).toBe(channels.length);
   for (const channel of channels)
-    expect(channel).toMatch(/^(app|window|file|settings|agent|library|works|episodes|speech):[a-z]+(?:-[a-z]+)*$/);
+    expect(channel).toMatch(
+      /^(app|window|file|settings|agent|library|works|episodes|speech|studio-tasks):[a-z]+(?:-[a-z]+)*$/
+    );
   expect(PORT_BRIDGE_TAG).toBe('__foleystage_port__');
 });
 

@@ -474,6 +474,8 @@ export const buildPrepareChunkContext = (params: {
       })),
       actingMemory: relevantMemory,
       ...params.performance,
+      // 收尾明确本次任务边界。前情、档案和舞台说明都不能抵扣本次原句。
+      requiredLineIds: params.performance.lines.map((_, i) => i + 1),
     };
     trimmedSections.splice(0, trimmedSections.length, ...trimmedSections.filter((s) => s === 'workSynopsis'));
     const payload = JSON.stringify(doc);

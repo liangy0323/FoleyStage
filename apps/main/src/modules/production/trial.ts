@@ -19,6 +19,7 @@ import { rootOf, WorkError } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
 import { renderAudio } from './mix-commit';
 import { planAuthorizedScope } from './vocal-planner';
+import { recordingCast } from './recording-cast';
 import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import { executeSendingRequest } from './recordings';
 import {
@@ -177,6 +178,7 @@ export const createTrialActions = (
       estimatedMicros: null,
       references: disclosures,
       compiledPreview: trial.compiledPreview,
+      cast: recordingCast(db, detail, plan.recordSegments),
     };
   },
 

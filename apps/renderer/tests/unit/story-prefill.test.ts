@@ -74,6 +74,7 @@ it('联网命中只发公开简介给模型，保留作者资料且可还原', a
   expect(calls).toHaveLength(2);
   expect(calls[0].manuscript).toBeUndefined();
   expect(calls[1].manuscript?.text).toContain('公开简介');
+  expect(calls[1].manuscript?.fromLookup).toBe(true);
   expect(JSON.stringify(calls)).not.toMatch(/未公开正文|作者手填简介|作者大纲/);
   expect(draft.value.profile).toMatchObject({
     summary: '整理结果',

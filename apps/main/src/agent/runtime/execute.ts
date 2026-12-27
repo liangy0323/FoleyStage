@@ -17,8 +17,8 @@ export const executeTask = async (
   read: (input: ReadInput, signal: AbortSignal) => Promise<string>
 ): Promise<void> => {
   const signal = AbortSignal.any([userSignal, AbortSignal.timeout(task.budget.timeout)]);
-  const performance = task.kind === 'prepare' && task.planFormat === 'performance';
-  const provider = openProvider(task.connection, performance || task.kind === 'story_profile');
+  const jsonObject = task.kind !== 'discussion' && task.kind !== 'voice_prompt';
+  const provider = openProvider(task.connection, jsonObject);
   const resolvedPrompt = resolvePromptForTask(task.kind, { planFormat: task.planFormat });
   const system = resolvedPrompt.systemPrompt;
   const messages: ModelMessage[] = [{ role: 'user', content: task.context }];
@@ -64,15 +64,17 @@ export const executeTask = async (
       let thinking = false;
       let usedTools = false;
       let receipt = readUsage(undefined, null);
-      emit({ type: 'begin', phase: summary ? 'summary' : 'model' });
+      emit({ type: 'begin', phase: summary ? 'summary' : 'model', outputBudget: cap });
       try {
+        const omitTools = summary && task.connection.provider === 'glm';
+        const commentary = new Set<string>();
         const run = streamText({
           model: provider.model,
           providerOptions: provider.providerOptions,
           system,
           messages,
-          tools,
-          toolChoice: summary ? 'none' : undefined,
+          tools: omitTools ? undefined : tools,
+          toolChoice: summary && !omitTools ? 'none' : undefined,
           abortSignal: signal,
           maxRetries: 0,
           maxOutputTokens: cap,
@@ -88,7 +90,10 @@ export const executeTask = async (
             thinking = true;
             emit({ type: 'thinking' });
           }
-          if (part.type === 'text-delta') {
+          // Responses 一步内可能先输出进度说明再输出最终消息，前者不能拼进 JSON。
+          if (part.type === 'text-start' && part.providerMetadata?.openai?.phase === 'commentary')
+            commentary.add(part.id);
+          if (part.type === 'text-delta' && !commentary.has(part.id)) {
             answer += part.text;
             if (answer.length > answerLimit) {
               issue = 'INVALID_OUTPUT';
@@ -100,6 +105,7 @@ export const executeTask = async (
           if (part.type === 'tool-result') usedTools = true;
           if (part.type === 'finish-step') {
             receipt = readUsage(part.usage, provider.trace());
+            receipt.finishReason = part.finishReason;
             finished = part.finishReason === 'stop' || (part.finishReason === 'tool-calls' && usedTools && !summary);
             if (part.finishReason === 'length') {
               receipt.outputLimit = true;
@@ -119,7 +125,7 @@ export const executeTask = async (
       receipt.visibleChars = Array.from(answer).length;
       emit({ type: 'receipt', receipt, failed: false });
       remaining -= receipt.total ?? estimate + cap;
-      if (!usedTools || (step + 1 === task.budget.steps && answer.trim())) {
+      if (!usedTools) {
         return emit({ type: 'complete', text: answer.trim() });
       }
     }
@@ -129,7 +135,8 @@ export const executeTask = async (
       ? 'STOP'
       : signal.aborted
         ? 'TIMEOUT'
-        : (issue ?? (status === 401 || status === 403 ? 'AUTH' : status === 429 ? 'LIMIT' : 'NETWORK'));
+        : (issue ?? (status === 401 || status === 403 ? 'AUTH' : status === 429 ? 'LIMIT'
+          : status === 400 || status === 404 || status === 422 ? 'CONFIG' : 'NETWORK'));
     emit({ type: 'error', code });
   } finally {
     await provider.close();

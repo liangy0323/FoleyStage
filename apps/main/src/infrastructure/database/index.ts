@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isAsyncFunction } from 'node:util/types';
+import { ensureStudioTasks } from '@/modules/studio-tasks/repository';
 import { migrateV2ToV3 } from './migrations/v3-recording-timings';
 import { createPreMigrationBackup, migrateV1ToV2, V1_REQUIRED_GUARDS } from './migrations/v2-production-runs';
 
@@ -188,6 +189,14 @@ const ensureSchema = (db: DatabaseSync, userDataDirectory: string): void => {
   db.exec(
     'CREATE TABLE IF NOT EXISTS voice_cloud_deletions (voice_id TEXT PRIMARY KEY REFERENCES voices(id), request_id TEXT NOT NULL, deleted_at INTEGER NOT NULL) STRICT;'
   );
+  // 旧库仅补独立校对表，不推断曾经的确认，不触碰稿件、录音和回执。
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='episode_speaker_reviews'").get()) {
+    const schema = readFileSync(SCHEMA_PATH, 'utf8');
+    const start = schema.indexOf('CREATE TABLE IF NOT EXISTS episode_speaker_reviews (');
+    const end = schema.indexOf(';', start);
+    if (start < 0 || end < start) throw new DatabaseVersionError();
+    db.exec(schema.slice(start, end + 1));
+  }
   // 同版本已有项目只补充独立的可选声线建议表，不改写任何角色或既有录音。
   db.exec(`CREATE TABLE IF NOT EXISTS character_voice_advice (
   work_id TEXT NOT NULL,
@@ -244,6 +253,7 @@ const openWorkspaceDatabase = (userDataDirectory: string): DatabaseSync => {
   try {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;');
     ensureSchema(db, userDataDirectory);
+    ensureStudioTasks(db);
     if (db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode !== 'wal') {
       throw new Error('无法启用本地数据库的 WAL 日志。');
     }

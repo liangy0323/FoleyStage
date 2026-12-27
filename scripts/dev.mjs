@@ -3,6 +3,7 @@ import { get } from 'node:http';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { styleText } from 'node:util';
+import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
 const pnpm = process.env.npm_execpath;
@@ -155,7 +156,12 @@ try {
   shutdown.signal.throwIfAborted();
   printStage(3, '启动 Electron 桌面端');
   console.log('      退出 Electron 或按 Ctrl+C 结束开发会话');
-  await Promise.race([renderer, runPnpm(['--filter', '@foleystage/main', 'exec', 'electron', '.'], env)]);
+  const desktopEnv = { ...env };
+  delete desktopEnv.FOLEYSTAGE_DEV_ROOT;
+  if (process.env.npm_lifecycle_event === 'dev' && process.env.npm_config_user_agent?.startsWith('pnpm/')) {
+    desktopEnv.FOLEYSTAGE_DEV_ROOT = fileURLToPath(root);
+  }
+  await Promise.race([renderer, runPnpm(['--filter', '@foleystage/main', 'exec', 'electron', '.'], desktopEnv)]);
 } catch (error) {
   if (!shutdown.signal.aborted) {
     console.error(error.message);

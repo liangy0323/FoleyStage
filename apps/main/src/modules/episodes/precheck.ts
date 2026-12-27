@@ -102,6 +102,19 @@ export const precheckEpisodeGenerate = async (
     }
   }
 
+  if (!issues.length && !detail.canRemixOnly) {
+    const pending = detail.speakerReview?.lines.findIndex((r) => !r.confirmed) ?? 0;
+    if (pending >= 0) {
+      const line = detail.lines[pending];
+      issues.push({
+        kind: 'speaker',
+        lineId: line.id,
+        lineIndex: pending,
+        characterId: line.characterId,
+        message: '第 ' + line.position + ' 句台词归属尚未校对。',
+      });
+    }
+  }
   return {
     ok: issues.length === 0,
     voiceRequests: 0,

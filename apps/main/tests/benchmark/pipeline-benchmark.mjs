@@ -17,7 +17,12 @@ import { createInProcessAgentWorker, startLlmReplayServer } from '../support/llm
 const require = createRequire(import.meta.url);
 const FIXTURES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/llm-replay');
 
-const { initializeDatabase, getDatabase, closeDatabase, transaction } = require('../../dist/infrastructure/database/index.js');
+const {
+  initializeDatabase,
+  getDatabase,
+  closeDatabase,
+  transaction,
+} = require('../../dist/infrastructure/database/index.js');
 const { createEpisodesService } = require('../../dist/modules/episodes/index.js');
 const { SpeechService } = require('../../dist/modules/voices/service.js');
 const { SettingsService } = require('../../dist/modules/settings/service.js');
@@ -61,9 +66,11 @@ const seedVoice = async (db, root, workspaceId, name, wav) => {
     db.prepare(
       "UPDATE generation_jobs SET state = 'received', provider_request_id = ?, remote_id = ? WHERE id = ?"
     ).run(`req-${jobId}`, `remote-${jobId}`, jobId);
-    db.prepare(
-      `UPDATE generation_jobs SET state = 'ready', result_asset_id = ?, receipt_json = ? WHERE id = ?`
-    ).run(assetId, JSON.stringify({ durationMs: 2000 }), jobId);
+    db.prepare(`UPDATE generation_jobs SET state = 'ready', result_asset_id = ?, receipt_json = ? WHERE id = ?`).run(
+      assetId,
+      JSON.stringify({ durationMs: 2000 }),
+      jobId
+    );
     db.prepare(
       `INSERT INTO voices(id, kind, name, workspace_id, model, remote_id, version, gender, age_band, style, sample_asset_id, created_at, original_prompt, preview_text, job_id)
        VALUES (?, 'designed', ?, ?, ?, ?, '1', 'male', 'young', '', ?, ?, '基准测试声线', '这是一段用于离线基准测试的标准试镜台词。', ?)`
@@ -93,7 +100,13 @@ const runBenchmark = async () => {
       type: 'addModel',
       provider: 'custom',
       label: '离线基准回放',
-      fields: { model: 'replay-bench', baseUrl: replay.baseUrl, apiKey: 'sk-bench', proxyMode: 'direct', customProxyUrl: '' },
+      fields: {
+        model: 'replay-bench',
+        baseUrl: replay.baseUrl,
+        apiKey: 'sk-bench',
+        proxyMode: 'direct',
+        customProxyUrl: '',
+      },
     });
     await settings.apply({
       type: 'saveSpeech',
@@ -159,7 +172,11 @@ const runBenchmark = async () => {
     if (prep.state !== 'succeeded') throw new Error(`Prepare failed: ${JSON.stringify(prep)}`);
     replay.assertConsumed();
 
-    const step = db.prepare("SELECT prompt_version, first_response_ms, context_meta_json, total_tokens FROM ai_steps WHERE kind = 'model'").get();
+    const step = db
+      .prepare(
+        "SELECT prompt_version, first_response_ms, context_meta_json, total_tokens FROM ai_steps WHERE kind = 'model'"
+      )
+      .get();
     const contextMeta = JSON.parse(String(step.context_meta_json));
 
     // 绑定所有角色音色 + 将待匹配音效设为 AI 生成
@@ -176,6 +193,12 @@ const runBenchmark = async () => {
       generateCueIds: cueIds,
     });
     const readyDetail = await episodes.get(workId, episodeId);
+    await episodes.reviewSpeakers({
+      workId,
+      episodeId,
+      baseScriptRev: readyDetail.episode.scriptRev,
+      action: 'confirm',
+    });
 
     // 2. 制作阶段基准（预检 + 音效 + 配音下载校验 + 48kHz 混音）
     const tPlanStart = performance.now();

@@ -222,31 +222,38 @@ if (!process.versions.electron) {
           "CREATE TEMP TRIGGER simulate_save_failure BEFORE INSERT ON voices WHEN NEW.name='第一次保存失败' BEGIN SELECT RAISE(ABORT,'test'); END"
         );
       }
-      if (phase === 'library') {
-        await seedLibrary(getDatabase(), bytes);
-        const avatar = require('@foleystage/shared').ARK_AVATAR_BASE + 'fixture.png';
+      const avatar = require('@foleystage/shared').ARK_AVATAR_BASE + 'fixture.png';
+      let catalogCalls = 0, avatarLoads = 0, sampleCalls = 0;
+      if (studio || managing) {
+        const { MockAgent, setGlobalDispatcher } = require('undici');
+        const mock = new MockAgent();
+        mock.disableNetConnect();
+        mock.enableNetConnect(/^127\.0\.0\.1:/);
+        mock.get('https://open.volcengineapi.com').intercept({
+          method: 'POST', path: '/?Action=ListSpeakers&Version=2025-05-20',
+          body: JSON.stringify({ ResourceIDs: ['seed-tts-2.0'], Page: 1, Limit: 30 }),
+        }).reply(200, () => {
+          catalogCalls++;
+          return { Result: { Total: 1, Speakers: [{
+            VoiceType: 'zh_male_xuanyijieshuo_uranus_bigtts', Avatar: avatar,
+            TrialURL: 'https://lf3-static.bytednsdoc.com/mock.wav',
+          }] } };
+        }).persist();
+        mock.get('https://lf3-static.bytednsdoc.com').intercept({ method: 'GET', path: '/mock.wav' })
+          .reply(200, () => {
+            sampleCalls++;
+            return bytes;
+          });
+        setGlobalDispatcher(mock);
         const image = require('electron').nativeImage.createFromBitmap(Buffer.alloc(16, 255), { width: 2, height: 2 });
-        win.webContents.session.protocol.handle('https', (request) =>
-          request.url === avatar
-            ? new Response(image.toPNG(), { headers: { 'Content-Type': 'image/png' } })
-            : new Response(null, { status: 404 })
-        );
-        getDatabase().prepare('INSERT INTO ark_speaker_samples(voice_id,avatar_url) VALUES(?,?)')
-          .run('ark:zh_male_xuanyijieshuo_uranus_bigtts',avatar);
+        win.webContents.session.protocol.handle('https', (request) => {
+          if (request.url !== avatar) return new Response(null, { status: 404 });
+          avatarLoads++;
+          return new Response(image.toPNG(), { headers: { 'Content-Type': 'image/png' } });
+        });
       }
+      if (phase === 'library') await seedLibrary(getDatabase(), bytes);
       if (studio) {
-        if (phase === 'studio') {
-          const { MockAgent, setGlobalDispatcher } = require('undici');
-          const mock = new MockAgent();
-          mock.disableNetConnect();
-          mock.enableNetConnect(/^127\.0\.0\.1:/);
-          mock.get('https://open.volcengineapi.com').intercept({
-            method: 'POST', path: '/?Action=ListSpeakers&Version=2025-05-20',
-          }).reply(200, { Result: { Total: 1, Speakers: [
-            { VoiceType: 'zh_male_xuanyijieshuo_uranus_bigtts', TrialURL: 'https://lf3-static.bytednsdoc.com/mock.wav' },
-          ] } });
-          setGlobalDispatcher(mock);
-        }
         delete process.env.FOLEYSTAGE_UPDATE_URL;
         win.setContentSize(...(phase !== 'studio-restart' ? [1366, 768] : [1920, 1080]));
         if (phase === 'studio') {
@@ -266,7 +273,7 @@ if (!process.versions.electron) {
         }
       }
       await win.loadURL(DEV_RENDERER_URL);
-      const check = async (mode, checkLibraries, checkSettings) => {
+      const check = async (mode, checkLibraries, checkSettings, expectedAvatar) => {
         const reopen = mode === 'restart';
         const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const find = (selector, text = '') =>
@@ -302,13 +309,24 @@ if (!process.versions.electron) {
         await wait(() => find('.entry-card', '音色设计'), '首页');
         await wait(() => document.body.innerText.includes('我的音色'), '工作台统计');
         if (window.__FOLEYSTAGE_DEV__) throw Error('正式端出现演示入口');
-        if (mode.startsWith('studio')) return checkSettings(mode, { click, wait, find, input, delay });
+        const openArk = async () => {
+          await click('.voice-hub__engines button', '火山');
+          await wait(() => {
+            const img = find('.voice-card', '悬疑解说')?.querySelector('.voice-card__cover img');
+            return img?.currentSrc === expectedAvatar && img.complete && img.naturalWidth === 2 && img.naturalHeight === 2;
+          }, '进入火山库即显示目录接口返回的官方头像');
+          const { ark } = await window.electronAPI.settings.read();
+          if (ark.catalogCount !== 1 || ark.sampleCount !== 1 || ark.avatarCount !== 1)
+            throw Error('火山音色目录、试听与头像未同步');
+        };
+        if (mode.startsWith('studio')) return checkSettings(mode, { click, wait, find, input, delay, openArk });
         if (mode.startsWith('library'))
           return checkLibraries(mode, {
             wait,
             click,
             find,
             input,
+            openArk,
             playback: () => ({ played, duration: lastDuration }),
           });
         const count = () => find('.studio-overview__stat', '我的音色')?.querySelector('strong')?.textContent;
@@ -564,9 +582,18 @@ if (!process.versions.electron) {
           checkLibrary.toString() +
           ',' +
           checkStudio.toString() +
+          ',' +
+          JSON.stringify(avatar) +
           ')',
         true
       );
+      if (phase === 'studio' || phase === 'library') {
+        assert.ok(avatarLoads > 0, '未加载模拟官方头像');
+        if (phase === 'library') assert.equal(catalogCalls, 1, '旧配置首次进库只补同步一次');
+        else assert.ok(catalogCalls >= 2, '首次保存与删除后重新保存均应自动同步');
+        console.log('火山内置音色', phase, { catalogCalls, avatarLoads, sampleCalls });
+      }
+      assert.equal(sampleCalls, phase === 'library' ? 1 : 0, '只在点击试听时下载样音');
       if (studio) {
         assert.deepEqual([posts, downloads], [0, 0]);
         assert.equal(chatCalls, phase === 'studio' ? 1 : 0);

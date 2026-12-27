@@ -1,7 +1,7 @@
 /**
  * S7.7–S7.9 双启动隔离 Electron 冒烟测试：
  * - S7.7：导演台点击「导出成片」，验证 WAV+LRC、MP3 320、分轨包真实导出、同名不覆盖、不可写目录报错重试（零语音请求）；
- * - S7.8：新建有声剧粘贴 192 章整本原稿 → 联网搜索缺作者补填并采用首版档案 → 确认分集 50 项分页下全选操作全部 192 项 → 暂时跳过 → 作品空间故事档案 AI 编剧放弃与采纳 → 手建 1 集后「继续确认分集」续编集号；
+ * - S7.8：新建有声剧粘贴 192 章整本原稿 → 输入作者联网查书并自动补全空白 → 确认分集 50 项分页下全选操作全部 192 项 → 暂时跳过 → 作品空间故事档案 AI 编剧放弃与采纳；
  * - S7.9：整本选角采样前 3 集提取角色与保存、原稿目录切换查看、退出重启后全部数据与外部导出文件留存且零云端请求。
  */
 import assert from 'node:assert/strict';
@@ -80,7 +80,13 @@ if (!process.versions.electron) {
       const { initializeDatabase, getDatabase, closeDatabase } = require('../../dist/infrastructure/database/index.js');
       const { SettingsService } = require('../../dist/modules/settings/service.js');
       const { systemSecretCodec } = require('../../dist/modules/settings/secrets.js');
-      require('../../dist/modules/books/search.js').lookupPublishedBook = async () => ({url:'https://openlibrary.org/works/OL1W',excerpt:'公开书目简介'});
+      // 按验收书名及作者接入本地书目替身。章节、人物及简介均为合成测试数据。
+      let bookLookups = 0;
+      require('../../dist/modules/books/search.js').lookupPublishedBook = async (title, author) => {
+        assert.deepEqual([title, author], ['阴间神探', '道门老九']);
+        bookLookups++;
+        return { url: 'https://openlibrary.org/works/OL1W', excerpt: '公开书目简介' };
+      };
       const { createWorksService } = require('../../dist/modules/works/index.js');
       const { createEpisodesService } = require('../../dist/modules/episodes/index.js');
       const { storeAudio } = require('../../dist/infrastructure/storage/index.js');
@@ -161,8 +167,24 @@ if (!process.versions.electron) {
               directorIntro: '简洁紧凑。',
               scenes: [{ id: 's1', context: '旧宅', direction: '克制低声' }],
               lines: [
-                { id: 'L01', sceneId: 's1', speakerType: 'narrator', speakerName: '旁白', body: '门外响了两下。', sourceQuote: '门外响了两下。', direction: '低缓起句' },
-                { id: 'L02', sceneId: 's1', speakerType: 'character', speakerName: '林夏', body: '你不是说他不回来吗？', sourceQuote: '你不是说他不回来吗？', direction: '压低质问' },
+                {
+                  id: 'L01',
+                  sceneId: 's1',
+                  speakerType: 'narrator',
+                  speakerName: '旁白',
+                  body: '门外响了两下。',
+                  sourceQuote: '门外响了两下。',
+                  direction: '低缓起句',
+                },
+                {
+                  id: 'L02',
+                  sceneId: 's1',
+                  speakerType: 'character',
+                  speakerName: '林夏',
+                  body: '你不是说他不回来吗？',
+                  sourceQuote: '你不是说他不回来吗？',
+                  direction: '压低质问',
+                },
               ],
               segments: [
                 { id: 'seg1', lineIds: ['L01'], reason: '开场旁白' },
@@ -173,13 +195,25 @@ if (!process.versions.electron) {
             return;
           }
 
-          if ('title' in ctx && 'author' in ctx && !('currentOutlineMd' in ctx)) {
-            assert.deepEqual(Object.keys(ctx).sort(), ['author', 'evidence', 'title'], '查书使用书名、作者和公开资料');
+          if (ctx.source?.text.startsWith('【公开书目简介】')) {
+            assert.deepEqual(
+              ctx,
+              {
+                workTitle: '阴间神探',
+                author: '道门老九',
+                currentOutlineMd: '',
+                source: { part: 1, total: 1, text: '【公开书目简介】\n公开书目简介' },
+              },
+              '查书只使用书名、作者和公开资料'
+            );
             sendSseJson(res, {
-              found: true,
-              summary: '一本一百九十二章的长篇悬疑推理作品，双线交织。',
-              outlineMd: '# 《百九二章秘录》故事档案\n- 作者：幕声\n- 主线：围绕老城钟楼展开的连环谜案。',
-              sourceNote: '仅据书名与作者核对公开资料整理。',
+              profile: {
+                summary: '来自公开资料的梗概。',
+                tone: '推理',
+                notes: '',
+                people: [{ name: '罗一凡', age: '四十岁', gender: '男', relation: '警察', evidence: '公开书目简介' }],
+              },
+              review: '请核对公开资料。',
             });
             return;
           }
@@ -187,8 +221,12 @@ if (!process.versions.electron) {
           if (ctx.source) {
             sendSseJson(res, {
               profile: {
-                summary: '罗一凡调查老城钟楼的秘密。', tone: '悬疑', notes: '留意铁门。',
-                people: [{ name: '罗一凡', age: '', gender: '', relation: '调查者', evidence: '罗一凡推开老城钟楼的铁门' }],
+                summary: '罗一凡调查老城钟楼的秘密。',
+                tone: '悬疑',
+                notes: '留意铁门。',
+                people: [
+                  { name: '罗一凡', age: '', gender: '', relation: '调查者', evidence: '罗一凡推开老城钟楼的铁门' },
+                ],
               },
               review: '罗一凡的年龄尚未说明。',
             });
@@ -223,7 +261,7 @@ if (!process.versions.electron) {
 
         if (req.method === 'GET' && parsed.pathname === '/__test/state') {
           const exportCount = Number(db.prepare('SELECT count(*) AS n FROM exports').get()?.n ?? 0);
-          const bookWork = db.prepare("SELECT id, book_rev, outline_md FROM works WHERE title = '百九二章秘录'").get();
+          const bookWork = db.prepare("SELECT id, book_rev, outline_md FROM works WHERE title = '阴间神探'").get();
           const bookEpCount = bookWork
             ? Number(db.prepare('SELECT count(*) AS n FROM episodes WHERE work_id = ?').get(bookWork.id)?.n ?? 0)
             : 0;
@@ -237,6 +275,7 @@ if (!process.versions.electron) {
             JSON.stringify({
               speechCalls,
               llmCalls,
+              bookLookups,
               exportCount,
               exportOutDir,
               blockedFile,
@@ -267,7 +306,10 @@ if (!process.versions.electron) {
           return;
         }
 
-        const target = path.resolve(dist, parsed.pathname === '/' ? 'index.html' : parsed.pathname.slice(1));
+        const target = path.resolve(
+          dist,
+          parsed.pathname === '/' ? 'index.html' : decodeURIComponent(parsed.pathname.slice(1))
+        );
         if (!target.startsWith(dist + path.sep)) {
           res.writeHead(404);
           res.end();
@@ -283,6 +325,7 @@ if (!process.versions.electron) {
             '.png': 'image/png',
             '.webp': 'image/webp',
             '.ico': 'image/x-icon',
+            '.mp3': 'audio/mpeg',
           };
           res.setHeader('Content-Type', mime[path.extname(target)] ?? 'application/octet-stream');
           res.end(bytes);
@@ -348,7 +391,8 @@ if (!process.versions.electron) {
         const { utilityProcess } = require('electron');
         const { getAgentWorkerPath } = require('../../dist/utils/index.js');
         const episodes = createEpisodesService(db, settings, {
-          launchWorker: () => utilityProcess.fork(getAgentWorkerPath(), [], { serviceName: 'FoleyStage AI', stdio: 'ignore' }),
+          launchWorker: () =>
+            utilityProcess.fork(getAgentWorkerPath(), [], { serviceName: 'FoleyStage AI', stdio: 'ignore' }),
         });
         const ep = await episodes.createSingle({
           workId: work.id,
@@ -356,9 +400,18 @@ if (!process.versions.electron) {
           mode: 'script',
           manuscriptText: '旁白：门外响了两下。\n林夏：你不是说他不回来吗？',
         });
-        const prep = await episodes.prepare({ compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId }, () => {});
+        const prep = await episodes.prepare(
+          { compactPlan: false, operationId: randomUUID(), workId: work.id, episodeId: ep.episodeId },
+          () => {}
+        );
         assert.equal(prep.state, 'succeeded', `prepare failed: ${JSON.stringify(prep)}`);
         const d1 = await episodes.get(work.id, ep.episodeId);
+        await episodes.reviewSpeakers({
+          workId: work.id,
+          episodeId: ep.episodeId,
+          baseScriptRev: d1.episode.scriptRev,
+          action: 'confirm',
+        });
         const plan = await episodes.planEpisodeProduce({
           workId: work.id,
           episodeId: ep.episodeId,
@@ -463,11 +516,32 @@ if (!process.versions.electron) {
 
         if (mode === 'full-flow') {
           const st0 = await state();
+          const clips = await Promise.all(
+            ['剧本完成提示音', '有声剧制作完成提示音'].map(
+              (name) =>
+                new Promise((resolve, reject) => {
+                  const clip = new Audio('./voice/' + name + '.mp3');
+                  clip.onplaying = () => {
+                    clip.pause();
+                    resolve(clip.duration);
+                  };
+                  clip.onerror = () => reject(new Error('开发环境提示音读取失败'));
+                  clip.play().catch(reject);
+                })
+            )
+          );
+          assertOk(
+            clips.every((seconds) => seconds > 5 && seconds < 6),
+            '开发页面可加载两种完成音'
+          );
 
           // === S7.7 成片导出 UI 全链路 ===
           const cont = await wait(() => find('.recent-card__continue', '继续制作'), '首页展示继续制作');
           cont.click();
-          await wait(() => find('.episode-stage') && Boolean(find('.base-page-header button', '导出成片')), '进入导演台');
+          await wait(
+            () => find('.episode-stage') && Boolean(find('.base-page-header button', '导出成片')),
+            '进入导演台'
+          );
           const exportBtn = find('.base-page-header button', '导出成片');
           assertOk(!exportBtn.disabled, '已生成状态导出成片按钮应启用');
           exportBtn.click();
@@ -476,7 +550,9 @@ if (!process.versions.electron) {
           // 先填入不可写路径验证报错不记录
           setField(expDlg.querySelector('input[aria-label="导出目录"]'), st0.blockedFile);
           await delay(50);
-          [...expDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('开始导出')).click();
+          [...expDlg.querySelectorAll('.base-dialog__footer button')]
+            .find((b) => b.innerText.includes('开始导出'))
+            .click();
           const exportedDialog = async (text) => {
             await wait(() => findDialog('导出成片')?.innerText.includes(text), text);
             return findDialog('导出成片');
@@ -486,7 +562,9 @@ if (!process.versions.electron) {
           // 换回可写目录，导出默认 WAV + LRC
           setField(expDlg.querySelector('input[aria-label="导出目录"]'), st0.exportOutDir);
           await delay(50);
-          [...expDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('重试导出')).click();
+          [...expDlg.querySelectorAll('.base-dialog__footer button')]
+            .find((b) => b.innerText.includes('重试导出'))
+            .click();
           await wait(() => find('.studio-progress h2', '正在导出成片'), '展示导出进度卡');
           await wait(() => find('.studio-progress__detail', '核对目录'), '收到主进程的导出阶段');
           find('.studio-progress__stop[aria-label="取消导出"]').click();
@@ -506,12 +584,19 @@ if (!process.versions.electron) {
           // 再切分轨包导出
           [...expDlg.querySelectorAll('.base-segmented__item')].find((b) => b.innerText.includes('分轨包')).click();
           await delay(50);
-          [...expDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('再次导出')).click();
+          [...expDlg.querySelectorAll('.base-dialog__footer button')]
+            .find((b) => b.innerText.includes('再次导出'))
+            .click();
           expDlg = await exportedDialog('01-人声.wav');
 
           let st = await state();
-          assertOk(st.speechCalls === 0 && st.wavExists && st.lrcExists && st.stemsExists && st.exportCount === 2, `S7.7 导出断言失败：${JSON.stringify(st)}`);
-          [...expDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.trim() === '关闭').click();
+          assertOk(
+            st.speechCalls === 0 && st.wavExists && st.lrcExists && st.stemsExists && st.exportCount === 2,
+            `S7.7 导出断言失败：${JSON.stringify(st)}`
+          );
+          [...expDlg.querySelectorAll('.base-dialog__footer button')]
+            .find((b) => b.innerText.trim() === '关闭')
+            .click();
           await wait(() => !findDialog('导出成片'), '关闭导出弹窗');
 
           // === S7.8 整本导入（192 章全选 + 联网查书 + 暂时跳过 + 故事档案 AI 编剧）===
@@ -526,7 +611,7 @@ if (!process.versions.electron) {
             book192 += `第${i}章 秘录${i}\n罗一凡推开老城钟楼的铁门，查看第${i}个线索。\n`;
           }
           setField(document.querySelector('textarea[aria-label="原稿正文"]'), book192);
-          setField(document.querySelector('input[aria-label="作品名称"]'), '百九二章秘录');
+          setField(document.querySelector('input[aria-label="作品名称"]'), '阴间神探');
           await wait(() => document.body.innerText.includes('确认分集 · 192'), '本地识别出 192 章');
 
           const story = () => document.querySelector('.story-review');
@@ -540,41 +625,69 @@ if (!process.versions.electron) {
           await wait(() => story().innerText.includes('已加入'), '已有 TXT 资料可直接导入');
           fill().click();
           await wait(() => story().innerText.includes('罗一凡的年龄尚未说明'), '展示仅需核对的问题');
-          if (!story().querySelector('textarea').value.includes('老城钟楼') ||
-              story().querySelector('[aria-label="人物姓名"]').value !== '罗一凡' ||
-              story().querySelector('[aria-label="年龄"]').value !== '' ||
-              document.querySelector('.engine-picker')) throw new Error('预填资料不正确或越过了作者确认');
+          if (
+            !story().querySelector('textarea').value.includes('老城钟楼') ||
+            story().querySelector('[aria-label="人物姓名"]').value !== '罗一凡' ||
+            story().querySelector('[aria-label="年龄"]').value !== '' ||
+            document.querySelector('.engine-picker')
+          )
+            throw new Error('预填资料不正确或越过了作者确认');
           story().scrollIntoView({ block: 'start' });
           await wait(() => !document.body.innerText.includes('已导出至'), '导出提示消失后核对表单');
           await shot('04-story-prefill-1366x768.png');
           find('.story-review button', '还原').click();
-          await wait(() => !story().querySelector('[aria-label="人物姓名"]') && !story().querySelector('textarea').value, '还原填写前的草稿');
+          await wait(
+            () => !story().querySelector('[aria-label="人物姓名"]') && !story().querySelector('textarea').value,
+            '还原填写前的草稿'
+          );
 
           assertOk(story().innerText.includes('已加入'), '还原时保留导入资料');
           fill().click();
           await wait(() => story().querySelector('[aria-label="人物姓名"]'), '可以再次预填');
           setField(story().querySelector('[aria-label="年龄"]'), '三十岁');
 
-          // 展开更多作品信息 -> 点击联网搜索 -> 缺作者补作者「幕声」-> 确认采用首版档案
+          // 补作者后只点一次，命中即自动补充空白。用户已有字段及原稿整理结果必须优先保留。
+          const webBtn = () => find('.story-review button', '联网搜索并填写');
+          assertOk(webBtn()?.disabled, '缺作者不允许发起搜索');
           document.querySelector('.work-create__more summary').click();
-          const webBtn = await wait(() => find('.work-create__more button', '联网搜索'), '展示联网搜索按钮');
-          webBtn.click();
-          const authDlg = await wait(() => findDialog('补充作者信息'), '缺作者弹出补填框');
-          setField(authDlg.querySelector('input[aria-label="补充作者姓名"]'), '幕声');
-          await delay(50);
-          [...authDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('开始搜索')).click();
-          const resDlg = await wait(() => findDialog('核对作品资料'), '展示查书结果');
-          await wait(() => resDlg.innerText.includes('确认采用'), '查书结果可采用');
-          [...resDlg.querySelectorAll('.base-dialog__footer button')].find((b) => b.innerText.includes('确认采用')).click();
-          await wait(() => !findDialog('核对作品资料'), '已采用首版档案');
-
-          assertOk(story().querySelector('[aria-label="年龄"]')?.value === '三十岁', '采用联网资料保留手填年龄');
-          find('.story-review button','确认故事档案').click();
-          (await wait(()=>document.querySelector('.engine-picker input[value="qwen"]'),'档案确认后选择引擎')).click();
+          const synopsis = document.querySelector('[aria-label="作品简介"]');
+          setField(synopsis, '保留已有作品简介。');
+          setField(story().querySelector('[aria-label="作者"]'), '道门老九');
+          await wait(() => !webBtn()?.disabled, '输入作者后可联网搜索');
+          const beforeSearch = await state();
+          webBtn().click();
+          await wait(() => story().innerText.includes('已根据公开简介补充档案'), '联网匹配后直接填写');
+          const afterSearch = await state();
+          assertOk(
+            afterSearch.bookLookups === 1 && afterSearch.llmCalls === beforeSearch.llmCalls + 1,
+            '只搜索一次、自动调用一次模型'
+          );
+          assertOk(
+            story().querySelector('.story-review__evidence a')?.href === 'https://openlibrary.org/works/OL1W',
+            '保留公开资料来源'
+          );
+          assertOk(story().querySelector('[aria-label="性别"]')?.value === '男', '只补充空白字段');
+          assertOk(story().querySelector('[aria-label="年龄"]')?.value === '三十岁', '保留手填年龄');
+          assertOk(story().querySelector('[aria-label="身份与关系"]')?.value === '调查者', '保留原稿关系');
+          assertOk(
+            story().querySelector('[aria-label="故事梗概"]')?.value === '罗一凡调查老城钟楼的秘密。',
+            '保留已有故事梗概'
+          );
+          assertOk(
+            synopsis.value === '保留已有作品简介。' && !document.querySelector('.engine-picker'),
+            '保留简介并等待作者确认'
+          );
+          find('.story-review button', '确认故事档案').click();
+          (
+            await wait(() => document.querySelector('.engine-picker input[value="qwen"]'), '档案确认后选择引擎')
+          ).click();
           await delay(80);
           // 点「下一步 · 确认分集」-> 仅加载前 50 项，全选操作仍准确覆盖全部 192 项 -> 点「暂时跳过」
           find('.work-create footer button', '下一步 · 确认分集').click();
-          await wait(() => find('.book-review') && document.body.innerText.includes('已选 192 / 192 集'), '进入确认分集并全选 192 集');
+          await wait(
+            () => find('.book-review') && document.body.innerText.includes('已选 192 / 192 集'),
+            '进入确认分集并全选 192 集'
+          );
           assertOk(list('.book-review__row').length === 50, '首屏仅渲染 50 项保持流畅');
           // 点全选取消全部 192 -> 再点全选恢复全部 192
           const toggleAllBox = document.querySelector('.book-review__toolbar input[type="checkbox"]');
@@ -594,7 +707,7 @@ if (!process.versions.electron) {
 
           // 切到故事档案 -> AI 编剧讨论 -> 先放弃再采纳 -> 版本升级到第 2 版
           find('.work-space__bar .base-segmented__item', '故事档案').click();
-          await wait(() => find('.story-partner', '百九二章秘录'), '展示带入的首版故事档案');
+          await wait(() => find('.story-partner', '阴间神探'), '展示带入的首版故事档案');
           assertOk(find('.story-partner', '三十岁'), '创建后保留核对过的人物');
           find('.story-partner__ideas button', '把悬念提前').click();
           await wait(() => Boolean(find('.story-partner__footer button', '采纳调整')), 'AI 编剧给出调整预览');
@@ -609,14 +722,26 @@ if (!process.versions.electron) {
           // === S7.9 恢复确认分集 -> 角色与音色采样前 3 集 -> 确认创建 190 集 ===
           find('.work-space__bar .base-segmented__item', '剧集').click();
           (await wait(() => find('.work-space__continue button', '继续确认分集'), '看到继续确认分集')).click();
-          await wait(() => find('.book-review') && document.body.innerText.includes('已选 190 / 192 集'), '恢复时保留 190 集勾选状态');
+          await wait(
+            () => find('.book-review') && document.body.innerText.includes('已选 190 / 192 集'),
+            '恢复时保留 190 集勾选状态'
+          );
           find('.book-review__footer button', '下一步 · 角色与音色').click();
-          await wait(() => find('.role-review') && document.body.innerText.includes('罗一凡'), '采样前 3 集提取出角色罗一凡');
+          await wait(
+            () => find('.role-review') && document.body.innerText.includes('罗一凡'),
+            '采样前 3 集提取出角色罗一凡'
+          );
           find('footer button', '确认创建 190 集').click();
 
-          await wait(() => find('.work-space') && document.body.innerText.includes('剧集 190'), '确认创建全部 190 集成功');
+          await wait(
+            () => find('.work-space') && document.body.innerText.includes('剧集 190'),
+            '确认创建全部 190 集成功'
+          );
           st = await state();
-          assertOk(st.bookEpCount === 190 && st.bookRev === 2 && st.speechCalls === 0, `整本终态校验失败：${JSON.stringify(st)}`);
+          assertOk(
+            st.bookEpCount === 190 && st.bookRev === 2 && st.speechCalls === 0,
+            `整本终态校验失败：${JSON.stringify(st)}`
+          );
           return 'full-flow-ok';
         }
 

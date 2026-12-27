@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { MODEL_PRESETS, getThinkingCapability } from '@foleystage/shared';
+import { MODEL_PRESETS, PRESET_PROVIDERS, getThinkingCapability } from '@foleystage/shared';
 import type {
   ArkSpeechDraft,
   ChatModelSettings,
   ModelProvider,
+  PresetProvider,
   ServiceProxy,
   SettingsSnapshot,
   SettingsChange,
@@ -22,13 +23,12 @@ import { SettingsError, parseChange, workspaceId, httpAddress, resolveProxy, nor
 
 // 固定标识只用于一个加密的 AK/SK 对，绝不借用方舟合成密钥。
 const speakerSecretId = 'volcengine.list-speakers';
-const presetIds = Object.keys(MODEL_PRESETS) as ModelProvider[];
 const proxyMode = (mode: unknown): ServiceProxy['proxyMode'] =>
   mode === 'independent' ? 'custom' : mode === 'global' ? 'global' : 'direct';
 const dbMode = (service: ServiceProxy): string => (service.proxyMode === 'custom' ? 'independent' : service.proxyMode);
 const independentAddress = (service: ServiceProxy): string | null =>
   service.proxyMode === 'custom' ? httpAddress(service.customProxyUrl, true) : null;
-const template = (provider: ModelProvider): ChatModelSettings => {
+const template = (provider: PresetProvider): ChatModelSettings => {
   const [label, model, baseUrl] = MODEL_PRESETS[provider];
   return {
     id: provider,
@@ -87,7 +87,9 @@ export class SettingsService {
    */
   read(): SettingsSnapshot {
     const row = this.preferences();
-    const counts = this.db.prepare('SELECT count(*) total, count(sample_url) samples FROM ark_speaker_samples').get()!;
+    const counts = this.db
+      .prepare('SELECT count(*) total, count(avatar_url) avatars, count(sample_url) samples FROM ark_speaker_samples')
+      .get()!;
     const ark = this.db.prepare('SELECT proxy_mode,proxy_address FROM ark_speech_settings WHERE id=1').get();
     const saved = this.db
       .prepare(
@@ -107,7 +109,7 @@ export class SettingsService {
         provider,
         model,
         baseUrl: String(item.endpoint),
-        preset: item.preset_key !== null,
+        preset: item.preset_key !== null && provider !== 'ollama',
         configured: true,
         hasKey: !!item.has_key,
         proxyMode: proxyMode(item.proxy_mode),
@@ -119,7 +121,7 @@ export class SettingsService {
     return {
       models: [
         ...models.filter((m) => !m.preset),
-        ...presetIds.map((id) => models.find((m) => m.id === id) ?? template(id)),
+        ...PRESET_PROVIDERS.map((id) => models.find((m) => m.id === id) ?? template(id)),
       ],
       activeModelId: row.default_chat as string | null,
       globalProxyUrl: String(row.global_proxy ?? 'http://127.0.0.1:7897'),
@@ -127,6 +129,7 @@ export class SettingsService {
         hasKey: !!ark,
         hasAccessKeys: !!this.db.prepare('SELECT 1 FROM settings_secrets WHERE id=?').get(speakerSecretId),
         catalogCount: Number(counts.total),
+        avatarCount: Number(counts.avatars),
         sampleCount: Number(counts.samples),
         proxyMode: proxyMode(ark?.proxy_mode),
         customProxyUrl: String(ark?.proxy_address ?? ''),
@@ -226,7 +229,7 @@ export class SettingsService {
       .prepare(
         `INSERT INTO chat_models(id,label,provider,preset_key,sort_order,model,endpoint,secret_ref,proxy_mode,proxy_address)
       VALUES (?,?,?,?,(SELECT coalesce(max(sort_order),0)+1 FROM chat_models),?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET model=excluded.model,endpoint=excluded.endpoint,secret_ref=excluded.secret_ref,
+      ON CONFLICT(id) DO UPDATE SET label=excluded.label,model=excluded.model,endpoint=excluded.endpoint,secret_ref=excluded.secret_ref,
       proxy_mode=excluded.proxy_mode,proxy_address=excluded.proxy_address`
       )
       .run(
@@ -301,6 +304,7 @@ export class SettingsService {
         return;
       }
       case 'addModel': {
+        if (change.provider === 'ollama') throw new SettingsError('该服务商已不再提供新建入口。');
         const label = change.label || change.fields.model;
         if (state.models.some((m) => m.label.toLowerCase() === label.toLowerCase()))
           throw new SettingsError('模型名称已存在，请更换显示名称。');
@@ -319,6 +323,9 @@ export class SettingsService {
         return;
       case 'updateModel': {
         const next = { ...current, ...change.fields };
+        next.label = next.label?.trim() || next.model;
+        if (next.label !== current.label && state.models.some((m) => m.id !== current.id && m.label.toLowerCase() === next.label.toLowerCase()))
+          throw new SettingsError('模型名称已存在，请更换显示名称。');
         const endpointChanged = httpAddress(next.baseUrl) !== current.baseUrl;
         if (endpointChanged && current.hasKey && key === undefined)
           throw new SettingsError('接口地址已更改，请重新填写或清除密钥。');

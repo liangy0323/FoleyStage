@@ -12,6 +12,8 @@ export type ModelProvider =
   | 'anthropic'
   | 'ollama'
   | 'custom';
+/** 已保存的本机配置仍可使用，不再提供新建入口。 */
+export type PresetProvider = Exclude<ModelProvider, 'ollama'>;
 export type ThinkingEffort = 'off' | 'on' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /**
@@ -34,6 +36,8 @@ export interface ServiceProxy {
  * 新增或编辑时的模型字段。省略 apiKey 表示沿用，空串表示清除。
  */
 export interface ModelFields extends ServiceProxy {
+  /** 编辑时可修改显示名称，留空则使用模型 ID。 */
+  label?: string;
   model: string;
   baseUrl: string;
   apiKey?: string;
@@ -92,7 +96,13 @@ export interface SettingsSnapshot extends StudioPreferences {
   activeModelId: string | null;
   globalProxyUrl: string;
   speech: Omit<SpeechDraft, 'apiKey'> & { hasKey: boolean };
-  ark: ServiceProxy & { hasKey: boolean; hasAccessKeys: boolean; catalogCount: number; sampleCount: number };
+  ark: ServiceProxy & {
+    hasKey: boolean;
+    hasAccessKeys: boolean;
+    catalogCount: number;
+    avatarCount: number;
+    sampleCount: number;
+  };
 }
 
 /**

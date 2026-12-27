@@ -1,3 +1,4 @@
+import { logDiagnostic } from '@/infrastructure/logging';
 import { estimateRecordingLineMs } from '@/utils/modules/recording-boundaries';
 import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import { createHash, randomUUID } from 'node:crypto';
@@ -100,6 +101,7 @@ const updateLineSchema = z
   );
 
 const batchAssignSchema = z.strictObject({
+  includeAssigned: z.boolean().optional(),
   workId: idSchema,
   episodeId: idSchema,
   baseScriptRev: z.number().int().positive(),
@@ -342,6 +344,12 @@ export const updateEpisodeLine = async (
   }
 
   transaction(db, () => {
+    if (
+      db
+        .prepare('SELECT script_rev FROM episodes WHERE work_id=? AND id=? AND archived_at IS NULL')
+        .get(input.workId, input.episodeId)?.script_rev !== input.baseScriptRev
+    )
+      throw new WorkError('剧本版本已更新，请刷新后再校对。');
     let nextCharacterId = targetLine.characterId;
     let nextPublicName = targetLine.publicName;
     let nextUnresolvedName = targetLine.unresolvedName;
@@ -374,8 +382,9 @@ export const updateEpisodeLine = async (
     }
 
     const nextDirection = input.direction !== undefined ? input.direction.trim() : targetLine.direction;
-    const nextManualFields =
-      input.direction !== undefined ? [...new Set([...targetLine.manualFields, 'direction'])] : targetLine.manualFields;
+    const nextManualFields = new Set(targetLine.manualFields);
+    if (input.direction !== undefined) nextManualFields.add('direction');
+    if (input.characterId || input.newCharacterName) nextManualFields.add('speaker');
 
     const updatedLines = current.lines.map((line) =>
       line.id === input.lineId
@@ -385,7 +394,11 @@ export const updateEpisodeLine = async (
             publicName: nextPublicName,
             unresolvedName: nextUnresolvedName,
             direction: nextDirection,
-            manualFields: nextManualFields,
+            manualFields: [...nextManualFields],
+            listeners:
+              nextCharacterId === line.characterId
+                ? line.listeners
+                : line.listeners.filter((id) => id !== nextCharacterId),
           }
         : line
     );
@@ -408,6 +421,16 @@ export const updateEpisodeLine = async (
 
   const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
   if (!refreshed) throw new WorkError('单集已不存在。');
+  const updated = refreshed.lines.find((line) => line.id === input.lineId);
+  logDiagnostic('review', 'line-updated', {
+    meta: {
+      workId: input.workId,
+      episodeId: input.episodeId,
+      scriptRev: refreshed.episode.scriptRev,
+      lineId: input.lineId,
+      characterId: updated?.characterId,
+    },
+  });
   return refreshed;
 };
 
@@ -429,7 +452,15 @@ export const batchAssignEpisodeSpeaker = async (
   }
 
   const idSet = new Set(input.lineIds);
+  if (current.lines.filter((line) => idSet.has(line.id)).length !== idSet.size)
+    throw new WorkError('待分配的台词已变动，请刷新后重试。');
   transaction(db, () => {
+    if (
+      db
+        .prepare('SELECT script_rev FROM episodes WHERE work_id=? AND id=? AND archived_at IS NULL')
+        .get(input.workId, input.episodeId)?.script_rev !== input.baseScriptRev
+    )
+      throw new WorkError('剧本版本已更新，请刷新后再校对。');
     const charRow = db
       .prepare('SELECT id, name FROM characters WHERE work_id = ? AND id = ?')
       .get(input.workId, input.characterId);
@@ -437,11 +468,13 @@ export const batchAssignEpisodeSpeaker = async (
     const charName = String(charRow.name);
 
     const updatedLines = current.lines.map((line) =>
-      idSet.has(line.id) && line.characterId === null
+      idSet.has(line.id) && (input.includeAssigned || line.characterId === null)
         ? {
             ...line,
             characterId: input.characterId,
-            publicName: line.publicName || charName,
+            publicName: input.includeAssigned ? charName : line.publicName || charName,
+            manualFields: [...new Set([...line.manualFields, 'speaker'])],
+            listeners: line.listeners.filter((id) => id !== input.characterId),
             unresolvedName: null,
           }
         : line
@@ -465,6 +498,19 @@ export const batchAssignEpisodeSpeaker = async (
 
   const refreshed = await readEpisodeDetailInternal(db, input.workId, input.episodeId);
   if (!refreshed) throw new WorkError('单集已不存在。');
+  for (const line of current.lines) {
+    if (idSet.has(line.id) && (input.includeAssigned || line.characterId === null)) {
+      logDiagnostic('review', 'batch-assigned', {
+        meta: {
+          workId: input.workId,
+          episodeId: input.episodeId,
+          scriptRev: refreshed.episode.scriptRev,
+          lineId: line.id,
+          characterId: input.characterId,
+        },
+      });
+    }
+  }
   return refreshed;
 };
 

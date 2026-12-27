@@ -130,6 +130,9 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
       async batchAssignSpeaker() {
         throw new Error('not used');
       },
+      async reviewSpeakers() {
+        throw new Error('not used');
+      },
       async precheckGenerate() {
         return { ok: false, voiceRequests: 0, firstIssueLineId: null, issues: [] };
       },
@@ -473,6 +476,9 @@ describe('S7.3 单集原稿入库、最近创作切集与导演台问题自动�
         return structuredClone(currentDetail);
       },
       async batchAssignSpeaker() {
+        return structuredClone(currentDetail);
+      },
+      async reviewSpeakers() {
         return structuredClone(currentDetail);
       },
       async precheckGenerate() {

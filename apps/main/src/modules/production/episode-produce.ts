@@ -20,6 +20,7 @@ import { rootOf, WorkError } from '@/modules/works/shared';
 import type { SecretCodec, SpeechConnection, SpeechTransport } from '@/types';
 import { renderAndCommitMix } from './mix-commit';
 import { planAuthorizedScope } from './vocal-planner';
+import { recordingCast } from './recording-cast';
 import { RECORDING_POLICIES } from '@/utils/modules/recording-policies';
 import { executeSendingRequest } from './recordings';
 import { cancelQuoteSchema, confirmProduceSchema, hashJson, planProduceSchema, readMixAudioSchema } from './schemas';
@@ -172,6 +173,7 @@ export const createProduceActions = (
     return {
       ok: true,
       mode: 'record_and_mix',
+      cast: recordingCast(db, detail, recordSegments),
       quoteId,
       model: NEXT,
       workspaceId,

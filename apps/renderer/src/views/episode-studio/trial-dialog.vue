@@ -46,6 +46,12 @@
           </p>
         </div>
 
+        <recording-cast
+          v-if="props.state.plan.cast"
+          :cast="props.state.plan.cast"
+          :busy="props.state.submitting"
+          @edit="emits('edit', $event)"
+        />
         <div v-if="props.state.plan.references.length" class="trial-dialog__refs">
           <header>将上传的参考干声（共 {{ props.state.plan.references.length }} 条）</header>
           <ul>
@@ -114,7 +120,8 @@
           <label v-if="!props.state.plan.reused || effects.requests">
             <input v-model="approveCost" type="checkbox" :disabled="props.state.submitting" />
             <span
-              >确认按量付费 · 人声 {{ props.state.plan.reused ? 0 : 1 }} 次<template v-if="effects.requests">
+              >{{ props.state.plan.reused ? '' : '已核对本段配音人员与范围，' }}确认按量付费 · 人声
+              {{ props.state.plan.reused ? 0 : 1 }} 次<template v-if="effects.requests">
                 · 音效 {{ effects.requests }} 次</template
               ></span
             >
@@ -135,6 +142,12 @@
             <base-button v-if="props.state.plan.code === 'CONFIG'" variant="primary" @click="emits('open-settings')">
               前往配置语音服务
             </base-button>
+            <base-button
+              v-else-if="props.state.plan.code === 'PRECHECK' && props.state.plan.firstIssueLineId"
+              variant="primary"
+              @click="emits('edit', props.state.plan.firstIssueLineId)"
+              >定位修改</base-button
+            >
             <base-button
               v-else-if="
                 props.state.plan.code === 'RIGHTS' ||
@@ -196,6 +209,7 @@
 <script setup lang="ts">
 import { VOICE_RATES } from '@foleystage/shared';
 import TaskTime from '@/components/business/task-time.vue';
+import RecordingCast from './recording-cast.vue';
 import type { StudioTrialState } from '@/types';
 
 interface Props {
@@ -205,6 +219,7 @@ interface Props {
 }
 
 interface Emits {
+  edit: [lineId: string];
   'stop-effects': [];
 
   cancel: [];
@@ -237,7 +252,7 @@ const canSubmit = computed<boolean>(
       props.state.plan?.ok &&
       (props.state.plan.reused
         ? props.effects.count && (!props.effects.requests || approveCost.value)
-        : approveCost.value && consentToUpload.value)
+        : props.state.plan.cast?.members.length && approveCost.value && consentToUpload.value)
     ) &&
     !props.state.submitting &&
     !isExpired.value

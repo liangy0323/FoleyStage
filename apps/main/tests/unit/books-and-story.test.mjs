@@ -112,6 +112,37 @@ const createInProcessWorkerLauncher = () => () => {
   return emitter;
 };
 
+it('豆包仅在联网简介填档时临时关闭默认思考，原稿和手选档位保持不变', async (t) => {
+  const db = setupDb(t).open();
+  const settings = new SettingsService(db, plainCodec);
+  const bodies = [];
+  const baseUrl = await setupMockLlmServer(t, async (body) => {
+    bodies.push(body);
+    return { profile: { summary: '旧宅里的一场重逢', tone: '悬疑', people: [], notes: '' }, review: '' };
+  });
+  const model = 'doubao-seed-2-1-pro-260915';
+  await settings.apply({
+    type: 'updateModel', id: 'doubao',
+    fields: { apiKey: 'fixture', model, baseUrl, proxyMode: 'direct', customProxyUrl: '' },
+  });
+  const works = createWorksService(db, { settings, launchWorker: createInProcessWorkerLauncher() });
+  const fill = async (fromLookup) => {
+    const result = await works.researchBook({
+      operationId: randomUUID(), title: '重逢', author: '作者', providerId: 'doubao',
+      manuscript: { text: '旧宅里的一场重逢', outline: '', part: 1, total: 1, fromLookup },
+    });
+    assert.ok(result.ok, JSON.stringify(result));
+  };
+  await fill(true);
+  assert.equal((await settings.chatConnection('doubao')).effort, null);
+  await fill(false);
+  await settings.apply({ type: 'setEffort', id: 'doubao', model, effort: 'high' });
+  await fill(true);
+  assert.deepEqual(bodies.map((b) => b.thinking?.type), ['disabled', undefined, 'enabled']);
+  assert.equal(bodies[2].reasoning_effort, 'high');
+  assert.ok(bodies.every((b) => b.response_format.type === 'json_object'));
+});
+
 it('S7.8 整本导入（192 集预建、仅做首段、跳过后手建再恢复续编号）、联网查书零正文泄露与故事档案副本重建', async (t) => {
   const { dir, open } = setupDb(t);
   const db = open();

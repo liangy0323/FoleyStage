@@ -80,7 +80,7 @@
 
       <div class="work-space__bar">
         <base-segmented v-model="activeTab" :options="tabs" aria-label="作品空间" />
-        <template v-if="activeTab === 'episodes' && work.episodes.length > 0">
+        <div v-if="activeTab === 'episodes' && work.episodes.length > 0" class="work-space__tools">
           <base-input
             v-model="episodeKeyword"
             class="work-space__search"
@@ -96,7 +96,7 @@
             :options="episodeStatusOptions"
             aria-label="剧集状态"
           />
-        </template>
+        </div>
       </div>
 
       <section v-if="activeTab === 'episodes'" class="work-space__panel" aria-label="剧集列表">
@@ -127,41 +127,62 @@
         </base-empty>
 
         <div v-else-if="filteredEpisodes.length > 0" class="work-space__episodes">
-          <div
-            role="button"
-            tabindex="0"
-            @keydown.enter.self="handleOpenEpisode(ep.id)"
-            @keydown.space.self.prevent="handleOpenEpisode(ep.id)"
-            v-for="ep in filteredEpisodes.slice(0, episodeLimit)"
+          <article
+            v-for="{ ep, stage, job } in visibleEpisodes"
             :key="ep.id"
-            class="app-card app-card--interactive work-space__episode"
-            @click="handleOpenEpisode(ep.id)"
+            class="app-card app-card--interactive work-space__row"
           >
-            <b class="u-tabular">第 {{ ep.index }} 集</b>
-            <div>
-              <strong>{{ ep.title || '未命名' }}</strong>
-              <p v-if="ep.charCount || ep.excerpt">
-                <span v-if="ep.charCount" class="u-tabular">{{ ep.charCount.toLocaleString() }} 字</span>
-                <template v-if="ep.charCount && ep.excerpt"> · </template>
-                <template v-if="ep.excerpt">{{ ep.excerpt }}</template>
-              </p>
-            </div>
-            <small :class="{ 'is-ready': episodeState(ep) === 'ready' }">
-              {{ statusLabels[episodeState(ep)] }}{{ ep.durationText ? ` · ${ep.durationText}` : '' }}
-            </small>
+            <button type="button" class="work-space__episode" @click="handleOpenEpisode(ep)">
+              <b class="u-tabular">第 {{ ep.index }} 集</b>
+              <div>
+                <strong>{{ ep.title || '未命名' }}</strong>
+                <p v-if="stage === 'failed'" class="work-space__issue" :title="job?.step">
+                  {{ ep.pendingReceipt ? '请先核对录音回执或恢复下载' : job?.step || '请检查本集制作结果' }}
+                </p>
+                <p v-else-if="ep.charCount || ep.excerpt">
+                  <span v-if="ep.charCount" class="u-tabular">{{ ep.charCount.toLocaleString() }} 字</span>
+                  <template v-if="ep.charCount && ep.excerpt"> · </template>
+                  <template v-if="ep.excerpt">{{ ep.excerpt }}</template>
+                </p>
+              </div>
+              <small
+                v-if="job && isPending(job)"
+                :class="{ 'work-space__progress': job.percent !== null, 'is-paused': stage === 'paused' }"
+                :title="job.step"
+              >
+                {{ job.status === 'stopping' ? '正在停止' : stageLabels[stage] }}
+                <template v-if="job.percent !== null">
+                  · {{ Math.round(job.percent) }}%<i :style="{ width: job.percent + '%' }"
+                /></template>
+                <template v-else-if="job.step && stage !== 'queued'"> · {{ job.step }}</template>
+              </small>
+              <small v-else :class="{ 'is-ready': stage === 'ready', 'is-paused': stage === 'failed' }">
+                {{ stageLabels[stage]
+                }}<template v-if="stage === 'ready' && ep.durationText"> · {{ ep.durationText }}</template>
+                <template v-if="stage === 'review' && ep.flaggedCount"> · 重点核对 {{ ep.flaggedCount }} 句</template>
+              </small>
+              <span class="work-space__action"
+                >{{ stageAction(stage) }}<base-icon icon="ArrowRight" :size="14" aria-hidden="true"
+              /></span>
+            </button>
             <base-button
-              v-if="episodeState(ep) === 'ready' && ep.mixRev"
+              v-if="stage === 'ready' && ep.mixRev"
               size="sm"
               variant="ghost"
               @click.stop="handleListen(ep.id)"
             >
               <base-icon icon="Play" :size="14" aria-hidden="true" />听成片
             </base-button>
-            <span class="work-space__action">
-              {{ episodeState(ep) === 'planned' ? '开始制作' : '继续制作' }}
-              <base-icon icon="ArrowRight" :size="14" aria-hidden="true" />
-            </span>
-          </div>
+            <episode-actions
+              :episode="ep"
+              :state="stage"
+              :locked="job?.locked"
+              @open="handleOpenEpisode(ep)"
+              @record="handleOpenEpisode(ep, 'record')"
+              @export="handleOpenEpisode(ep, 'export')"
+              @remove="handleRemove(ep)"
+            />
+          </article>
 
           <p v-if="filteredEpisodes.length > 50" class="work-space__count u-tabular">
             已显示 {{ Math.min(episodeLimit, filteredEpisodes.length) }} / {{ filteredEpisodes.length }} 集
@@ -229,13 +250,16 @@ import BookReview from '@/components/business/book-review/index.vue';
 import ReadingPlan from '@/components/business/reading-plan/index.vue';
 import RoleReview from '@/components/business/role-review/index.vue';
 import WorkCast from '@/components/business/work-cast/index.vue';
-import { toast } from '@/composables';
+import { toast, confirmDialog, useAudioPlayer } from '@/composables';
+import { useStudioTasksStore, isPending } from '@/stores/modules/studio-tasks';
+import { episodeStage, stageAction, stageLabels } from '@/engine/episode-stage';
+import EpisodeActions from './episode-actions.vue';
 import { extractWorkErrorMessage, getWorksService } from '@/services';
 import { useVoiceLibraryStore, useWorkbenchStore } from '@/stores';
 import type {
   BookPlanPart,
   DraftCastCharacter,
-  EpisodeStatus,
+  EpisodeStageStatus,
   WorkBookManuscript,
   WorkDetail,
   WorkEpisodeSummary,
@@ -248,6 +272,9 @@ import StoryPartner from './components/story-partner/index.vue';
 
 const route = useRoute();
 const router = useRouter();
+const tasks = useStudioTasksStore();
+const player = useAudioPlayer();
+const deleting = ref(false);
 const workbenchStore = useWorkbenchStore();
 const voiceStore = useVoiceLibraryStore();
 
@@ -258,7 +285,7 @@ const status = ref<SectionLoadStatus>('loading');
 const errorMessage = ref('');
 const activeTab = ref<'episodes' | 'outline' | 'books'>('episodes');
 const episodeKeyword = ref('');
-const episodeStatusFilter = ref<'all' | EpisodeStatus>('all');
+const episodeStatusFilter = ref<'all' | EpisodeStageStatus>('all');
 const episodeLimit = ref(50);
 const showCast = ref(false);
 
@@ -277,25 +304,10 @@ const applyingCast = ref(false);
 
 let loadSeq = 0;
 
-const statusLabels: Record<EpisodeStatus, string> = {
-  planned: '未开始',
-  draft: '待配音',
-  ready: '已生成',
-  changed: '待更新',
-};
-
 const episodeStatusOptions: SelectOption[] = [
   { label: '全部状态', value: 'all' },
-  { label: '未开始', value: 'planned' },
-  { label: '待配音', value: 'draft' },
-  { label: '已生成', value: 'ready' },
-  { label: '待更新', value: 'changed' },
+  ...Object.entries(stageLabels).map(([value, label]) => ({ label, value })),
 ];
-
-const episodeState = (ep: WorkEpisodeSummary): EpisodeStatus => {
-  if (ep.status) return ep.status;
-  return ep.planned ? 'planned' : 'draft';
-};
 
 const dramaId = computed<string>(() => String(route.params.dramaId ?? ''));
 const durationText = computed<string>(() => formatDramaDuration(work.value?.totalDurationSec ?? 0));
@@ -336,7 +348,11 @@ const filteredEpisodes = computed<WorkEpisodeSummary[]>(() => {
   const episodes = [...(work.value?.episodes ?? [])].sort((a, b) => a.index - b.index);
   const query = episodeKeyword.value.trim().toLowerCase();
   return episodes.filter((ep) => {
-    if (episodeStatusFilter.value !== 'all' && episodeState(ep) !== episodeStatusFilter.value) return false;
+    if (
+      episodeStatusFilter.value !== 'all' &&
+      episodeStage(ep, tasks.activeFor(dramaId.value, ep.id)) !== episodeStatusFilter.value
+    )
+      return false;
     if (!query) return true;
     return (
       formatEpisodeFullTitle(ep).toLowerCase().includes(query) ||
@@ -345,6 +361,13 @@ const filteredEpisodes = computed<WorkEpisodeSummary[]>(() => {
     );
   });
 });
+
+const visibleEpisodes = computed(() =>
+  filteredEpisodes.value.slice(0, episodeLimit.value).map((ep) => {
+    const job = tasks.activeFor(dramaId.value, ep.id);
+    return { ep, job, stage: episodeStage(ep, job) };
+  })
+);
 
 const handleLoadMoreEpisodes = (): void => {
   if (activeTab.value === 'episodes' && episodeLimit.value < filteredEpisodes.value.length) {
@@ -362,6 +385,12 @@ const handleCreateEpisode = (): void => {
   void router.push({ name: 'episode-create', params: { dramaId: work.value.id } });
 };
 
+const taskStates = computed(() =>
+  tasks.tasks
+    .filter((t) => t.workId === dramaId.value)
+    .map((t) => t.id + '-' + t.attempt + '-' + t.status)
+    .join(',')
+);
 const handleLoad = async (): Promise<void> => {
   const targetId = dramaId.value.trim();
   const seq = ++loadSeq;
@@ -377,9 +406,14 @@ const handleLoad = async (): Promise<void> => {
   errorMessage.value = '';
   try {
     // 纯只读查询：浏览作品绝不更新 updated_at，不改变首页最近创作排序。
+    const before = taskStates.value;
     const detail = await workbenchStore.getWorkDetail(targetId);
     if (seq !== loadSeq) return;
     work.value = detail;
+    // 刷新窗口时，完成事件可能先于首屏资料返回。此时 watch 还没有可更新的作品。
+    if (detail && before !== taskStates.value) {
+      void refreshEpisodes().catch(() => toast.error('剧集状态读取失败，请重新打开作品空间。'));
+    }
     // 待确认分集需要首屏展示入口，已建集的作品只在查目录或提取角色时读取全文。
     if (detail?.hasPendingManuscript) {
       const books = await getWorksService().getManuscripts(targetId);
@@ -571,9 +605,72 @@ const handleListen = async (episodeId: string): Promise<void> => {
   }
 };
 
-const handleOpenEpisode = (episodeId: string): void => {
-  if (!work.value) return;
-  void router.push({ name: 'episode', params: { dramaId: work.value.id, episodeId } });
+const handleOpenEpisode = (ep: WorkEpisodeSummary, action?: 'record' | 'export'): void => {
+  if (!work.value || deleting.value) return;
+  const task = tasks.activeFor(work.value.id, ep.id);
+  if (task) {
+    void tasks.open(task);
+    return;
+  }
+  const stage = episodeStage(ep);
+  const next = stage === 'review' ? 'review' : stage === 'failed' ? 'inspect' : action;
+  void router.push({
+    name: 'episode',
+    params: { dramaId: work.value.id, episodeId: ep.id },
+    query: next ? { action: next } : {},
+  });
+};
+
+// 任务结束只更新本剧的剧集摘要，避免刷新故事档案、选中的分集和编辑草稿。
+let refreshSeq = 0;
+const refreshEpisodes = async (): Promise<void> => {
+  const current = work.value;
+  if (!current) return;
+  const seq = ++refreshSeq;
+  const detail = await getWorksService().get(current.id);
+  if (!detail || seq !== refreshSeq || current !== work.value) return;
+  current.episodes = detail.episodes;
+  current.episodeCount = detail.episodeCount;
+  current.totalDurationSec = detail.totalDurationSec;
+  current.lastEditedEpisodeId = detail.lastEditedEpisodeId;
+  current.updatedAtMs = detail.updatedAtMs;
+};
+
+watch(taskStates, () => {
+  if (!deleting.value) void refreshEpisodes().catch(() => toast.error('剧集状态读取失败，请重新打开作品空间。'));
+});
+
+const handleRemove = async (ep: WorkEpisodeSummary): Promise<void> => {
+  const current = work.value;
+  if (!current || deleting.value) return;
+  deleting.value = true;
+  try {
+    const ok = await confirmDialog({
+      type: 'danger',
+      title: '删除剧集',
+      message:
+        '确定删除《' +
+        current.title +
+        '》的' +
+        formatEpisodeFullTitle(ep) +
+        '吗？本集剧本、录音和成片将永久删除，后续集号顺延。整本原稿、共享音色和已导出的文件会保留。',
+      confirmText: '确认删除',
+    });
+    if (!ok || current !== work.value) return;
+    await getWorksService().deleteEpisode(current.id, ep.id);
+    tasks.removeEpisode(current.id, ep.id);
+    if (player.isTrackActive('drama-preview-' + ep.id)) player.closePlayer();
+    if (current === work.value) manuscripts.value = [];
+    toast.success('已删除剧集');
+    await workbenchStore
+      .syncAfterEpisodeChange(true, true)
+      .catch(() => toast.error('最近编辑刷新失败，请重新打开工作台。'));
+  } catch (error) {
+    toast.error(extractWorkErrorMessage(error, '删除失败，请刷新后重试。'));
+  } finally {
+    deleting.value = false;
+    await refreshEpisodes().catch(() => toast.error('剧集状态读取失败，请重新打开作品空间。'));
+  }
 };
 
 watch(activeTab, (tab) => {

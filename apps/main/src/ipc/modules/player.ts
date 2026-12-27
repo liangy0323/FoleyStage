@@ -1,12 +1,13 @@
 import { BrowserWindow, ipcMain, screen } from 'electron';
 import { IPC_CHANNELS, type PlayerTrack } from '@foleystage/shared';
+import { logDiagnostic } from '@/infrastructure/logging';
 import { getDatabase } from '@/infrastructure/database';
 import type { EpisodesMainService, MixPlanDocument } from '@/types';
 import { DEV_RENDERER_URL, getPreloadPath, getProdRendererIndexPath, isDev, isTrustedRendererUrl } from '@/utils';
 import { handleRendererRequest } from '../renderer';
 
 /** 仅允许主窗口指定起始集，播放器无法自行查询其他作品或使用工作台 IPC。 */
-export function registerPlayer(service: EpisodesMainService): void {
+export function registerPlayer(service: EpisodesMainService): (workId: string, episodeId?: string) => void {
   let player: BrowserWindow | null = null;
   let selected: { workId: string; episodeId: string; playable: Map<number, string> } | null = null;
   handleRendererRequest(IPC_CHANNELS.PLAYER_OPEN, async (owner, workId: string, episodeId: string) => {
@@ -85,7 +86,18 @@ export function registerPlayer(service: EpisodesMainService): void {
       const plan = JSON.parse(String(row.render_plan_json)) as MixPlanDocument;
       const starts = new Map(plan.speech.map((s) => [s.requestId, s.startMs]));
       const lines = new Map(detail.lines.map((l) => [l.id, l.body]));
-      const audio = await service.readMixAudio({ workId, episodeId, mixRev });
+      const start = Date.now();
+      const audio = await service.readMixAudio({ workId, episodeId, mixRev }).catch((error: unknown) => {
+        logDiagnostic('player', 'audio-failed', {
+          durationMs: Date.now() - start,
+          meta: { workId, episodeId, mixRev, ok: false },
+        });
+        throw error;
+      });
+      logDiagnostic('player', 'audio-loaded', {
+        durationMs: Date.now() - start,
+        meta: { workId, episodeId, mixRev, bytes: audio.byteLength },
+      });
       if (selected !== session) throw new Error('已切换成片。');
       const playable = new Map<number, string>();
       const episodes = work.episodes
@@ -111,4 +123,34 @@ export function registerPlayer(service: EpisodesMainService): void {
       };
     }
   );
+  // 删除当前集才关窗。其他集只刷新可播列表和集号，保留播放位置。
+  return (workId, episodeId) => {
+    const session = selected;
+    if (!session || !player || session.workId !== workId) return;
+    if (!episodeId || episodeId === session.episodeId) {
+      player.destroy();
+      return;
+    }
+    void service
+      .get(workId, session.episodeId)
+      .then((detail) => {
+        if (!detail || !player || player.isDestroyed() || selected !== session) return;
+        const { episode, work } = detail;
+        const playable = new Map<number, string>();
+        const episodes = work.episodes
+          .map((item) => {
+            const ready = item.status === 'ready' && !!item.mixRev;
+            if (ready) playable.set(item.index, item.id);
+            return { index: item.index, playable: ready };
+          })
+          .sort((a, b) => a.index - b.index);
+        session.playable = playable;
+        player.webContents.send(IPC_CHANNELS.PLAYER_LIST_CHANGED, {
+          episodeIndex: episode.index,
+          episode: '第 ' + episode.index + ' 集 · ' + episode.title,
+          episodes,
+        });
+      })
+      .catch(() => logDiagnostic('player', 'refresh-failed', { meta: { workId, episodeId } }));
+  };
 }

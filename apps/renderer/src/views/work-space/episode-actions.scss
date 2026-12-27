@@ -1,0 +1,14 @@
+@use '../../assets/styles/modules/drama' as drama;
+
+.episode-actions {
+  position: relative;
+  flex: none;
+
+  &__menu {
+    @include drama.menu;
+  }
+
+  &__delete {
+    color: var(--color-danger);
+  }
+}

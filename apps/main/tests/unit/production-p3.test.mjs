@@ -22,6 +22,116 @@ const act = (t) => {
   return agent;
 };
 
+it('P0-04 千问场景版听审只改变指定因素，正文逐字保留且不更换声线或影响火山', () => {
+  const {
+    compileQwenNarrationVariant,
+    isSilentSeparator,
+    matchesQwenSceneRecording,
+  } = require('../../dist/modules/production/prompt-compiler.js');
+  const bodies = [
+    '============',
+    '第一章 老宅',
+    '你听过吗？',
+    '你见过吗？',
+    '你怕过吗？',
+    '我都见过。',
+    '我想起爷爷。',
+    '过来！',
+  ];
+  const characters = [
+    { id: 'narrator', name: '旁白', voiceId: 'adult' },
+    { id: 'boy', name: '少年', voiceId: 'boy' },
+  ];
+  const lines = bodies.map((body, i) => ({
+    id: 'line' + i,
+    characterId: i === 7 ? 'boy' : 'narrator',
+    body,
+    position: i + 1,
+    sceneId: 's',
+    direction: i ? '低声讲述，起调' + i : '分隔线完全不读，留半拍',
+    triggers: [],
+    listeners: [],
+    manualFields: [],
+  }));
+  const segment = { id: 'seg', lineIds: lines.map((l) => l.id), firstPosition: 1, lastPosition: lines.length };
+  const roles = characters.map((c, i) => ({
+    characterId: c.id,
+    characterName: c.name,
+    voiceId: c.voiceId,
+    slot: i + 1,
+  }));
+  const detail = {
+    work: { characters, speechEngine: 'qwen' },
+    lines,
+    scenes: [{ id: 's', direction: '深夜近讲' }],
+    context: {
+      performance: {
+        s: {
+          voices: [{ characterId: 'narrator', description: '音色略哑，句间留白清楚，问句不拔高。' }],
+          beats: lines.map((line) => ({ lineIds: [line.id] })),
+          ending: '收声',
+        },
+      },
+    },
+  };
+  const original = structuredClone(detail);
+  const ark = compileScenePrompt(detail, segment, roles, 'ark');
+  const baseline = compileScenePrompt(detail, segment, roles, 'qwen');
+  const variant = (name) => compileQwenNarrationVariant(detail, segment, roles, name);
+  const speech = (prompt) => [...prompt.matchAll(/：“([^”]*)”/gu)].map((m) => m[1]);
+  assert.deepEqual(speech(baseline), bodies.slice(1));
+  assert.deepEqual(speech(ark), bodies);
+  assert.match(baseline, /【无声停连】分隔线完全不读，留半拍/);
+  assert.doesNotMatch(baseline, /===|随情绪转折/);
+  const old = baseline.replace(
+    '【无声停连】分隔线完全不读，留半拍',
+    '旁白（@voice1），分隔线完全不读，留半拍：“============”'
+  );
+  assert.ok(matchesQwenSceneRecording(detail, segment, roles, old));
+  assert.ok(matchesQwenSceneRecording(detail, segment, roles, baseline));
+  assert.ok(!matchesQwenSceneRecording(detail, segment, roles, old.replace('我都见过', '我都听过')));
+  assert.deepEqual(speech(variant('delivery')), bodies);
+  assert.deepEqual(speech(variant('separator')), bodies.slice(1));
+  assert.match(variant('separator'), /句间留白清楚，问句不拔高/);
+  assert.doesNotMatch(variant('delivery'), /句间留白清楚|问句不拔高/);
+  assert.deepEqual(speech(variant('continuity')), [
+    bodies[0],
+    bodies[1],
+    bodies.slice(2, 5).join(''),
+    bodies.slice(5, 7).join(''),
+    bodies[7],
+  ]);
+  const combined = variant('combined');
+  assert.equal(speech(combined).join(''), bodies.slice(1).join(''));
+  assert.match(combined, /旁白（@voice1）.*你听过吗？你见过吗？你怕过吗？/u);
+  assert.match(combined, /少年（@voice2）.*过来！/u);
+  assert.equal(combined.match(/第一章/gu).length, 1);
+  assert.equal(combined.match(/我都见过/g).length, 1);
+  assert.equal(compileScenePrompt(detail, segment, roles, 'ark'), ark);
+  assert.equal(compileScenePrompt(detail, segment, roles, 'qwen'), baseline);
+  assert.deepEqual(detail, original);
+  assert.equal(isSilentSeparator({ ...lines[0], body: '===真话===' }), false);
+  assert.equal(isSilentSeparator({ ...lines[0], direction: '这一行也要读' }), false);
+  assert.equal(isSilentSeparator({ ...lines[0], characterId: 'boy' }), false);
+  assert.equal(isSilentSeparator({ ...lines[0], body: '---', direction: '分隔线，不读' }), true);
+  assert.throws(() => compileQwenNarrationVariant(detail, segment, [...roles].reverse()), /角色与音色/);
+  lines[3].manualFields = ['direction'];
+  assert.deepEqual(speech(variant('continuity')).slice(2, 5), bodies.slice(2, 5));
+  const solo = { ...segment, lastPosition: lines.length - 1, lineIds: segment.lineIds.slice(0, -1) };
+  const narrate = () => compileScenePrompt(detail, solo, roles.slice(0, 1), 'qwen');
+  // 本段暂时只有旁白，整场仍有对白，保持对戏原有节奏。
+  assert.doesNotMatch(narrate(), /随情绪转折/);
+  lines[7].sceneId = 'next';
+  assert.doesNotMatch(narrate(), /随情绪转折/);
+  assert.match(narrate(), /低声讲述，起调3/);
+  lines[3].manualFields = [];
+  assert.match(narrate(), /同一人.*随情绪转折.*反问.*换行不必停顿/);
+  assert.deepEqual(speech(narrate()), bodies.slice(1, -1));
+  assert.match(narrate(), /音色略哑，句间留白清楚，问句不拔高/);
+  detail.work.speechEngine = 'ark';
+  assert.throws(() => variant('separator'), /千问场景稿/);
+});
+
 it('P3 两家纯文本不发送空引用；编号、上限和引用类型独立校验', () => {
   const text = '门外有风，旁白低声说：“别怕。”';
   assert.equal(buildArkRequest(text).content.length, 1);
@@ -45,18 +155,31 @@ it('两家按完整请求独立校验容量，测试一种策略不修改另一�
   const { planBoundaries } = require('../../dist/modules/production/segment-limits.js');
   const { ark, qwen } = sceneAdapters;
   const lines = Array.from('abcdefg', (characterId, i) => ({
-    id: 'L' + i, position: i + 1, characterId, triggers: [], body: '一句。'
+    id: 'L' + i,
+    position: i + 1,
+    characterId,
+    triggers: [],
+    body: '一句。',
   }));
   for (const adapter of [ark, qwen]) {
     const { maxRefs, maxPromptChars } = adapter.policy;
-    const plan = n => planBoundaries(lines.slice(0, n), new Map(), adapter.policy);
+    const plan = (n) => planBoundaries(lines.slice(0, n), new Map(), adapter.policy);
     assert.equal(plan(maxRefs).reason, '');
     assert.equal(plan(maxRefs + 1).cuts.length, 1);
     assert.doesNotThrow(() => adapter.buildRequest('字'.repeat(maxPromptChars)));
     assert.throws(() => adapter.buildRequest('字'.repeat(maxPromptChars + 1)), /超过/);
   }
-  const a = new Map([['a','first'],['b','other'],['c','first']]);
-  assert.deepEqual(qwen.roles(['b','c','a','b'],new Map([...a].map(([id,voiceId])=>[id,{name:id,voiceId}]))).map(r=>r.slot),[1,2,2]);
+  const a = new Map([
+    ['a', 'first'],
+    ['b', 'other'],
+    ['c', 'first'],
+  ]);
+  assert.deepEqual(
+    qwen
+      .roles(['b', 'c', 'a', 'b'], new Map([...a].map(([id, voiceId]) => [id, { name: id, voiceId }])))
+      .map((r) => r.slot),
+    [1, 2, 2]
+  );
   assert.ok(Object.isFrozen(ark.policy) && Object.isFrozen(qwen.policy));
   assert.notEqual(ark.policy, qwen.policy);
 });

@@ -18,7 +18,7 @@ import type {
 export const reasonMessage = (code: string | null | undefined): string => {
   switch (code) {
     case 'CONFIG':
-      return '尚未配置聊天模型，本集原稿已安全保留，请前往设置配置后继续准备。';
+      return '请核对聊天模型 ID、接口地址和模型支持的参数。原稿和已完成的进度已保留。';
     case 'AUTH':
       return '当前聊天模型鉴权失败，请检查设置中的 API Key 与接口地址后重试。';
     case 'LIMIT':
@@ -92,7 +92,13 @@ export const runWorkerJsonCall = async (
     try {
       worker = launch();
     } catch {
-      resolve({ ok: false, code: 'PROCESS_EXIT', receipt: null, firstResponseMs: null, totalMs: Date.now() - startedAt });
+      resolve({
+        ok: false,
+        code: 'PROCESS_EXIT',
+        receipt: null,
+        firstResponseMs: null,
+        totalMs: Date.now() - startedAt,
+      });
       return;
     }
 
@@ -101,7 +107,7 @@ export const runWorkerJsonCall = async (
         | { ok: true; text: string; receipt: Receipt }
         | {
             ok: false;
-            code: 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'PROCESS_EXIT';
+            code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'PROCESS_EXIT';
             receipt: Receipt | null;
           }
     ) => {
@@ -130,6 +136,12 @@ export const runWorkerJsonCall = async (
         durationMs: totalMs,
         meta: {
           kind,
+          effort: connection.effort,
+          providerRequestId: outcome.receipt?.requestId,
+          finishReason: outcome.receipt?.finishReason,
+          outputTokens: outcome.receipt?.output,
+          reasoningTokens: outcome.receipt?.reasoning,
+          responseChars: outcome.receipt?.visibleChars,
           provider: connection.provider,
           model: connection.model,
           promptVersion: options?.promptVersion ?? null,
@@ -226,16 +238,10 @@ export const reviewNoise = async (
   let error: string | undefined;
   let firstResponseMs: number | null = null;
   try {
-    const reply = await runWorkerJsonCall(
-      launch,
-      config,
-      'cleanup',
-      built.payload,
-      signal,
-      30_000,
-      undefined,
-      { promptVersion: built.promptVersion, contextMeta: built.meta }
-    );
+    const reply = await runWorkerJsonCall(launch, config, 'cleanup', built.payload, signal, 30_000, undefined, {
+      promptVersion: built.promptVersion,
+      contextMeta: built.meta,
+    });
     receipt = reply.receipt;
     firstResponseMs = reply.firstResponseMs;
     if (!reply.ok) {

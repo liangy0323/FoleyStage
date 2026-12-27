@@ -1,10 +1,12 @@
 import { MODEL_PRESETS, getThinkingCapability } from '@foleystage/shared';
 import type { SettingsChange, SettingsSnapshot } from '@foleystage/shared';
 import { afterEach, beforeEach, describe, expect, it } from '@rstest/core';
-import { createPinia, setActivePinia } from 'pinia';
-import { effectScope } from 'vue';
+import { createPinia, getActivePinia, setActivePinia } from 'pinia';
+import { createSSRApp, effectScope, h } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 
 import { useSpeechDraft } from '@/layouts/components/app-settings/composables/use-speech-draft';
+import ModelPanel from '@/layouts/components/app-settings/model-panel.vue';
 import {
   createDemoSettingsService,
   createElectronSettingsService,
@@ -12,6 +14,13 @@ import {
   setSettingsService,
 } from '@/services';
 import { useAppStore, useSettingsStore } from '@/stores';
+
+const renderModelPanel = () =>
+  renderToString(
+    createSSRApp({
+      render: () => h(ModelPanel, { adding: false, browsingPresets: true, proxyOptions: [] }),
+    }).use(getActivePinia()!)
+  );
 
 describe('S2 设置桥接：读写、失败回滚与串行防乱序', () => {
   beforeEach(() => {
@@ -100,8 +109,11 @@ describe('设置中心：模型分组、首次添加、移除回退与密钥隔�
     expect(settings.configuredModels).toHaveLength(0);
     expect(settings.modelOptions).toHaveLength(0);
 
+    expect(settings.presetTemplates.map((item) => item.provider)).not.toContain('ollama');
+    expect(settings.presetModels.map((item) => item.provider)).not.toContain('ollama');
+    expect(settings.presetTemplates.map((item) => item.provider)).toContain('custom');
     const starterLabels = settings.presetTemplates
-      .filter((item) => item.provider !== 'ollama' && item.provider !== 'custom')
+      .filter((item) => item.provider !== 'custom')
       .map((item) => item.label);
     expect(starterLabels).toEqual([
       'DeepSeek',
@@ -116,6 +128,101 @@ describe('设置中心：模型分组、首次添加、移除回退与密钥隔�
     expect(settings.presetTemplates.find((item) => item.provider === 'deepseek')?.model).toBe(
       MODEL_PRESETS.deepseek[1]
     );
+  });
+
+  it('未配置预设显示默认名称，保存和重开后使用自定义名称，连通反馈可见且不回显密钥', async () => {
+    const settings = useSettingsStore();
+    const initial = await renderModelPanel();
+    expect(initial).toMatch(/<input[^>]*aria-label="显示名称"[^>]*value="DeepSeek"/);
+    expect(initial).not.toContain('Ollama');
+    expect(initial).toContain('仅查询模型目录');
+    await settings.updateModel('deepseek', { label: '  剧本初稿  ' });
+    expect(settings.getModelById('deepseek')?.configured).toBe(true);
+    expect(settings.getModelById('deepseek')?.label).toBe('剧本初稿');
+    const failed = await settings.testModelConnection('deepseek');
+    expect(failed.ok).toBe(false);
+    expect(await renderModelPanel()).toContain(failed.message);
+
+    await settings.updateModel('deepseek', { apiKey: 'demo-llm-private-key' });
+    await settings.activateModel('deepseek');
+    await settings.setThinkingEffort('high');
+    await settings.updateModel('deepseek', { label: '导演主力' });
+    setActivePinia(createPinia());
+    const reopened = useSettingsStore();
+    await reopened.loadSettings();
+    expect(reopened.activeModel).toMatchObject({
+      id: 'deepseek',
+      label: '导演主力',
+      hasKey: true,
+      preset: true,
+      effort: 'high',
+    });
+    expect(reopened.modelOptions[0].label).toBe('导演主力');
+    const passed = await reopened.testModelConnection('deepseek');
+    expect(passed.ok).toBe(true);
+    const html = await renderModelPanel();
+    expect(html).toMatch(/<input[^>]*aria-label="显示名称"[^>]*value="导演主力"/);
+    expect(html).toContain(passed.message);
+    expect(html).not.toContain('demo-llm-private-key');
+  });
+
+  it('个人兼容模型与预设共用名称校验，留空默认使用模型 ID，校验失败不影响原配置', async () => {
+    const settings = useSettingsStore();
+    const id = await settings.addModel('custom', {
+      label: 'My Model',
+      model: 'custom-chat',
+      baseUrl: 'https://example.test/v1',
+      apiKey: 'demo',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+    await expect(settings.updateModel('deepseek', { label: 'my model' })).rejects.toThrow('名称已存在');
+    await expect(settings.updateModel(id, { label: 'kIMi' })).rejects.toThrow('名称已存在');
+    await expect(settings.updateModel(id, { label: '名'.repeat(61) })).rejects.toThrow('60');
+    expect(settings.getModelById(id)?.label).toBe('My Model');
+    await settings.updateModel(id, { label: 'my model' });
+    expect(settings.activeModel?.label).toBe('my model');
+    await settings.updateModel(id, { label: ' ' });
+    expect(settings.activeModel).toMatchObject({ label: 'custom-chat', hasKey: true, provider: 'custom' });
+    await settings.updateModel('deepseek', { label: '', model: 'deepseek-chat' });
+    expect(settings.getModelById('deepseek')?.label).toBe('deepseek-chat');
+  });
+
+  it('历史 Ollama 以个人配置保留，可改名、免密启用并在增删其他模型后继续使用', async () => {
+    const settings = useSettingsStore();
+    const legacy = {
+      ...settings.presetModels[0],
+      id: 'ollama',
+      provider: 'ollama' as const,
+      label: '本地模型',
+      preset: false,
+      configured: true,
+      model: 'qwen3:14b',
+      baseUrl: 'http://127.0.0.1:11434',
+      capability: getThinkingCapability('ollama', 'qwen3:14b'),
+    };
+    setSettingsService(
+      createDemoSettingsService({
+        initialSnapshot: { ...settings.snapshot, models: [legacy, ...settings.models], activeModelId: legacy.id },
+      })
+    );
+    await settings.loadSettings();
+    expect(settings.isLlmReady).toBe(true);
+    expect(settings.personalModels.map((item) => item.id)).toEqual(['ollama']);
+    expect(settings.presetModels.map((item) => item.provider)).not.toContain('ollama');
+    await settings.updateModel(legacy.id, { label: '离线导演' });
+    await expect(settings.updateModel(legacy.id, { apiKey: 'not-allowed' })).rejects.toThrow('无需 API Key');
+    const other = await settings.addModel('custom', {
+      label: '测试服务',
+      model: 'local',
+      baseUrl: 'http://localhost:8000',
+      apiKey: '',
+      proxyMode: 'direct',
+      customProxyUrl: '',
+    });
+    await settings.removeModel(other);
+    expect(settings.activeModel).toMatchObject({ id: 'ollama', label: '离线导演', hasKey: false });
+    expect(await renderModelPanel()).toContain('本机 Ollama 免密运行');
   });
 
   it('首个个人模型自动启用，后续新增不抢占默认项，移除按 S2 规则回退且预设不可删', async () => {
@@ -202,17 +309,17 @@ describe('设置中心：模型分组、首次添加、移除回退与密钥隔�
     expect(settings.getModelById(id)?.baseUrl).toBe('https://proxy.example.com/v1');
     expect(settings.getModelById(id)?.hasKey).toBe(false);
 
-    // 本机 Ollama 拒绝填写 API Key
+    // 旧配置仍可编辑，但不再提供新建入口。
     await expect(
       settings.addModel('ollama', {
         label: '本机 Ollama',
         model: 'qwen3:14b',
         baseUrl: 'http://127.0.0.1:11434',
-        apiKey: 'unexpected-key',
+        apiKey: '',
         proxyMode: 'direct',
         customProxyUrl: '',
       })
-    ).rejects.toThrow('无需 API Key');
+    ).rejects.toThrow('不再支持新增');
   });
 
   it('校验重名（大小写不敏感）、无效地址，以及测试失败后修改清除状态并重试通过', async () => {

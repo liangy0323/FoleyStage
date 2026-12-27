@@ -1,5 +1,5 @@
 /**
- * 通过顶点编号生成覆盖画布的三角形，用于最终合成
+ * 通过顶点编号生成覆盖画布的三角形，用于最终合成。
  */
 export const passVertex = `#version 300 es
 out vec2 vUv;
@@ -10,7 +10,7 @@ void main() {
 `;
 
 /**
- * 声波与浮尘各自按时间求位置，共用投影和粒子绘制逻辑
+ * 声波与浮尘各自按时间求位置，共用投影和粒子绘制逻辑。
  */
 export const dustVertex = `#version 300 es
 precision highp float;
@@ -54,6 +54,7 @@ void main() {
   uint id = uint(gl_VertexID);
   float t = uDustTime;
   if (home.w < 0.0) {
+    // 不同深度的点列错相起伏。强弱随时间变化，模拟语音的短促重音和换气。
     float x = home.x;
     float depth = home.z;
     float envelope = max(0.0, 1.0 - x * x);
@@ -112,7 +113,7 @@ void main() {
 }`;
 
 /**
- * 柔化每个点的像素边界，保留晶粒感
+ * 柔化每个点的像素边界，保留晶粒感。
  */
 export const dustFragment = `#version 300 es
 precision highp float;
@@ -128,7 +129,7 @@ void main() {
 `;
 
 /**
- * 先以四分之一强度累加声波和浮尘，再压缩高光，保留粒子的色彩层次
+ * 先以四分之一强度累加声波和浮尘，再压缩高光，保留粒子的色彩层次。
  */
 export const compositeFragment = `#version 300 es
 precision highp float;

@@ -1,7 +1,18 @@
 import type { AgentUsage } from './agent';
-import type { DraftCastCharacter } from './episodes';
+import type { DraftCastCharacter, EpisodeStatus } from './episodes';
 import type { SpeechEngine, ThinkingEffort } from './settings';
 export type WorkOrigin = 'imported';
+
+/** 已保存剧集状态叠加校对、回执和当前任务后，作品空间可展示的阶段。 */
+export type EpisodeStageStatus =
+  | EpisodeStatus
+  | 'review'
+  | 'preparing'
+  | 'recording'
+  | 'exporting'
+  | 'queued'
+  | 'paused'
+  | 'failed';
 
 /**
  * 作品默认制作方式：adapt 有声剧改编，faithful 忠实演播，script 按剧本制作
@@ -75,7 +86,13 @@ export interface WorkEpisodeSummary {
   /**
    * 单集状态：planned 未开始，draft 待配音，ready 已生成，changed 待更新
    */
-  status?: 'planned' | 'draft' | 'ready' | 'changed';
+  status?: EpisodeStatus;
+  /** 不含运行中任务的最后可用阶段。 */
+  stage?: EpisodeStageStatus;
+  /** 当前版仍需核查的台词数。 */
+  flaggedCount?: number;
+  /** 有待处理回执的剧集不可直接删除或重新录制。 */
+  pendingReceipt?: boolean;
 
   /**
    * 原稿字数（有原稿时填充）
@@ -568,7 +585,7 @@ export interface ResearchBookInput {
   /** 仅取核对过的公开简介，创建页随后用同一套故事档案表单整理。 */
   lookupOnly?: boolean;
   /** 提供原稿时只提交给用户选定的模型，不走公开书目检索。 */
-  manuscript?: { text: string; outline: string; part: number; total: number };
+  manuscript?: { text: string; outline: string; part: number; total: number; fromLookup?: boolean };
   operationId: string;
   title: string;
   author: string;
@@ -693,6 +710,7 @@ export interface WorksAPI {
   create: (input: CreateWorkInput) => Promise<WorkDetail>;
   update: (input: UpdateWorkInput) => Promise<WorkDetail>;
   delete: (id: string) => Promise<void>;
+  deleteEpisode: (workId: string, episodeId: string) => Promise<void>;
   saveCharacter: (input: SaveCharacterInput) => Promise<WorkDetail>;
   bindCharacterVoice: (input: BindCharacterVoiceInput) => Promise<WorkDetail>;
   deleteCharacter: (input: DeleteCharacterInput) => Promise<WorkDetail>;

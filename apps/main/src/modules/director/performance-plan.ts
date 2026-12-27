@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logDiagnostic } from '@/infrastructure/logging';
 import { isStageNote, matchScriptLine, type WorkDefaultMode } from '@foleystage/shared';
 import type { AnchoredLineRange, ManuscriptChunk, PerformancePlan, PrepareChunkOutput, RecordingPolicy } from '@/types';
 import { planBoundaries } from '@/utils/modules/recording-boundaries';
@@ -32,7 +33,8 @@ const options = z.strictObject({
   replyTo: id.nullish().catch(0),
   body: z.string().trim().min(1).max(4000).nullish(),
 });
-const beat = z.tuple([z.union([id, z.array(id).min(1)]), voice, note]).rest(options.nullable());
+const reference = z.union([id, z.array(id).min(1)]);
+const beat = z.tuple([reference, voice, note]).rest(options.nullable());
 const planSchema = z.strictObject({
   voices: z.record(voice, note),
   scenes: z
@@ -51,10 +53,139 @@ const planSchema = z.strictObject({
 });
 
 /** 仅传递固定校验提示和数字位置，避免把模型输出或角色名写入诊断。 */
-class PerformancePlanError extends Error {}
+class PerformancePlanError extends Error {
+  constructor(
+    message: string,
+    readonly diagnostic: Record<string, string | number> = {}
+  ) {
+    super(message);
+  }
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const shapeOf = (value: unknown) => ({
+  valueType: Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value,
+  ...(Array.isArray(value) ? { itemCount: value.length } : {}),
+});
+
+/** 仅短标题与本场序号可作为排版信息。同义字段必须一致，未知字段一律不丢弃。 */
+const normalizeSceneLabels = (scene: Record<string, unknown>, sceneIndex: number): void => {
+  let title: string | undefined;
+  for (const [key, value] of Object.entries(scene)) {
+    if (['opening', 'beats', 'ending', 'sound'].includes(key)) continue;
+    let fieldKind = 'unknown';
+    if (['id', 'sceneId', 'sceneNo'].includes(key)) {
+      if (
+        value === sceneIndex ||
+        (typeof value === 'string' &&
+          /^[sS]?0*[1-9]\d*$/u.test(value) &&
+          Number(value.replace(/^[sS]/u, '')) === sceneIndex)
+      ) {
+        delete scene[key];
+        continue;
+      }
+      fieldKind = 'sceneId';
+    } else if (key === 'title' || key === 'sceneTitle') {
+      if (
+        typeof value === 'string' &&
+        /^[\p{L}\p{N}][\p{L}\p{N} ·—-]{0,31}$/u.test(value.trim()) &&
+        (title === undefined || title === value.trim())
+      ) {
+        title = value.trim();
+        delete scene[key];
+        continue;
+      }
+      fieldKind = 'title';
+    } else if (['extraDialogue', 'dialogue', 'lines', 'body', 'script'].includes(key)) {
+      fieldKind = 'dialogue';
+    }
+    const issue =
+      fieldKind === 'sceneId'
+        ? '的编号与场次顺序不一致'
+        : fieldKind === 'title'
+          ? '的标题冲突或含有非标题内容'
+          : fieldKind === 'dialogue'
+            ? '含有表演组以外的台词字段'
+            : '含有不支持的表演字段';
+    throw new PerformancePlanError('第' + sceneIndex + '场' + issue, {
+      sceneIndex,
+      fieldKind,
+      ...shapeOf(value),
+    });
+  }
+};
+
+/** 只转换明确写全的另一种排版。别名冲突、未知字段、缺少声源或演法时不猜测。 */
+const objectBeat = (entry: Record<string, unknown>): unknown => {
+  const rest = { ...entry };
+  const tuple: unknown[] = [];
+  for (const names of [
+    ['id', 'ids', 'lineId', 'lineIds', 'ref'],
+    ['speaker', 'speakerName', 'voice'],
+    ['direction', 'acting'],
+  ]) {
+    const keys = names.filter((name) => Object.hasOwn(rest, name));
+    if (keys.length !== 1) return entry;
+    tuple.push(rest[keys[0]]);
+    delete rest[keys[0]];
+  }
+  const remaining = Object.keys(rest);
+  if (remaining.length) tuple.push(remaining.length === 1 && Object.hasOwn(rest, 'options') ? rest.options : rest);
+  return tuple;
+};
+
+/** 允许单组省略外层数组、整组多包一层、扁平连续三元组。最终仍逐组校验并核对原句。 */
+const normalizeBeats = (raw: unknown, scene: number): unknown => {
+  const value = isRecord(raw) ? [raw] : raw;
+  if (!Array.isArray(value)) return value;
+  const groups: unknown[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const entry: unknown = value[i];
+    if (isRecord(entry)) {
+      groups.push(objectBeat(entry));
+    } else if (
+      Array.isArray(entry) &&
+      entry.length &&
+      entry.every((item) => Array.isArray(item) && beat.safeParse(item).success)
+    ) {
+      for (const group of entry) groups.push(group);
+    } else if (
+      typeof value[i + 1] === 'string' &&
+      typeof value[i + 2] === 'string' &&
+      reference.safeParse(entry).success
+    ) {
+      const group: unknown[] = value.slice(i, i + 3);
+      i += 2;
+      const next: unknown = value[i + 1];
+      if (next === null || (isRecord(next) && options.safeParse(next).success)) {
+        group.push(next);
+        i++;
+      }
+      groups.push(group);
+    } else {
+      groups.push(entry);
+    }
+  }
+  // 失败回执不落原始回复，只保留出错组的类型和项数，便于区分缺字段与容器错误。
+  const invalid = groups.findIndex((group) => !Array.isArray(group) || group.length < 3);
+  if (invalid >= 0) {
+    const group = groups[invalid];
+    const shape = Array.isArray(group)
+      ? group.length + ' 项数组'
+      : isRecord(group)
+        ? '对象'
+        : group === null
+          ? '空值'
+          : '单个值';
+    throw new PerformancePlanError(
+      '第' + scene + '场第' + (invalid + 1) + '组收到' + shape + '，需提供原句编号、声源名和具体演法',
+      { sceneIndex: scene, groupIndex: invalid + 1, fieldKind: 'beats', ...shapeOf(group) }
+    );
+  }
+  return groups;
+};
 
 /** 只去掉已知的排版元数据。冲突的场次、额外的正文和未知结构仍交给严格校验。 */
 const normalizeScenes = (raw: unknown): unknown => {
@@ -86,22 +217,69 @@ const normalizeScenes = (raw: unknown): unknown => {
     }
   }
   if (Array.isArray(doc.scenes)) {
-    doc.scenes = doc.scenes.map((entry) => {
+    doc.scenes = doc.scenes.map((entry, i) => {
       if (!isRecord(entry)) return entry;
       const scene = { ...entry };
-      for (const field of ['id', 'sceneId', 'sceneNo']) {
-        if (typeof scene[field] === 'string' || Number.isSafeInteger(scene[field])) delete scene[field];
-      }
+      if (Object.hasOwn(scene, 'beats')) scene.beats = normalizeBeats(scene.beats, i + 1);
+      normalizeSceneLabels(scene, i + 1);
       return scene;
     });
   }
   return doc;
 };
 
+/** 结构诊断仅保留协议字段类别和数字位置。角色名等动态键以及所有文本值都不进入日志。 */
+export const planErrorDiagnostic = (error: unknown, raw?: unknown): Record<string, string | number> => {
+  if (error instanceof SyntaxError) {
+    const position = /in JSON at position (\d{1,7})/u.exec(error.message);
+    return {
+      rule: error.message.startsWith('Duplicate field') ? 'duplicate' : 'syntax',
+      ...(position ? { errorPosition: Number(position[1]) + 1 } : {}),
+    };
+  }
+  if (error instanceof PerformancePlanError) {
+    const index = /原句(\d+)/u.exec(error.message);
+    return {
+      rule: error.diagnostic.fieldKind ? 'structure' : 'content',
+      ...(index ? { lineIndex: Number(index[1]) } : {}),
+      ...error.diagnostic,
+    };
+  }
+  if (!(error instanceof z.ZodError)) return { rule: 'invalid' };
+  const issue = error.issues[0];
+  const [key, scene, field, group, item] = issue.path;
+  const known = ['scenes', 'opening', 'beats', 'ending', 'sound', 'voices', 'directorIntro', 'openingOutline'];
+  const fieldKind = key === 'scenes' ? (field ?? key) : key;
+  let value = raw;
+  for (const part of issue.path) {
+    if (Array.isArray(value) && typeof part === 'number') value = value[part];
+    else if (isRecord(value) && typeof part === 'string' && Object.hasOwn(value, part)) value = value[part];
+    else {
+      value = undefined;
+      break;
+    }
+  }
+  return {
+    rule: issue.code,
+    fieldKind: typeof fieldKind === 'string' && known.includes(fieldKind) ? fieldKind : 'unknown',
+    ...(key === 'scenes' && typeof scene === 'number' ? { sceneIndex: scene + 1 } : {}),
+    ...(field === 'beats' && typeof group === 'number' ? { groupIndex: group + 1 } : {}),
+    ...(field === 'beats' && typeof item === 'number' ? { itemIndex: item + 1 } : {}),
+    ...shapeOf(value),
+  };
+};
+
 /** 只暴露白名单字段，不回传 Zod 原始消息、动态键或 JSON 片段。 */
 export const describePlanError = (error: unknown): string => {
   if (error instanceof PerformancePlanError) return error.message;
-  if (error instanceof SyntaxError) return '模型回复不是完整的结构化文本';
+  if (error instanceof SyntaxError) {
+    const location = /in JSON at position (\d{1,7})(?: \(line \d+ column \d+\))?$/u.exec(error.message);
+    if (location && error.message.startsWith('Duplicate field'))
+      return '模型回复在第' + (Number(location[1]) + 1) + '个字符附近存在重复字段';
+    return location
+      ? '模型回复在第' + (Number(location[1]) + 1) + '个字符附近有结构错误'
+      : '模型回复不是完整的结构化文本';
+  }
   if (!(error instanceof z.ZodError)) return '模型回复格式不完整';
   const issue = error.issues[0];
   const [key, scene, field, group, item] = issue.path;
@@ -119,15 +297,59 @@ export const describePlanError = (error: unknown): string => {
   }
   const location = '第' + (scene + 1) + '场';
   if (field === 'beats' && typeof group === 'number') {
-    const label =
-      item === 0 ? '原句编号' : item === 1 ? '声源名' : item === 2 ? '演法' : item === 3 ? '接话或改编标注' : '表演组';
-    return location + '第' + (group + 1) + '组的' + label + '格式不正确';
+    const position = location + '第' + (group + 1) + '组';
+    const label = item === 0 ? '原句编号' : item === 1 ? '声源名' : item === 2 ? '演法' : '接话或改编标注';
+    return position + '的' + label + '格式不正确';
   }
   if (issue.code === 'unrecognized_keys') return location + '含有不支持的表演字段';
   const label =
     field === 'opening' ? '开场指导' : field === 'ending' ? '收尾指导' : field === 'sound' ? '声音指导' : '表演安排';
   return location + '的' + label + '缺失或格式不正确';
 };
+
+/** 检查所有场次的编号后才能区分漏句和错序。二者都不得顺延、补写或借用前情里的表演组。 */
+function lineOrderError(
+  plan: z.infer<typeof planSchema>,
+  expectedLines: number,
+  lineIndex: number,
+  receivedLineIndex: number,
+  sceneIndex: number,
+  groupIndex: number,
+  itemIndex: number
+): PerformancePlanError {
+  const seen = new Set(plan.scenes.flatMap((scene) => scene.beats.flatMap(([ref]) => ref)));
+  const missing = Array.from({ length: expectedLines }, (_, i) => i + 1).filter((n) => !seen.has(n));
+  let rule: string;
+  let reason: string;
+  if (receivedLineIndex > expectedLines) {
+    rule = 'overflow';
+    reason = '编号超出本段范围';
+  } else if (receivedLineIndex < lineIndex) {
+    rule = 'duplicate';
+    reason = '重复引用原句' + receivedLineIndex;
+  } else if (seen.has(lineIndex)) {
+    rule = 'reordered';
+    reason = '原句顺序有误';
+  } else {
+    rule = 'missing';
+    let end = lineIndex;
+    while (end < expectedLines && !seen.has(end + 1)) end++;
+    reason = '漏排原句' + lineIndex + (end > lineIndex ? '至' + end : '');
+  }
+  return new PerformancePlanError(
+    `第${sceneIndex}场第${groupIndex}组原句${lineIndex}处编号不连续，收到编号${receivedLineIndex}，${reason}（本段共${expectedLines}句）`,
+    {
+      rule,
+      fieldKind: 'beats',
+      sceneIndex,
+      groupIndex,
+      itemIndex,
+      lineIndex,
+      receivedLineIndex,
+      missingLineCount: missing.length,
+    }
+  );
+}
 
 const spansFor = (initial: boolean) =>
   initial
@@ -248,7 +470,7 @@ function splitRecordingSegments(
   const byId = new Map(parsed.lines.map((line) => [line.id, line]));
   return parsed.segments.flatMap((segment, index) => {
     const lines = segment.lineIds.map((id) => byId.get(id)!);
-    const { cuts, reason } = planBoundaries(
+    const { cuts, reason, totalMs } = planBoundaries(
       lines.map((line, i) => ({
         id: line.id,
         position: i + 1,
@@ -261,6 +483,19 @@ function splitRecordingSegments(
       policy
     );
     if (!reason) return [segment];
+    const voiceCount = new Set(
+      lines.flatMap(({ speakerName }) => (speakerName ? [voices.get(speakerName) || speakerName] : []))
+    ).size;
+    logDiagnostic('director', 'recording-boundary', {
+      meta: {
+        sceneIndex: index + 1,
+        lineCount: lines.length,
+        voiceCount,
+        segments: cuts.length + 1,
+        estimatedMs: totalMs,
+        rule: !cuts.length ? 'line_limit' : voiceCount > policy.maxRefs ? 'voice_limit' : 'duration_limit',
+      },
+    });
     if (!cuts.length) throw new PerformancePlanError('第' + (index + 1) + '场' + reason);
     const starts = [0, ...cuts.map((position) => position - 1)];
     return starts.map((start, i) => ({
@@ -320,9 +555,9 @@ export function createPerformancePlan(
         if (refId != null && target === null) ignoredReplies++;
         if (options?.body && (mode !== 'adapt' || refs.length !== 1))
           throw new PerformancePlanError(position + '不可改写，只有改编模式下的单句可以替换正文');
-        for (const n of ids) {
+        for (const [item, n] of ids.entries()) {
           const row = rows[cursor++];
-          if (!row || n !== cursor) throw new PerformancePlanError('原句' + cursor + '处编号不连续，收到编号' + n);
+          if (!row || n !== cursor) throw lineOrderError(plan, rows.length, cursor, n, i + 1, index + 1, item + 1);
           if (row.speaker && row.speaker !== speaker)
             throw new PerformancePlanError('原句' + n + '的说话人与剧本署名不符');
           if (

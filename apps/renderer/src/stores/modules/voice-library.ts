@@ -11,6 +11,7 @@ import type {
   VoiceTrialResult,
 } from '@/types';
 
+import { useSettingsStore } from './settings';
 import { useWorkbenchStore } from './workbench';
 
 const revokeBlobUrl = (url?: string): void => {
@@ -64,6 +65,43 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
     }
   };
 
+  // 设置、音色库和选声弹窗共用一次同步，切页不会打断或重复拉取整个目录。
+  const arkSync = shallowRef<Promise<void> | null>(null);
+  const arkSyncing = computed(() => !!arkSync.value);
+  const arkSyncError = ref('');
+
+  const syncArkCatalog = async (force = false): Promise<void> => {
+    if (arkSync.value) return arkSync.value;
+    const settings = useSettingsStore();
+    const { hasKey, hasAccessKeys, sampleCount, avatarCount } = settings.ark;
+    if (!hasKey || !hasAccessKeys) return;
+    if (!force && (arkSyncError.value || (sampleCount && avatarCount))) return;
+
+    arkSyncError.value = '';
+    arkSync.value = settings
+      .syncArkSpeakers()
+      .then(async ({ ark }) => {
+        // 即使首次本地读取还未结束，也必须刷新，让 loadSeq 淘汰同步前的快照。
+        await loadCatalog();
+        if (loadFailed.value) arkSyncError.value = '同步完成，但读取本地音色库失败。';
+        else if (!ark.avatarCount) arkSyncError.value = '火山暂未返回可用头像，已保留官方试听。';
+      })
+      .catch((error) => {
+        arkSyncError.value = error instanceof Error ? error.message : '同步失败，请检查火山访问密钥和网络。';
+      })
+      .finally(() => {
+        arkSync.value = null;
+      });
+    return arkSync.value;
+  };
+
+  const arkSettingsChanged = (): void => {
+    arkSyncError.value = '';
+    // 换密钥或删除时主进程已清空索引，先撤掉上一份目录的头像。
+    if (!useSettingsStore().ark.catalogCount) void loadCatalog();
+    void syncArkCatalog();
+  };
+
   const ensureLoaded = async (): Promise<void> => {
     if (ready.value) return;
     await loadCatalog();
@@ -77,7 +115,12 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
 
   const getVoiceBindings = (id: string): VoiceBindingRef[] => bindingsByVoiceId.value[id] ?? [];
 
-  const ensurePlayableAudioUrl = (voice: VoiceActorOption) => getVoiceLibraryService().ensurePlayableAudioUrl(voice);
+  const ensurePlayableAudioUrl = (voice: VoiceActorOption) => {
+    const play = () => getVoiceLibraryService().ensurePlayableAudioUrl(voice);
+    if (voice.source === 'preset' && arkSync.value && !useSettingsStore().ark.sampleCount)
+      return arkSync.value.then(play);
+    return play();
+  };
 
   const generateDesignTrial = async (input: VoiceDesignTrialOptions): Promise<VoiceTrialResult> =>
     getVoiceLibraryService().generateDesignTrial(input);
@@ -167,6 +210,7 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
 
   const resetStore = (): void => {
     loadSeq += 1;
+    arkSyncError.value = '';
     revokeCatalogBlobUrls(voices.value);
     voices.value = [];
     bindingsByVoiceId.value = {};
@@ -181,6 +225,10 @@ export const useVoiceLibraryStore = defineStore('voice-library', () => {
     loadFailed,
     personalVoiceCount,
     loadCatalog,
+    arkSyncing,
+    arkSyncError,
+    syncArkCatalog,
+    arkSettingsChanged,
     ensureLoaded,
     loadNextPage,
     getVoiceById,

@@ -377,6 +377,44 @@ test('其余六家预设通过隔离 HTTP 流验证请求体与用量，默认�
     else assert.equal(body.reasoning_effort, effort);
   }
 });
+test('结构化请求按预设型号选择输出格式、思考和长度字段，不污染未知型号', async (t) => {
+  const { baseUrl, bodies } = await server(t, (res, _i, body) => {
+    if (!body.contents) return reply(res);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end('data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"{}"}]},"finishReason":"STOP"}]}\n\n');
+  });
+  for (const provider of ['deepseek', 'glm', 'kimi', 'doubao', 'minimax', 'gemini', 'custom']) {
+    const model = MODEL_PRESETS[provider][1] || 'unlisted';
+    const events = await run({ ...task({ provider, model, baseUrl, effort: 'low' }), kind: 'story_profile' });
+    assert.equal(events.at(-1).type, 'complete', provider + JSON.stringify(events));
+    const { body } = bodies.at(-1);
+    assert.equal(body.tools, undefined);
+    if (provider === 'gemini') {
+      assert.equal(body.generationConfig.responseMimeType, 'application/json');
+      assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, 'low');
+      continue;
+    }
+    const combined = ['doubao', 'minimax', 'kimi'].includes(provider);
+    assert.equal(body.max_completion_tokens, combined ? 12288 : undefined, provider);
+    assert.equal(body.max_tokens, combined ? undefined : 12288, provider);
+    assert.equal(body.reasoning_effort, provider === 'custom' ? undefined : 'low', provider);
+    assert.equal(body.thinking?.type, ['doubao', 'deepseek'].includes(provider) ? 'enabled' : undefined, provider);
+    assert.equal(body.response_format?.type, ['custom', 'minimax'].includes(provider) ? undefined : 'json_object', provider);
+  }
+});
+test('模型 ID 或参数被拒绝时不误报网络问题，不重试或泄露响应', async (t) => {
+  const statuses = [400, 404, 422];
+  const { baseUrl, bodies } = await server(t, (res, n) => {
+    res.writeHead(statuses[n-1], { 'Content-Type': 'application/json' });
+    res.end('{"error":{"message":"private detail"}}');
+  });
+  for (const status of statuses) {
+    const events = await run(task({ baseUrl }));
+    assert.equal(events.at(-1).code, 'CONFIG', String(status));
+    assert.doesNotMatch(JSON.stringify(events), /private detail/);
+  }
+  assert.equal(bodies.length, statuses.length);
+});
 test('连续读取同一资料立即停止，取消和超时均不补发', async (t) => {
   const { baseUrl, bodies } = await server(t, (res, i) => {
     if (i <= 2) reply(res, true);

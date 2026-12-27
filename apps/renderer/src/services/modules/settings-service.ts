@@ -1,9 +1,9 @@
-import { MODEL_PRESETS, getThinkingCapability } from '@foleystage/shared';
+import { MODEL_PRESETS, PRESET_PROVIDERS, getThinkingCapability } from '@foleystage/shared';
 import type {
   AppRuntimeInfo,
   ChatModelSettings,
   ConnectionCheck,
-  ModelProvider,
+  PresetProvider,
   ServiceProxy,
   SettingsChange,
   SettingsSnapshot,
@@ -12,8 +12,6 @@ import type {
 import { DEFAULT_WORKSPACE_ROOT } from '@/constants';
 import type { ConnectionTestResult, SettingsService, UpdateCheckResult } from '@/types';
 import { isValidHttpUrl, normalizeWorkspaceRoot } from '@/utils';
-
-const PRESET_IDS = Object.keys(MODEL_PRESETS) as ModelProvider[];
 
 const wait = (ms: number): Promise<void> =>
   ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
@@ -35,7 +33,7 @@ export const extractSettingsErrorMessage = (error: unknown, fallback: string): s
 /**
  * 根据共享 MODEL_PRESETS 构造单个未配置预设模板（仅用于初始占位与内存模拟）
  */
-export const createPresetModelTemplate = (provider: ModelProvider): ChatModelSettings => {
+export const createPresetModelTemplate = (provider: PresetProvider): ChatModelSettings => {
   const [label, model, baseUrl] = MODEL_PRESETS[provider];
   return {
     id: provider,
@@ -57,13 +55,14 @@ export const createPresetModelTemplate = (provider: ModelProvider): ChatModelSet
  * 构造初始未读取前的空快照模板（严格对齐 S2 初始默认值，不代表已读取成功）
  */
 export const createDefaultSettingsSnapshot = (): SettingsSnapshot => ({
-  models: PRESET_IDS.map((provider) => createPresetModelTemplate(provider)),
+  models: PRESET_PROVIDERS.map(createPresetModelTemplate),
   activeModelId: null,
   globalProxyUrl: 'http://127.0.0.1:7897',
   ark: {
     hasKey: false,
     hasAccessKeys: false,
     catalogCount: 0,
+    avatarCount: 0,
     sampleCount: 0,
     proxyMode: 'direct',
     customProxyUrl: '',
@@ -334,8 +333,20 @@ export const createDemoSettingsService = (options?: {
 
   const reorderModels = (list: ChatModelSettings[]): ChatModelSettings[] => [
     ...list.filter((item) => !item.preset),
-    ...PRESET_IDS.map((provider) => list.find((item) => item.id === provider) ?? createPresetModelTemplate(provider)),
+    ...PRESET_PROVIDERS.map(
+      (provider) => list.find((item) => item.id === provider) ?? createPresetModelTemplate(provider)
+    ),
   ];
+
+  const modelLabel = (value: string, model: string, currentId?: string): string => {
+    const trimmed = value.trim();
+    if (trimmed.length > 60) throw new Error('显示名称不能超过 60 个字符。');
+    const label = trimmed || model;
+    if (state.models.some((item) => item.id !== currentId && item.label.toLowerCase() === label.toLowerCase())) {
+      throw new Error('模型名称已存在，请更换显示名称。');
+    }
+    return label;
+  };
 
   const resolveProxyForTest = (service: ServiceProxy): string | null => {
     if (service.proxyMode === 'direct') return null;
@@ -404,7 +415,7 @@ export const createDemoSettingsService = (options?: {
         next.ark = {
           ...next.ark,
           hasKey: true,
-          ...(draft.accessKeys ? { hasAccessKeys: true, catalogCount: 0, sampleCount: 0 } : {}),
+          ...(draft.accessKeys ? { hasAccessKeys: true, catalogCount: 0, avatarCount: 0, sampleCount: 0 } : {}),
           proxyMode: draft.proxyMode,
           customProxyUrl: draft.proxyMode === 'custom' ? normalizeHttpAddress(draft.customProxyUrl, true) : '',
         };
@@ -435,21 +446,15 @@ export const createDemoSettingsService = (options?: {
       }
 
       if (change.type === 'addModel') {
+        if (change.provider === 'ollama') throw new Error('不再支持新增本机 Ollama 模型。');
         const modelId = change.fields.model.trim();
         if (!modelId) throw new Error('请先填写模型 ID。');
         if (modelId.length > 120) throw new Error('模型 ID 不能超过 120 个字符。');
-        const label = change.label.trim() || modelId;
-        if (label.length > 60) throw new Error('显示名称不能超过 60 个字符。');
-        if (next.models.some((item) => item.label.toLowerCase() === label.toLowerCase())) {
-          throw new Error('模型名称已存在，请更换显示名称。');
-        }
+        const label = modelLabel(change.label, modelId);
         const baseUrl = normalizeHttpAddress(change.fields.baseUrl);
         const customProxyUrl =
           change.fields.proxyMode === 'custom' ? normalizeHttpAddress(change.fields.customProxyUrl, true) : '';
         const incomingKey = change.fields.apiKey?.trim() ?? '';
-        if (change.provider === 'ollama' && incomingKey) {
-          throw new Error('本机 Ollama 无需 API Key。');
-        }
 
         const id = `model-demo-${seq++}`;
         const created: ChatModelSettings = {
@@ -492,6 +497,9 @@ export const createDemoSettingsService = (options?: {
       if (change.type === 'updateModel') {
         const nextModel = (change.fields.model ?? target.model).trim();
         if (!nextModel) throw new Error('请先填写模型 ID。');
+        if (change.fields.label !== undefined) {
+          target.label = modelLabel(change.fields.label, nextModel, target.id);
+        }
         const nextBaseUrl = normalizeHttpAddress(change.fields.baseUrl ?? target.baseUrl);
         const nextProxyMode = change.fields.proxyMode ?? target.proxyMode;
         const nextCustomProxy =

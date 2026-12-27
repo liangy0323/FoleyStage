@@ -39,6 +39,7 @@
           显示名称
           <base-input
             v-model="draft.label"
+            aria-label="显示名称"
             maxlength="60"
             :disabled="isSubmitting"
             placeholder="选填，默认使用模型 ID"
@@ -62,7 +63,7 @@
         <base-input v-model="draft.baseUrl" :disabled="isSubmitting" placeholder="https://api.example.com/v1" />
       </label>
 
-      <label v-if="preset.provider !== 'ollama'" class="model-form__field">
+      <label class="model-form__field">
         API Key
         <base-input
           :key="preset.provider"

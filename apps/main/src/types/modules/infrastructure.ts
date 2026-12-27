@@ -90,6 +90,15 @@ export interface DiagnosticLogEntry {
   readonly meta?: Record<string, string | number | boolean | null>;
 }
 
+/** 本地调试跟踪只在主进程异步调用范围中传递。 */
+export interface ProductionTraceContext {
+  traceId: string;
+  workId?: string;
+  episodeId?: string;
+}
+
+export type ProductionLogFields = NonNullable<DiagnosticLogEntry['meta']>;
+
 /**
  * 主进程统一依赖装配容器公开接口
  */

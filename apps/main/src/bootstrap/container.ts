@@ -1,4 +1,5 @@
 import { nativeImage, utilityProcess } from 'electron';
+import { observeWorker } from '@/infrastructure/logging';
 import { getDatabase } from '@/infrastructure/database';
 import { createJobRegistry } from '@/infrastructure/jobs';
 import { createLibrary } from '@/modules/assets';
@@ -29,10 +30,12 @@ const verifyManagedImageBuffer = (bytes: Buffer): void => {
 };
 
 export const forkAgentWorker = (): WorkerLike =>
-  utilityProcess.fork(getAgentWorkerPath(), [], {
-    serviceName: 'FoleyStage AI',
-    stdio: 'ignore',
-  });
+  observeWorker(
+    utilityProcess.fork(getAgentWorkerPath(), [], {
+      serviceName: 'FoleyStage AI',
+      stdio: 'ignore',
+    })
+  );
 
 /**
  * 统一装配主进程核心业务服务单例（DB、JobRegistry、Settings、Speech、Library、Episodes、Works）。

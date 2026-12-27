@@ -88,6 +88,9 @@ const desktopWorksService: WorksAPI = {
       throw new Error(extractWorkErrorMessage(error, '保存作品信息失败，请重试。'), { cause: error });
     }
   },
+  async deleteEpisode(workId, episodeId) {
+    await desktopBridge().works.deleteEpisode(workId, episodeId);
+  },
   async delete(id: string): Promise<void> {
     try {
       await desktopBridge().works.delete(id);
@@ -463,6 +466,21 @@ export const createDemoWorksService = (options?: {
       };
       store.set(input.id, updated);
       return cloneWorkDetail(updated);
+    },
+
+    async deleteEpisode(workId, episodeId) {
+      const work = store.get(workId);
+      const target = work?.episodes.find((ep) => ep.id === episodeId);
+      if (!work || !target || target.pendingReceipt) throw new Error('当前剧集不可删除。');
+      const episodes = work.episodes
+        .filter((ep) => ep.id !== episodeId)
+        .map((ep) => (ep.index > target.index ? { ...ep, index: ep.index - 1 } : ep));
+      store.set(workId, {
+        ...work,
+        episodes,
+        episodeCount: episodes.length,
+        totalDurationSec: episodes.reduce((n, ep) => n + ep.durationMs, 0) / 1000,
+      });
     },
 
     async delete(id: string): Promise<void> {

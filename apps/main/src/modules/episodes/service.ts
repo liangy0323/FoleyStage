@@ -42,6 +42,7 @@ import {
 } from './mutations';
 import { buildDirectorReport } from './director-report';
 import { precheckEpisodeGenerate } from './precheck';
+import { reviewSpeakers } from './review-actions';
 import { insertPublishedScriptInTx, readEpisodeDetailInternal, readScriptSnapshotByRev } from './snapshot';
 
 const idSchema = z.string().trim().min(1).max(160);
@@ -100,6 +101,7 @@ export const createEpisodesService = (
     prepare: (rawInput, report) => director.prepare(rawInput, report),
     updateLine: (rawInput) => updateEpisodeLine(db, rawInput),
     batchAssignSpeaker: (rawInput) => batchAssignEpisodeSpeaker(db, rawInput),
+    reviewSpeakers: (rawInput) => reviewSpeakers(db, rawInput),
     precheckGenerate: (workId, episodeId) => precheckEpisodeGenerate(db, workId, episodeId),
     directorStop: (rawInput) => director.directorStop(rawInput),
     directorDiscuss: (rawInput, report) => director.directorDiscuss(rawInput, report),
