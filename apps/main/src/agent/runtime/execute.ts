@@ -5,6 +5,14 @@ import { openProvider, readUsage } from '../providers';
 import { readSchema } from '../tools';
 import type { AgentTask, AgentEvent, ReadInput } from '@/types';
 
+const requestErrorCode = (error: unknown): Extract<AgentEvent, { type: 'error' }>['code'] => {
+  const status = APICallError.isInstance(error) ? error.statusCode : undefined;
+  if (status === 401 || status === 403) return 'AUTH';
+  if (status === 429) return 'LIMIT';
+  if (status === 400 || status === 404 || status === 422) return 'CONFIG';
+  return 'NETWORK';
+};
+
 /**
  * 单次 SDK 调用只走一个模型步骤。工具结果与同轮推理上下文只在本进程流转。
  * 系统提示词完全由显式 task.kind 与 task.planFormat 解析，绝不检查 JSON 字符串前缀。
@@ -130,13 +138,7 @@ export const executeTask = async (
       }
     }
   } catch (error) {
-    const status = APICallError.isInstance(error) ? error.statusCode : undefined;
-    const code = userSignal.aborted
-      ? 'STOP'
-      : signal.aborted
-        ? 'TIMEOUT'
-        : (issue ?? (status === 401 || status === 403 ? 'AUTH' : status === 429 ? 'LIMIT'
-          : status === 400 || status === 404 || status === 422 ? 'CONFIG' : 'NETWORK'));
+    const code = userSignal.aborted ? 'STOP' : signal.aborted ? 'TIMEOUT' : (issue ?? requestErrorCode(error));
     emit({ type: 'error', code });
   } finally {
     await provider.close();

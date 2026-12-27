@@ -44,8 +44,10 @@ export const getThinkingCapability = (provider: ModelProvider, model: string): T
     return { levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultLevel: 'max' };
   if (provider === 'gemini' && id === 'gemini-3.8-flash')
     return { levels: ['low', 'medium', 'high'], defaultLevel: 'medium' };
-  if ((provider === 'kimi' && ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'].includes(id)) ||
-      (provider === 'glm' && ['glm-5.3-flash', 'glm-5.3', 'glm-5.4'].includes(id)))
+  if (
+    (provider === 'kimi' && ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'].includes(id)) ||
+    (provider === 'glm' && ['glm-5.3-flash', 'glm-5.3', 'glm-5.4'].includes(id))
+  )
     return { levels: ['low', 'high', 'max'], defaultLevel: 'max' };
   // Gemini 2.5 Pro 使用数值预算，三档为本应用的预算预设，默认仍交由模型决定。
   if (provider === 'gemini' && id === 'gemini-2.5-pro')

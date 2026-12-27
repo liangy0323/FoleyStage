@@ -12,6 +12,7 @@ import type {
   EpisodePlanFormat,
   Receipt,
   WorkerJsonCallResult,
+  WorkerJsonError,
   WorkerLike,
 } from '@/types';
 
@@ -107,7 +108,7 @@ export const runWorkerJsonCall = async (
         | { ok: true; text: string; receipt: Receipt }
         | {
             ok: false;
-            code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'PROCESS_EXIT';
+            code: WorkerJsonError | 'PROCESS_EXIT';
             receipt: Receipt | null;
           }
     ) => {

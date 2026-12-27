@@ -28,7 +28,7 @@ import type { SettingsService } from '@/modules/settings';
 import { SettingsError } from '@/modules/settings';
 import { getWorkDetail } from '@/modules/works/repository';
 import { rootOf, WorkError } from '@/modules/works/shared';
-import type { AgentTask, ChatConnection, ContextMeta, Receipt, WorkerLike } from '@/types';
+import type { AgentTask, ChatConnection, ContextMeta, Receipt, WorkerJsonError, WorkerLike } from '@/types';
 import { syncWorkBookMdCopy } from './archive';
 import { lookupPublishedBook } from './search';
 
@@ -77,8 +77,6 @@ const storyAcceptSchema = z.strictObject({
 
 const emptyUsage = (): AgentUsage => ({ knownTokens: 0, missing: 0, calls: 0, tools: 0 });
 
-type BookModelError = 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET';
-
 const runSingleWorkerJson = (
   launchWorker: () => WorkerLike,
   connection: ChatConnection,
@@ -91,7 +89,7 @@ const runSingleWorkerJson = (
   | { ok: true; text: string; receipt: Receipt; firstResponseMs: number | null; totalMs: number }
   | {
       ok: false;
-      code: BookModelError;
+      code: WorkerJsonError;
       firstResponseMs: number | null;
       totalMs: number;
     }
@@ -102,11 +100,7 @@ const runSingleWorkerJson = (
     let firstResponseMs: number | null = null;
     let firstTextMs: number | null = null;
     let lastReceipt: Receipt = { input: null, output: null, total: null, requestId: null };
-    const finish = (
-      outcome:
-        | { ok: true; text: string; receipt: Receipt }
-        | { ok: false; code: BookModelError }
-    ) => {
+    const finish = (outcome: { ok: true; text: string; receipt: Receipt } | { ok: false; code: WorkerJsonError }) => {
       if (settled) return;
       settled = true;
       const totalMs = Math.max(0, Date.now() - startedAt);
@@ -301,8 +295,11 @@ export const createStoryAndResearchService = (
         if (part > total || context.length > 128000)
           return { ok: false, code: 'VALIDATION', message: '单次资料过长，请精简大纲后重试。' };
         // 查书已提供公开简介，只需抽取事实。长篇原稿与作者显式设置仍按原档位处理。
-        const fastLookup = input.manuscript.fromLookup && config.provider === 'doubao' &&
-          config.effort === null && config.capability.levels.includes('off');
+        const fastLookup =
+          input.manuscript.fromLookup &&
+          config.provider === 'doubao' &&
+          config.effort === null &&
+          config.capability.levels.includes('off');
         const result = await runSingleWorkerJson(
           deps.launchWorker,
           fastLookup ? { ...config, effort: 'off' } : config,

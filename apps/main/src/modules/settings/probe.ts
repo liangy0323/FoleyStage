@@ -14,8 +14,9 @@ const probeDirectory = async (service: SettingsService, input: ConnectionCheck):
   const url =
     'workspaceId' in config
       ? 'https://' + config.workspaceId + '.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/customization'
-      : google ? geminiApiRoot(config.baseUrl) + '/models?pageSize=1000'
-      : config.baseUrl + (ollama ? '/api/tags' : '/models');
+      : google
+        ? geminiApiRoot(config.baseUrl) + '/models?pageSize=1000'
+        : config.baseUrl + (ollama ? '/api/tags' : '/models');
   const dispatcher = config.proxyUrl ? new ProxyAgent(config.proxyUrl) : new Agent();
   try {
     const response = await request(url, {
@@ -25,10 +26,11 @@ const probeDirectory = async (service: SettingsService, input: ConnectionCheck):
         accept: 'application/json',
         ...('provider' in config && config.provider === 'anthropic'
           ? { 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' }
-          : google ? { 'x-goog-api-key': config.apiKey }
-          : config.apiKey
-            ? { authorization: 'Bearer ' + config.apiKey }
-            : {}),
+          : google
+            ? { 'x-goog-api-key': config.apiKey }
+            : config.apiKey
+              ? { authorization: 'Bearer ' + config.apiKey }
+              : {}),
         ...(speech ? { 'content-type': 'application/json' } : {}),
       },
       body: speech
@@ -57,7 +59,9 @@ const probeDirectory = async (service: SettingsService, input: ConnectionCheck):
     if (!Array.isArray(list)) throw new SettingsError('未收到有效的模型目录。');
     if (!('model' in config)) throw new SettingsError('未收到有效的模型配置。');
     const id = google ? config.model.replace(/^models\//, '') : config.model;
-    const found = list.some((entry) => entry?.id === id || entry?.name === id || (google && entry?.name === 'models/' + id));
+    const found = list.some(
+      (entry) => entry?.id === id || entry?.name === id || (google && entry?.name === 'models/' + id)
+    );
     if (!found) throw new SettingsError('服务可连接，但目录未列出当前模型。请核对模型 ID 或接入点权限。');
     return '模型目录可访问，已找到当前模型。尚未验证生成权限。';
   } finally {

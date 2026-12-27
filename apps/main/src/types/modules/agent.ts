@@ -325,11 +325,14 @@ export interface ConversationHistoryEntry {
   body: string;
 }
 
+/** 单步 JSON 任务不开放工具，工具异常由调用方归为无效输出。 */
+export type WorkerJsonError = Exclude<Extract<AgentEvent, { type: 'error' }>['code'], 'REPEATED_TOOL'>;
+
 export type WorkerJsonCallResult =
   | { ok: true; text: string; receipt: Receipt; firstResponseMs: number | null; totalMs: number }
   | {
       ok: false;
-      code: 'CONFIG' | 'AUTH' | 'LIMIT' | 'NETWORK' | 'TIMEOUT' | 'INVALID_OUTPUT' | 'STOP' | 'BUDGET' | 'PROCESS_EXIT';
+      code: WorkerJsonError | 'PROCESS_EXIT';
       receipt: Receipt | null;
       firstResponseMs: number | null;
       totalMs: number;

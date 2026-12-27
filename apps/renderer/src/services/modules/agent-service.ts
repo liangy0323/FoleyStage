@@ -1,7 +1,7 @@
 import type { AgentProgress, AgentRequest } from '@foleystage/shared';
 
 const errors: Record<string, string> = {
-  CONFIG: '请先检查聊天模型的密钥和代理设置。',
+  CONFIG: '请检查聊天模型 ID、接口地址、密钥及参数设置。',
   AUTH: '模型鉴权失败，请检查 API Key。',
   MODEL_CHANGED: '模型或思考档位已变更，请重试。',
   NETWORK: '模型请求失败，请检查网络、模型和接口地址。',

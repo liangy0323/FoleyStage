@@ -324,7 +324,10 @@ export class SettingsService {
       case 'updateModel': {
         const next = { ...current, ...change.fields };
         next.label = next.label?.trim() || next.model;
-        if (next.label !== current.label && state.models.some((m) => m.id !== current.id && m.label.toLowerCase() === next.label.toLowerCase()))
+        if (
+          next.label !== current.label &&
+          state.models.some((m) => m.id !== current.id && m.label.toLowerCase() === next.label.toLowerCase())
+        )
           throw new SettingsError('模型名称已存在，请更换显示名称。');
         const endpointChanged = httpAddress(next.baseUrl) !== current.baseUrl;
         if (endpointChanged && current.hasKey && key === undefined)

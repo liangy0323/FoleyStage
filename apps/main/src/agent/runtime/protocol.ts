@@ -120,6 +120,16 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('complete'), text: z.string().trim().min(1).max(131072) }),
   z.strictObject({
     type: z.literal('error'),
-    code: z.enum(['TIMEOUT', 'STOP', 'BUDGET', 'NETWORK', 'INVALID_OUTPUT', 'REPEATED_TOOL', 'CONFIG', 'AUTH', 'LIMIT']),
+    code: z.enum([
+      'TIMEOUT',
+      'STOP',
+      'BUDGET',
+      'NETWORK',
+      'INVALID_OUTPUT',
+      'REPEATED_TOOL',
+      'CONFIG',
+      'AUTH',
+      'LIMIT',
+    ]),
   }),
 ]);

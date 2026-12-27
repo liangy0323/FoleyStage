@@ -72,11 +72,15 @@ export const openProvider = (
   const glm5 = provider === 'glm' && /^glm-5\./i.test(modelId);
   const config = { ...connection, effort: effort && levels.includes(effort) ? effort : null };
   // 只声明输出格式，保留现有流式正文与业务校验，避免对每个增量重复解析整段 JSON。
-  const structured = (model: Parameters<typeof wrapLanguageModel>[0]['model']) => jsonObject && levels.length > 0
-    ? wrapLanguageModel({ model, middleware: {
-        transformParams: async ({ params }) => ({ ...params, responseFormat: { type: 'json' } }),
-      } })
-    : model;
+  const structured = (model: Parameters<typeof wrapLanguageModel>[0]['model']) =>
+    jsonObject && levels.length > 0
+      ? wrapLanguageModel({
+          model,
+          middleware: {
+            transformParams: async ({ params }) => ({ ...params, responseFormat: { type: 'json' } }),
+          },
+        })
+      : model;
   const dispatcher = config.proxyUrl ? new ProxyAgent(config.proxyUrl) : new Agent();
   let trace: string | null = null;
   const send: typeof fetch = async (url, options) => {
